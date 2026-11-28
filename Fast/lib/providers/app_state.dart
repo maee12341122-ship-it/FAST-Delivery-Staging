@@ -163,7 +163,7 @@ class AppState extends ChangeNotifier {
   final List<String> _seenNotificationOrder = <String>[];
   final Set<String> _seenNotificationKeys = <String>{};
 
-  // قائمة الطلبات الرئيسية (معلنة بوضوح لتجنب أي خطأ ترجمة)
+  // قائمة الطلبات الرئيسية
   List<Map<String, dynamic>> orders = [];
 
   Map<String, int> productOrderCounts = {};
@@ -2032,11 +2032,12 @@ class AppState extends ChangeNotifier {
             eventType: cleanEvent,
             data: dataPayload,
           );
+          debugPrint('✅ تم إرسال ${targetTokens.length} توكن إلى send-fcm-push ($cleanEvent)');
         } else {
-          debugPrint('لا يوجد fcm_token مسجل للمستلم ($cleanRole:$cleanRecipientId)');
+          debugPrint('⚠️ لا يوجد fcm_token مسجل للمستلم ($cleanRole:$cleanRecipientId)');
         }
       } catch (e) {
-        debugPrint('تعذر إرسال إشعار FCM عبر send-fcm-push: $e');
+        debugPrint('❌ تعذر إرسال إشعار FCM عبر send-fcm-push: $e');
       }
     }
   }
@@ -2276,13 +2277,12 @@ class AppState extends ChangeNotifier {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
-    void shareApp() {
+  void shareApp() {
     unawaited(Share.share(
       'حمل تطبيق Fast Delivery App - أسرع خدمة توصيل\nhttps://play.google.com/store/apps/details?id=com.example.taiz_express',
       subject: 'تطبيق Fast Delivery App',
     ));
   }
-
 
   Future<bool> isLocationServiceEnabled() async {
     return await Geolocator.isLocationServiceEnabled();
@@ -3835,9 +3835,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // ==========================================================================
-  // إدارة الإشعارات الدائمة في Supabase + النسخة الاحتياطية المحلية + Realtime
-  // ==========================================================================
   List<Map<String, dynamic>> notifications = [];
 
   int get unreadNotificationsCount =>
