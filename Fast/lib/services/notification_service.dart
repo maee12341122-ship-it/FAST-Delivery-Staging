@@ -380,8 +380,7 @@ class NotificationService {
     );
   }
 
-  /// تم إيقاف الإرسال المباشر من العميل إلى توكنات عشوائية لأسباب أمنية؛
-  /// الإشعارات تُرسل عبر الخادم الموثوق عند وقوع الأحداث الفعلية.
+  /// إرسال مباشر من Flutter إلى دالة send-fcm-push في Supabase
   static Future<void> sendNotificationToUser({
     List<String>? playerIds,
     String? targetPlayerId,
@@ -391,9 +390,35 @@ class NotificationService {
     String? eventType,
     Map<String, dynamic>? additionalData,
   }) async {
-    debugPrint(
-      'ℹ️ تم تجاوز الإرسال المباشر من العميل (event_type=${eventType ?? 'general'})؛ الإرسال يتم من الخادم الموثوق.',
-    );
+    try {
+      final tokens = <String>[
+        if (playerIds != null) ...playerIds,
+        if (targetPlayerId != null && targetPlayerId.trim().isNotEmpty)
+          targetPlayerId.trim(),
+      ];
+
+      if (tokens.isEmpty) {
+        debugPrint('⚠️ لا توجد FCM tokens صالحة للإرسال.');
+        return;
+      }
+
+      final payload = <String, dynamic>{
+        if (additionalData != null) ...additionalData,
+        if (orderId != null && orderId.toString().trim().isNotEmpty)
+          'order_id': orderId.toString().trim(),
+      };
+
+      await FcmPushService.sendPushToTokens(
+        tokens: tokens,
+        title: title,
+        body: body,
+        eventType: eventType ?? 'general',
+        data: payload,
+      );
+      debugPrint('✅ تم استدعاء دالة الإشعارات بنجاح (${tokens.length} توكن)');
+    } catch (e) {
+      debugPrint('❌ خطأ أثناء إرسال الإشعار عبر الدالة: $e');
+    }
   }
 
   static Future<void> showLocalNotification(
@@ -453,8 +478,16 @@ class NotificationService {
     required String messageBody,
     String? orderId,
   }) async {
-    debugPrint(
-      'ℹ️ تم تجاوز إرسال إشعار المحادثة المباشر من العميل (orderId=${orderId ?? ''})؛ الإرسال يتم من الخادم الموثوق.',
+    await sendNotificationToUser(
+      targetPlayerId: targetPlayerId,
+      title: 'رسالة جديدة من $senderName 💬',
+      body: messageBody,
+      orderId: orderId,
+      eventType: 'chat_message',
+      additionalData: {
+        'type': 'chat',
+        if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
+      },
     );
   }
 }
