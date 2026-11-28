@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/fcm_push_service.dart';
+import 'services/notification_service.dart';
 import 'providers/app_state.dart';
 import 'screens/splash_screen.dart';
 import 'screens/onboarding_screen.dart';
@@ -87,6 +88,23 @@ void main() async {
   }
 
   try {
+    await NotificationService.initialize(
+      onExternalNotification: (item) {
+        appState.recordExternalPushNotification(
+          title: (item['title'] ?? 'إشعار جديد').toString(),
+          body: (item['body'] ?? '').toString(),
+          messageId: item['dedupe_key']?.toString(),
+          data: item['additionalData'] is Map<String, dynamic>
+              ? item['additionalData'] as Map<String, dynamic>
+              : null,
+        );
+      },
+    );
+  } catch (e) {
+    debugPrint('⚠️ خطأ في تهيئة NotificationService: $e');
+  }
+
+  try {
     await FcmPushService.initialize(
       onNotificationTap: (payload) {
         final String title = (payload['title'] ?? 'إشعار جديد').toString();
@@ -113,7 +131,10 @@ void main() async {
   }
 
   unawaited(FcmPushService.requestPermissionSafe());
-  unawaited(appState.syncFcmTokenForCurrentUsers());
+
+  Future.delayed(const Duration(milliseconds: 600), () {
+    unawaited(appState.syncFcmTokenForCurrentUsers());
+  });
 
   runApp(
     MultiProvider(
