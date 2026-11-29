@@ -350,12 +350,30 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final fullAddress =
         '${_addressDescriptionController.text.trim()} (الإحداثيات: $formattedCoords)';
 
+    final bool hasUnpricedItems = appState.cartItems.any(
+      (item) =>
+          item.price <= 0 ||
+          item.name.contains('يحدد لاحقاً') ||
+          item.name.contains('سعر متغير'),
+    );
+
     final itemsDesc = appState.cartItems
-        .map(
-          (item) =>
-              '${item.name} (x${item.quantity}) - ${item.price * item.quantity} ر.ي',
-        )
+        .map((item) {
+          final isUnpriced = item.price <= 0 ||
+              item.name.contains('يحدد لاحقاً') ||
+              item.name.contains('سعر متغير');
+          final priceLabel = isUnpriced
+              ? 'السعر يحدد لاحقاً'
+              : '${item.price * item.quantity} ر.ي';
+          return '${item.name} (x${item.quantity}) - $priceLabel';
+        })
         .join(', ');
+
+    final combinedNotes = hasUnpricedItems
+        ? (itemsDesc.isEmpty
+            ? 'يتضمن أصنافاً بسعر متغير/يحدد لاحقاً'
+            : '$itemsDesc | يتضمن أصنافاً بسعر متغير/يحدد لاحقاً')
+        : itemsDesc;
 
     try {
       appState.addOrUpdateAddress(fullAddress);
@@ -364,7 +382,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             customerName: verifiedName,
             phone: verifiedPhone,
             address: fullAddress,
-            itemsDesc: itemsDesc,
+            itemsDesc: combinedNotes,
             productsTotal: appState.totalAmount,
             paymentMethod: _selectedPaymentMethod,
             paymentAccount: 'نقدي',
@@ -665,21 +683,40 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   color: cardBg,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      'إجمالي المنتجات:',
-                      style: TextStyle(color: textColor, fontSize: 15),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'إجمالي المنتجات الثابتة:',
+                          style: TextStyle(color: textColor, fontSize: 15),
+                        ),
+                        Text(
+                          '${appState.totalAmount} ر.ي',
+                          style: const TextStyle(
+                            color: Colors.amber,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      '${appState.totalAmount} ر.ي',
-                      style: const TextStyle(
-                        color: Colors.amber,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
+                    if (appState.cartItems.any((item) =>
+                        item.price <= 0 ||
+                        item.name.contains('يحدد لاحقاً') ||
+                        item.name.contains('سعر متغير'))) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'يوجد في السلة أصناف بسعر متغير/يحدد لاحقاً وسيتم احتسابها وتسعيرها لاحقاً.',
+                        style: TextStyle(
+                          color: Colors.amber,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
