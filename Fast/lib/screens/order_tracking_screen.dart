@@ -56,9 +56,14 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
       final appState = context.read<AppState>();
       final isAdminOrCourier =
           appState.isAdminLoggedIn || appState.currentCourier != null;
+      final initStatus = _lastObservedStatus ?? '';
+      final isActivePhase = initStatus == 'onTheWay' ||
+          initStatus == 'on_the_way' ||
+          initStatus == 'arrivedToCustomer' ||
+          initStatus == 'arrived';
       final initialCourier =
           sourceOrder?['assigned_courier']?.toString().trim() ?? '';
-      if (isAdminOrCourier && initialCourier.isNotEmpty) {
+      if ((isAdminOrCourier || isActivePhase) && initialCourier.isNotEmpty) {
         unawaited(_fetchAndListenCourierLocation(initialCourier));
       }
     }
@@ -188,7 +193,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final appState = context.read<AppState>();
     final isAdminOrCourier =
         appState.isAdminLoggedIn || appState.currentCourier != null;
-    if (isAdminOrCourier &&
+    final isActivePhase = nextStatus == 'onTheWay' ||
+        nextStatus == 'on_the_way' ||
+        nextStatus == 'arrivedToCustomer' ||
+        nextStatus == 'arrived';
+    if ((isAdminOrCourier || isActivePhase) &&
         nextCourier.isNotEmpty &&
         (_locationChannel == null || courierChanged)) {
       unawaited(_fetchAndListenCourierLocation(nextCourier));
@@ -781,6 +790,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         order['assigned_courier']?.toString() ?? 'مندوب عام';
     final bool isManagerOrCourier =
         appState.isAdminLoggedIn || appState.currentCourier != null;
+    final bool isActiveDeliveryPhase = rawStatus == 'onTheWay' ||
+        rawStatus == 'on_the_way' ||
+        rawStatus == 'arrivedToCustomer' ||
+        rawStatus == 'arrived';
+    final bool canShowLiveMap = isManagerOrCourier || isActiveDeliveryPhase;
     final String areaDisplay =
         (order['address']?.toString().trim().isNotEmpty == true)
             ? order['address'].toString().trim()
@@ -878,7 +892,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              if (isManagerOrCourier) ...[
+              if (canShowLiveMap) ...[
                 Container(
                   height: 250,
                   decoration: BoxDecoration(
