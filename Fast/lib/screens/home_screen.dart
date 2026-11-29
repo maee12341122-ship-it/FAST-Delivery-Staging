@@ -169,6 +169,26 @@ class _HomeScreenState extends State<HomeScreen>
         c == 'فواكه';
   }
 
+  bool _isGroceryCategory(String? categoryName) {
+    final c = (categoryName ?? '').trim().toLowerCase();
+    return c == 'البقالات' ||
+        c == 'بقالة' ||
+        c == 'بقالات' ||
+        c == 'سوبرماركت' ||
+        c == 'تموينات';
+  }
+
+  bool _isLaterPricedCategory(String? categoryName) {
+    return _isGroceryCategory(categoryName) ||
+        _isPharmacyCategory(categoryName) ||
+        _isGiftCategory(categoryName);
+  }
+
+  bool _isLaterPricedProduct(ProductModel product) {
+    return _isLaterPricedCategory(product.category) ||
+        _isLaterPricedCategory(product.subCategory);
+  }
+
   bool _isManualPriceProduct(ProductModel product) {
     return _isProduceCategory(product.category) ||
         _isProduceCategory(product.subCategory);
@@ -1970,10 +1990,14 @@ class _HomeScreenState extends State<HomeScreen>
     await appState.fetchProductModifiers(product.id);
     if (!context.mounted) return;
     if (appState.productModifiers.isEmpty) {
+      final bool isLaterPriced = _isLaterPricedProduct(product);
+      final double itemCartPrice = isLaterPriced ? 0.0 : product.price;
+      final String itemCartName =
+          isLaterPriced ? '${product.name} (يحدد لاحقاً)' : product.name;
       appState.addToCart(CartItemModel(
         id: product.id,
-        name: product.name,
-        price: product.price,
+        name: itemCartName,
+        price: itemCartPrice,
         quantity: 1,
         restaurantId: product.restaurantName,
         imageUrl: product.imageUrl,
@@ -1981,7 +2005,9 @@ class _HomeScreenState extends State<HomeScreen>
       HapticFeedback.lightImpact();
       _showCleanSnackBar(
         context,
-        'تمت إضافة ${product.name} للسلة بنجاح',
+        isLaterPriced
+            ? 'تمت إضافة ${product.name} للسلة (سيتم تحديد السعر لاحقاً)'
+            : 'تمت إضافة ${product.name} للسلة بنجاح',
         duration: const Duration(milliseconds: 900),
       );
     } else {
@@ -4789,6 +4815,8 @@ class _HomeScreenState extends State<HomeScreen>
                   final ProductModel product = filteredProducts[index];
                   if (!product.available) return const SizedBox.shrink();
                   final bool isVariable = _isManualPriceProduct(product);
+                  final bool isLaterPriced =
+                      !isVariable && _isLaterPricedProduct(product);
                   final bool isFav = appState.isProductFavorite(product.id);
                   final int qtyInCart =
                       appState.getProductQuantityInCart(product.id);
@@ -4950,7 +4978,9 @@ class _HomeScreenState extends State<HomeScreen>
                               Text(
                                 isVariable
                                     ? 'يدوي (أدخل السعر)'
-                                    : '${_formatPrice(product.price)} ر.ي',
+                                    : (isLaterPriced
+                                        ? 'يحدد لاحقاً'
+                                        : '${_formatPrice(product.price)} ر.ي'),
                                 style: TextStyle(
                                     color: accent,
                                     fontWeight: FontWeight.bold,
@@ -4994,11 +5024,29 @@ class _HomeScreenState extends State<HomeScreen>
                                                       BorderRadius.circular(
                                                           10)),
                                             ),
-                                            onPressed: () =>
+                                            onPressed: () {
+                                              if (isLaterPriced) {
+                                                appState.addToCart(CartItemModel(
+                                                  id: product.id,
+                                                  name: '${product.name} (يحدد لاحقاً)',
+                                                  price: 0.0,
+                                                  quantity: 1,
+                                                  restaurantId: product.restaurantName,
+                                                  imageUrl: product.imageUrl,
+                                                ));
+                                                HapticFeedback.lightImpact();
+                                                _showCleanSnackBar(
+                                                  context,
+                                                  'تمت إضافة ${product.name} للسلة (سيتم تحديد السعر لاحقاً)',
+                                                  duration: const Duration(milliseconds: 900),
+                                                );
+                                              } else {
                                                 _handleProductTapOrAdd(
                                                     context,
                                                     appState,
-                                                    product),
+                                                    product);
+                                              }
+                                            },
                                             child: Text('إضافة',
                                                 style: TextStyle(
                                                     color: appState.isDarkMode
