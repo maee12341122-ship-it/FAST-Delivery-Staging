@@ -46,13 +46,17 @@ void main() async {
     String title,
     String body,
   ) {
-    final String? orderId = data['order_id']?.toString().trim() ??
-        data['related_id']?.toString().trim() ??
-        _extractOrderIdFromNotification(title, body);
+    final String rawOrderId =
+        (data['order_id'] ?? data['related_id'] ?? '').toString().trim();
+    final String? orderId = rawOrderId.isNotEmpty
+        ? rawOrderId
+        : _extractOrderIdFromNotification(title, body);
 
     if (orderId != null && orderId.isNotEmpty) {
-      final String eventType =
-          (data['type'] ?? data['event_type'] ?? '').toString().trim().toLowerCase();
+      final String eventType = (data['type'] ?? data['event_type'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       final String chatId =
           (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
       final bool isChatNotification = eventType == 'chat' ||
@@ -90,13 +94,21 @@ void main() async {
   try {
     await NotificationService.initialize(
       onExternalNotification: (item) {
+        final Map<String, dynamic> mergedData = <String, dynamic>{};
+        if (item['additionalData'] is Map) {
+          mergedData.addAll(
+            Map<String, dynamic>.from(item['additionalData'] as Map),
+          );
+        }
+        final String? dedupeKey = item['dedupe_key']?.toString();
+        if (dedupeKey != null && dedupeKey.isNotEmpty) {
+          mergedData['dedupe_key'] = dedupeKey;
+        }
+
         appState.recordExternalPushNotification(
           title: (item['title'] ?? 'إشعار جديد').toString(),
           body: (item['body'] ?? '').toString(),
-          messageId: item['dedupe_key']?.toString(),
-          data: item['additionalData'] is Map<String, dynamic>
-              ? item['additionalData'] as Map<String, dynamic>
-              : null,
+          data: mergedData.isEmpty ? null : mergedData,
         );
       },
     );
