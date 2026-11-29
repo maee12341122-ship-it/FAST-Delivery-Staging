@@ -59,6 +59,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _showScrollToTop = false;
   bool _isPrivacyDialogOpen = false;
   bool _isPricingDialogShowing = false;
+  String _lastCheckedOrdersSignature = '';
 
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -139,16 +140,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (rawAddress == null || rawAddress.trim().isEmpty) {
       return 'تعز - مركز المدينة';
     }
-    if (rawAddress.contains('(') && rawAddress.contains(',')) {
-      if (rawAddress.contains('13.57') || rawAddress.contains('44.00')) {
-        return 'منطقة دي لوكس، تعز';
-      } else if (rawAddress.contains('13.58')) {
-        return 'شارع التحرير، تعز';
-      } else {
-        return 'منطقة معتمدة، تعز';
-      }
-    }
-    return rawAddress;
+    return rawAddress.trim();
   }
 
   bool _isPharmacyCategory(String? categoryName) {
@@ -166,6 +158,36 @@ class _HomeScreenState extends State<HomeScreen>
     return c == 'مشاريع منزلية' ||
         c == 'المشاريع المنزلية' ||
         c == 'home_projects';
+  }
+
+  bool _isProduceCategory(String? categoryName) {
+    final c = (categoryName ?? '').trim().toLowerCase();
+    return c == 'الخضار والفواكه' ||
+        c == 'خضار وفواكه' ||
+        c == 'خضروات' ||
+        c == 'خضار' ||
+        c == 'فواكه';
+  }
+
+  bool _isManualPriceProduct(ProductModel product) {
+    return _isProduceCategory(product.category) ||
+        _isProduceCategory(product.subCategory);
+  }
+
+  bool _isStoreOpenStatus(Map<String, dynamic> store, AppState appState) {
+    if (store.containsKey('is_open') && store['is_open'] != null) {
+      final v = store['is_open'];
+      if (v is bool) return v;
+      final str = v.toString().trim().toLowerCase();
+      if (str == 'false' || str == '0' || str == 'closed') return false;
+      if (str == 'true' || str == '1' || str == 'open') return true;
+    }
+    if (store.containsKey('status') && store['status'] != null) {
+      final st = store['status'].toString().trim().toLowerCase();
+      if (st == 'closed' || st == 'مغلق') return false;
+      if (st == 'open' || st == 'مفتوح') return true;
+    }
+    return appState.isStoreOpen;
   }
 
   Future<List<dynamic>> _fetchActivePromoBanners() async {
@@ -1533,7 +1555,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// شريط الأقسام الأفقي المدمج والمتوسط الحجم
   Widget _buildCategoriesHorizontalList(
       AppState appState, Color textColor, Color cardBg) {
     final accent = _accent(appState);
@@ -1697,7 +1718,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// هيكل تحميل أنيق (Skeleton Loading) يظهر أثناء الجلب الأولي بدلاً من الفراغ
   Widget _buildLoadingGridSkeleton(Color cardBg, Color accent) {
     return GridView.builder(
       shrinkWrap: true,
@@ -1754,7 +1774,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// نموذج الطلب داخل متاجر الهدايا والإكسسوارات أو الصيدلية
   Widget _buildGiftOrPharmacyOrderForm(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
@@ -1825,7 +1844,7 @@ class _HomeScreenState extends State<HomeScreen>
             controller: _giftPharmaOrderNameController,
             style: TextStyle(color: textColor),
             decoration: InputDecoration(
-              labelText: '1. الطلب*',
+              labelText: '1. الاسم / الطلب*',
               hintText: isPharmacy
                   ? 'مثال: دواء خافض حرارة / فيتامينات'
                   : 'مثال: باقة ورد / هدية تخرج / إكسسوار',
@@ -1896,7 +1915,7 @@ class _HomeScreenState extends State<HomeScreen>
                     _giftPharmaOrderDetailsController.text.trim();
                 final parsedPrice = double.tryParse(priceText);
                 if (orderName.isEmpty) {
-                  _showCleanSnackBar(context, 'الرجاء إدخال الطلب');
+                  _showCleanSnackBar(context, 'الرجاء إدخال الاسم والطلب');
                   return;
                 }
                 if (parsedPrice == null || parsedPrice <= 0) {
@@ -1944,6 +1963,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _handleProductTapOrAdd(
       BuildContext context, AppState appState, ProductModel product) async {
+    if (_isManualPriceProduct(product)) {
+      _showEnterPriceDialog(context, appState, product);
+      return;
+    }
     await appState.fetchProductModifiers(product.id);
     if (!context.mounted) return;
     if (appState.productModifiers.isEmpty) {
@@ -2753,8 +2776,8 @@ class _HomeScreenState extends State<HomeScreen>
     final accent = _accent(appState);
     showDialog(
       context: context,
-      builder: (context) => GestureDetector(
-        onTap: () => FocusScope.of(context).unfocus(),
+      builder: (dialogCtx) => GestureDetector(
+        onTap: () => FocusScope.of(dialogCtx).unfocus(),
         child: Directionality(
           textDirection: TextDirection.rtl,
           child: AlertDialog(
@@ -2770,7 +2793,7 @@ class _HomeScreenState extends State<HomeScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'تحديد السعر لـ ${product.name}',
+                    'إدخال السعر لـ ${product.name}',
                     style: TextStyle(
                       color:
                           appState.isDarkMode ? Colors.white : Colors.black87,
@@ -2788,7 +2811,7 @@ class _HomeScreenState extends State<HomeScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'الرجاء إدخال السعر المطلوب (ر.ي) بشكل إلزامي للمتابعة:',
+                    'الرجاء إدخال السعر المطلوب (ر.ي) لتأكيد الإضافة إلى السلة:',
                     style: TextStyle(color: Colors.grey, fontSize: 13),
                   ),
                   const SizedBox(height: 14),
@@ -2809,10 +2832,11 @@ class _HomeScreenState extends State<HomeScreen>
                         fontSize: 18,
                         fontWeight: FontWeight.bold),
                     decoration: InputDecoration(
-                      labelText: 'السعر الإلزامي (ر.ي)*',
+                      labelText: 'السعر (ر.ي)*',
                       labelStyle: TextStyle(color: accent),
                       hintText: 'اكتب السعر هنا...',
-                      hintStyle: const TextStyle(color: Colors.grey, fontSize: 12),
+                      hintStyle:
+                          const TextStyle(color: Colors.grey, fontSize: 12),
                       filled: true,
                       fillColor: appState.isDarkMode
                           ? const Color(0xFF121212)
@@ -2826,7 +2850,7 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('إغلاق', style: TextStyle(color: Colors.grey)),
               ),
               ElevatedButton(
@@ -2849,7 +2873,7 @@ class _HomeScreenState extends State<HomeScreen>
                           : 'قسم الخضار والفواكه',
                       imageUrl: product.imageUrl,
                     ));
-                    Navigator.pop(context);
+                    Navigator.pop(dialogCtx);
                     HapticFeedback.lightImpact();
                     _showCleanSnackBar(context,
                         'تمت إضافة ${product.name} بسعر ${_formatPrice(enteredPrice)} ر.ي إلى السلة بنجاح');
@@ -2864,7 +2888,9 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      priceController.dispose();
+    });
   }
 
   void _showCheckoutDialog(
@@ -3458,7 +3484,9 @@ class _HomeScreenState extends State<HomeScreen>
           },
         ),
       ),
-    );
+    ).whenComplete(() {
+      couponController.dispose();
+    });
   }
 
   void _checkAndShowPricingDialog(
@@ -3471,6 +3499,12 @@ class _HomeScreenState extends State<HomeScreen>
         appState.currentCourier != null) return;
     final accent = _accent(appState);
     final customerOrders = appState.customerOrders;
+    final signature = customerOrders
+        .map((o) => '${o['id']}:${o['status']}')
+        .join('|');
+    if (signature == _lastCheckedOrdersSignature) return;
+    _lastCheckedOrdersSignature = signature;
+
     for (var order in customerOrders) {
       final orderId = order['id']?.toString() ?? '';
       final status = order['status']?.toString() ?? '';
@@ -4279,7 +4313,9 @@ class _HomeScreenState extends State<HomeScreen>
         final matchesCategory = selectedCategory == 'الكل' ||
             hasActiveSearch ||
             p.category.trim().toLowerCase() ==
-                selectedCategory.trim().toLowerCase();
+                selectedCategory.trim().toLowerCase() ||
+            (_isProduceCategory(selectedCategory) &&
+                _isProduceCategory(p.category));
         final matchesSearch = _matchesProductSearch(p, searchQuery);
         return matchesCategory && matchesSearch;
       }).toList();
@@ -4462,7 +4498,8 @@ class _HomeScreenState extends State<HomeScreen>
                         final double? storeRating = _resolveStoreRating(
                             appState, storeName,
                             storeMap: store);
-                        final bool isStoreOpenNow = appState.isStoreOpen;
+                        final bool isStoreOpenNow =
+                            _isStoreOpenStatus(store, appState);
                         return GestureDetector(
                           onTap: () {
                             HapticFeedback.selectionClick();
@@ -4743,7 +4780,7 @@ class _HomeScreenState extends State<HomeScreen>
                 gridDelegate:
                     const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
-                  childAspectRatio: 0.72,
+                  childAspectRatio: 0.68,
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
                 ),
@@ -4751,8 +4788,7 @@ class _HomeScreenState extends State<HomeScreen>
                 itemBuilder: (context, index) {
                   final ProductModel product = filteredProducts[index];
                   if (!product.available) return const SizedBox.shrink();
-                  final bool isVariable =
-                      product.category == 'الخضار والفواكه';
+                  final bool isVariable = _isManualPriceProduct(product);
                   final bool isFav = appState.isProductFavorite(product.id);
                   final int qtyInCart =
                       appState.getProductQuantityInCart(product.id);
@@ -4764,13 +4800,8 @@ class _HomeScreenState extends State<HomeScreen>
                       color: Colors.transparent,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(14),
-                        onTap: () {
-                          if (isVariable) {
-                            _showEnterPriceDialog(context, appState, product);
-                          } else {
-                            _handleProductTapOrAdd(context, appState, product);
-                          }
-                        },
+                        onTap: () =>
+                            _handleProductTapOrAdd(context, appState, product),
                         child: Ink(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
@@ -4865,7 +4896,7 @@ class _HomeScreenState extends State<HomeScreen>
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               Text(
                                 product.name,
                                 maxLines: 1,
@@ -4873,15 +4904,26 @@ class _HomeScreenState extends State<HomeScreen>
                                 style: TextStyle(
                                     color: textColor,
                                     fontWeight: FontWeight.bold,
-                                    fontSize: 13.5),
+                                    fontSize: 13),
                               ),
+                              if (product.description.trim().isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  product.description.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      color: textColor.withOpacity(0.68),
+                                      fontSize: 10.5),
+                                ),
+                              ],
                               const SizedBox(height: 2),
                               Text(
                                 product.restaurantName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                    color: Colors.grey, fontSize: 11),
+                                    color: Colors.grey, fontSize: 10.5),
                               ),
                               if (pRating != null) ...[
                                 const SizedBox(height: 2),
@@ -4907,14 +4949,14 @@ class _HomeScreenState extends State<HomeScreen>
                               const SizedBox(height: 4),
                               Text(
                                 isVariable
-                                    ? 'يدوي'
+                                    ? 'يدوي (أدخل السعر)'
                                     : '${_formatPrice(product.price)} ر.ي',
                                 style: TextStyle(
                                     color: accent,
                                     fontWeight: FontWeight.bold,
-                                    fontSize: 13),
+                                    fontSize: 12.5),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               isVariable
                                   ? SizedBox(
                                       width: double.infinity,
@@ -4930,7 +4972,7 @@ class _HomeScreenState extends State<HomeScreen>
                                         onPressed: () =>
                                             _showEnterPriceDialog(
                                                 context, appState, product),
-                                        child: Text('حدد السعر',
+                                        child: Text('إدخال السعر',
                                             style: TextStyle(
                                                 color: appState.isDarkMode
                                                     ? Colors.black
@@ -5809,17 +5851,15 @@ class _HomeScreenState extends State<HomeScreen>
                               style: const TextStyle(
                                   color: Colors.grey, fontSize: 12)),
                           if (profile['address'] != null &&
-                              profile['address'].toString().isNotEmpty)
-                            InkWell(
-                              onTap: () => _launchWhatsApp(
-                                  message:
-                                      'مرحباً، بخصوص عنواني المسجل في التطبيق: ${profile['address']}'),
+                              profile['address'].toString().trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
                               child: Text(
-                                'العنوان: ${formatLocationAddress(profile['address'])} (اضغط للتواصل)',
+                                'العنوان: ${formatLocationAddress(profile['address']?.toString())}',
                                 style: TextStyle(
-                                    color: accent,
-                                    fontSize: 12,
-                                    decoration: TextDecoration.underline),
+                                  color: accent,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
                         ],
