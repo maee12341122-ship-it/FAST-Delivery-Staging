@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
-import '../services/fcm_push_service.dart';
 import '../utils/constants.dart';
 import '../widgets/empty_state.dart';
 import 'order_tracking_screen.dart'; // 🚀 استيراد شاشة التتبع والخرائط الحية
@@ -15,6 +14,68 @@ class OrdersScreen extends StatefulWidget {
 
 class _OrdersScreenState extends State<OrdersScreen> {
   final Set<String> _notifiedOrders = {};
+  final Set<String> _submittingOrderIds = {};
+
+  double _resolveProductsTotal(Map<String, dynamic> order, double deliveryFee) {
+    final explicit = double.tryParse(
+      (order['products_total'] ??
+              order['items_price'] ??
+              order['products_price'] ??
+              '')
+          .toString(),
+    );
+    if (explicit != null && explicit > 0) return explicit;
+
+    final totalPrice = double.tryParse(
+            (order['total_price'] ?? order['total_amount'] ?? '0').toString()) ??
+        0.0;
+    if (deliveryFee > 0 && totalPrice >= deliveryFee) {
+      return totalPrice - deliveryFee;
+    }
+    return totalPrice;
+  }
+
+  Future<void> _handleAction(
+    BuildContext context,
+    AppState appState,
+    String orderId, {
+    required bool approve,
+  }) async {
+    if (_submittingOrderIds.contains(orderId)) return;
+    setState(() => _submittingOrderIds.add(orderId));
+    try {
+      if (approve) {
+        await appState.customerApprovePricing(orderId);
+      } else {
+        await appState.customerCancelOrder(orderId);
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              approve
+                  ? 'تم تأكيد السعر بنجاح وجاري إرساله للمندوب ✅'
+                  : 'تم إلغاء الطلب ❌',
+            ),
+            backgroundColor: approve ? Colors.green[700] : Colors.red[700],
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _submittingOrderIds.remove(orderId));
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,13 +95,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
         child: Scaffold(
           backgroundColor: const Color(0xFF121212),
           appBar: AppBar(
-            title: const Text('طلباتي النشطة والمكتملة 📦', style: TextStyle(color: AppConstants.gold, fontSize: 16)),
+            title: const Text(
+              'طلباتي النشطة والمكتملة 📦',
+              style: TextStyle(color: AppConstants.gold, fontSize: 16),
+            ),
             backgroundColor: const Color(0xFF1E1E1E),
             iconTheme: const IconThemeData(color: AppConstants.gold),
           ),
           body: orders.isEmpty
               ? const EmptyState(
-                  message: 'لا توجد طلبات سابقة حتى الآن\nطلباتك ستظهر هنا بمجرد إرسالها 🚀',
+                  message:
+                      'لا توجد طلبات سابقة حتى الآن\nطلباتك ستظهر هنا بمجرد إرسالها 🚀',
                   icon: Icons.receipt_long_outlined,
                 )
               : ListView.builder(
@@ -49,12 +114,23 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   itemBuilder: (context, index) {
                     final order = orders[index];
                     final orderId = order['id']?.toString() ?? '';
-                    final status = order['status']?.toString() ?? 'waitingForPricing';
+                    final status =
+                        order['status']?.toString() ?? 'waitingForPricing';
                     final address = order['address']?.toString() ?? '';
-                    final itemsDesc = order['items_description']?.toString() ?? order['itemsDesc']?.toString() ?? 'لا توجد تفاصيل';
-                    final productsTotal = double.tryParse(order['products_total']?.toString() ?? '0') ?? 0.0;
-                    final deliveryFee = double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
-                    final totalPrice = double.tryParse(order['total_price']?.toString() ?? '0') ?? (productsTotal + deliveryFee);
+                    final itemsDesc = order['items_description']?.toString() ??
+                        order['items_desc']?.toString() ??
+                        order['itemsDesc']?.toString() ??
+                        'لا توجد تفاصيل';
+                    final deliveryFee =
+                        double.tryParse(order['delivery_fee']?.toString() ?? '0') ??
+                            0.0;
+                    final productsTotal =
+                        _resolveProductsTotal(order, deliveryFee);
+                    final totalPrice = double.tryParse(
+                            (order['total_price'] ?? order['total_amount'] ?? '')
+                                .toString()) ??
+                        (productsTotal + deliveryFee);
+                    final isSubmitting = _submittingOrderIds.contains(orderId);
 
                     final notificationKey = '$orderId-$status';
                     if (!_notifiedOrders.contains(notificationKey) &&
@@ -70,7 +146,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       elevation: 4,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(color: AppConstants.gold.withOpacity(0.3), width: 1.5),
+                        side: BorderSide(
+                            color: AppConstants.gold.withOpacity(0.3),
+                            width: 1.5),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(16),
@@ -82,18 +160,27 @@ class _OrdersScreenState extends State<OrdersScreen> {
                               children: [
                                 Text(
                                   'طلب #$orderId',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, color: AppConstants.gold, fontSize: 16),
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: AppConstants.gold,
+                                      fontSize: 16),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: AppConstants.gold.withOpacity(0.15),
                                     borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(color: AppConstants.gold.withOpacity(0.4)),
+                                    border: Border.all(
+                                        color:
+                                            AppConstants.gold.withOpacity(0.4)),
                                   ),
                                   child: Text(
-                                    _getStatusText(status),
-                                    style: const TextStyle(fontSize: 11, color: AppConstants.gold, fontWeight: FontWeight.bold),
+                                    appState.getArabicStatus(status),
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppConstants.gold,
+                                        fontWeight: FontWeight.bold),
                                   ),
                                 ),
                               ],
@@ -104,29 +191,38 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                 backgroundColor: AppConstants.gold,
                                 foregroundColor: Colors.black,
                                 minimumSize: const Size(double.infinity, 46),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
                                 elevation: 2,
                               ),
                               onPressed: () {
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (context) => OrderTrackingScreen(orderIdParam: orderId),
+                                    builder: (context) =>
+                                        OrderTrackingScreen(orderIdParam: orderId),
                                   ),
                                 );
                               },
-                              icon: const Icon(Icons.map_rounded, color: Colors.black),
+                              icon: const Icon(Icons.map_rounded,
+                                  color: Colors.black),
                               label: const Text(
                                 '🗺️ اضغط هنا لتتبع خط سير الطلب 🚀',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 13),
                               ),
                             ),
                             const SizedBox(height: 12),
                             Row(
                               children: [
-                                const Icon(Icons.location_on, size: 16, color: Colors.redAccent),
+                                const Icon(Icons.location_on,
+                                    size: 16, color: Colors.redAccent),
                                 const SizedBox(width: 6),
-                                Expanded(child: Text('العنوان: $address', style: const TextStyle(color: Colors.white70, fontSize: 13))),
+                                Expanded(
+                                    child: Text('العنوان: $address',
+                                        style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 13))),
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -137,22 +233,40 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                 color: Colors.black26,
                                 borderRadius: BorderRadius.circular(10),
                               ),
-                              child: Text('🛒 المنتجات: $itemsDesc', style: const TextStyle(color: Colors.white, fontSize: 13)),
+                              child: Text('🛒 المنتجات: $itemsDesc',
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 13)),
                             ),
                             const SizedBox(height: 10),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text('سعر المنتجات: $productsTotal ر.ي', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                                Text('رسوم التوصيل: $deliveryFee ر.ي', style: const TextStyle(color: AppConstants.gold, fontWeight: FontWeight.bold, fontSize: 12)),
+                                Text(
+                                    'سعر المنتجات: ${productsTotal.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        color: Colors.white70, fontSize: 12)),
+                                Text(
+                                    'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        color: AppConstants.gold,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12)),
                               ],
                             ),
                             const SizedBox(height: 4),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('الإجمالي الكلي:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)),
-                                Text('$totalPrice ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: AppConstants.gold, fontSize: 16)),
+                                const Text('الإجمالي الكلي:',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                        fontSize: 14)),
+                                Text('${totalPrice.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: AppConstants.gold,
+                                        fontSize: 16)),
                               ],
                             ),
                             const SizedBox(height: 14),
@@ -162,13 +276,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                 decoration: BoxDecoration(
                                   color: AppConstants.gold.withOpacity(0.1),
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppConstants.gold.withOpacity(0.5)),
+                                  border: Border.all(
+                                      color: AppConstants.gold.withOpacity(0.5)),
                                 ),
                                 child: Column(
                                   children: [
                                     const Text(
                                       'يرجى مراجعة رسوم التوصيل والموافقة للمتابعة 🚀',
-                                      style: TextStyle(color: AppConstants.gold, fontSize: 12, fontWeight: FontWeight.bold),
+                                      style: TextStyle(
+                                          color: AppConstants.gold,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold),
                                       textAlign: TextAlign.center,
                                     ),
                                     const SizedBox(height: 10),
@@ -179,17 +297,22 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor: Colors.green,
                                               foregroundColor: Colors.white,
-                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                              shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(10)),
                                             ),
-                                            onPressed: () async {
-                                              await appState.customerApprovePricing(orderId);
-                                              if (context.mounted) {
-                                                ScaffoldMessenger.of(context).showSnackBar(
-                                                  const SnackBar(content: Text('تم تأكيد السعر بنجاح وجاري إرساله للمندوب ✅')),
-                                                );
-                                              }
-                                            },
-                                            child: const Text('موافقة ✅', style: TextStyle(fontWeight: FontWeight.bold)),
+                                            onPressed: isSubmitting
+                                                ? null
+                                                : () => _handleAction(
+                                                      context,
+                                                      appState,
+                                                      orderId,
+                                                      approve: true,
+                                                    ),
+                                            child: const Text('موافقة ✅',
+                                                style: TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.bold)),
                                           ),
                                         ),
                                         const SizedBox(width: 10),
@@ -198,17 +321,22 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor: Colors.red,
                                               foregroundColor: Colors.white,
-                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                              shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(10)),
                                             ),
-                                            onPressed: () async {
-                                              await appState.customerCancelOrder(orderId);
-                                              if (context.mounted) {
-                                                ScaffoldMessenger.of(context).showSnackBar(
-                                                  const SnackBar(content: Text('تم إلغاء الطلب ❌')),
-                                                );
-                                              }
-                                            },
-                                            child: const Text('إلغاء الطلب ❌', style: TextStyle(fontWeight: FontWeight.bold)),
+                                            onPressed: isSubmitting
+                                                ? null
+                                                : () => _handleAction(
+                                                      context,
+                                                      appState,
+                                                      orderId,
+                                                      approve: false,
+                                                    ),
+                                            child: const Text('إلغاء الطلب ❌',
+                                                style: TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.bold)),
                                           ),
                                         ),
                                       ],
@@ -223,13 +351,19 @@ class _OrdersScreenState extends State<OrdersScreen> {
                               child: OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: AppConstants.gold,
-                                  side: const BorderSide(color: AppConstants.gold),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  side:
+                                      const BorderSide(color: AppConstants.gold),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 12),
                                 ),
-                                onPressed: () => _showClientOrderDetailsDialog(context, order),
+                                onPressed: () => _showClientOrderDetailsDialog(
+                                    context, appState, order),
                                 icon: const Icon(Icons.info_outline, size: 18),
-                                label: const Text('عرض تفاصيل الفاتورة 📋', style: TextStyle(fontWeight: FontWeight.bold)),
+                                label: const Text('عرض تفاصيل الفاتورة 📋',
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.bold)),
                               ),
                             ),
                           ],
@@ -243,56 +377,69 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
   }
 
-  void _showClientOrderDetailsDialog(BuildContext context, Map<String, dynamic> order) {
+  void _showClientOrderDetailsDialog(
+    BuildContext context,
+    AppState appState,
+    Map<String, dynamic> order,
+  ) {
+    final deliveryFee =
+        double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
+    final productsTotal = _resolveProductsTotal(order, deliveryFee);
+    final totalPrice = double.tryParse(
+            (order['total_price'] ?? order['total_amount'] ?? '').toString()) ??
+        (productsTotal + deliveryFee);
+
     showDialog(
       context: context,
       builder: (context) => GestureDetector(
         onTap: () => FocusScope.of(context).unfocus(),
         child: AlertDialog(
           backgroundColor: const Color(0xFF1E1E1E),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('تفاصيل طلبك #${order['id']} 📋', style: const TextStyle(color: AppConstants.gold)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('تفاصيل طلبك #${order['id']} 📋',
+              style: const TextStyle(color: AppConstants.gold)),
           content: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('📍 العنوان: ${order['address']}', style: const TextStyle(color: Colors.white70)),
+                Text('📍 العنوان: ${order['address']}',
+                    style: const TextStyle(color: Colors.white70)),
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
-                Text('🛒 المنتجات:\n${order['items_description'] ?? order['itemsDesc'] ?? 'لا توجد'}', style: const TextStyle(color: Colors.amberAccent)),
+                Text(
+                    '🛒 المنتجات:\n${order['items_description'] ?? order['items_desc'] ?? order['itemsDesc'] ?? 'لا توجد'}',
+                    style: const TextStyle(color: Colors.amberAccent)),
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
-                Text('💰 سعر المنتجات: ${order['products_total']} ر.ي', style: const TextStyle(color: Colors.white70)),
-                Text('🛵 رسوم التوصيل: ${order['delivery_fee']} ر.ي', style: const TextStyle(color: Colors.white70)),
-                Text('🏷️ الإجمالي الكلي: ${order['total_price']} ر.ي', style: const TextStyle(color: AppConstants.gold, fontWeight: FontWeight.bold)),
+                Text('💰 سعر المنتجات: ${productsTotal.toStringAsFixed(0)} ر.ي',
+                    style: const TextStyle(color: Colors.white70)),
+                Text('🛵 رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
+                    style: const TextStyle(color: Colors.white70)),
+                Text('🏷️ الإجمالي الكلي: ${totalPrice.toStringAsFixed(0)} ر.ي',
+                    style: const TextStyle(
+                        color: AppConstants.gold, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 10),
-                Text('حالة الطلب: ${_getStatusText(order['status']?.toString() ?? '')}', style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold)),
+                Text(
+                    'حالة الطلب: ${appState.getArabicStatus(order['status']?.toString())}',
+                    style: const TextStyle(
+                        color: Colors.cyanAccent, fontWeight: FontWeight.bold)),
               ],
             ),
           ),
           actions: [
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.gold, foregroundColor: Colors.black),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.gold,
+                  foregroundColor: Colors.black),
               onPressed: () => Navigator.pop(context),
-              child: const Text('إغلاق', style: TextStyle(fontWeight: FontWeight.bold)),
+              child: const Text('إغلاق',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ],
         ),
       ),
     );
-  }
-
-  String _getStatusText(String status) {
-    switch (status) {
-      case 'waitingForPricing': return 'بانتظار تحديد السعر من الإدارة ⏳';
-      case 'pricingSentToCustomer': return 'تم إرسال التسعيرة - بانتظار موافقتك 🔔';
-      case 'waitingCourierApproval': return 'بانتظار قبول المندوب';
-      case 'onTheWay': return 'المندوب في الطريق إليك 🛵';
-      case 'arrived': return 'وصل المندوب إلى موقعك 📍';
-      case 'delivered': return 'تم التسليم بنجاح ✅';
-      case 'cancelledByCustomer': return 'ملغي من العميل ❌';
-      default: return status;
-    }
   }
 }
