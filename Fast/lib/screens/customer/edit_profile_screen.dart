@@ -56,7 +56,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           : rawPhone,
     );
     _addressController = TextEditingController(
-      text: profile?['address']?.toString() ?? 'تعز - ديلوكس',
+      text: profile?['address']?.toString() ?? '',
     );
   }
 
@@ -364,7 +364,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   onSubmitted: (_) => _saveProfile(),
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
-                    labelText: 'العنوان (مثال: ديلوكس، شارع جمال...)',
+                    labelText: 'العنوان (اكتب عنوانك بالتفصيل)',
                     labelStyle: const TextStyle(color: Colors.grey),
                     prefixIcon: Icon(Icons.home, color: AppConstants.gold),
                     border: OutlineInputBorder(
@@ -420,7 +420,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         }
                       });
 
-                      if (mounted) {
+                      if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text(
@@ -472,7 +472,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                               ),
                             ),
                             child: Text(
-                              'تحديد الدبوس على موقعك في تعز',
+                              'تحديد الدبوس على موقعك',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: AppConstants.gold,
