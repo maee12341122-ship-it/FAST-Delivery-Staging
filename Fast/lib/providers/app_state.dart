@@ -1662,7 +1662,10 @@ class AppState extends ChangeNotifier {
         return 'بانتظار تحديد السعر من الإدارة';
       case 'pricingSentToCustomer':
       case 'pricing_sent_to_customer':
-        return 'تم تحديد السعر، بانتظار موافقة العميل';
+        return 'تم تحديد رسوم التوصيل، بانتظار موافقتك';
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
+        return 'تم تحديد سعر المنتجات، بانتظار موافقتك النهائية';
       case 'approvedByCustomer':
       case 'waitingCourierApproval':
       case 'waiting_courier_approval':
@@ -4627,11 +4630,28 @@ class AppState extends ChangeNotifier {
       throw Exception('معرف الطلب غير صالح.');
     }
 
-    final newStatus =
-        action == 'approve' ? 'approvedByCustomer' : 'cancelledByCustomer';
+    final existingOrder = orders.firstWhere(
+      (o) => o['id'].toString() == intOrderId.toString(),
+      orElse: () => <String, dynamic>{},
+    );
+    final currentOrderStatus =
+        (existingOrder['status'] ?? '').toString().trim();
+    final bool isApprovingFinalPrice = action == 'approve' &&
+        (currentOrderStatus == 'finalPricingSentToCustomer' ||
+            currentOrderStatus == 'final_pricing_sent_to_customer');
+
+    final newStatus = action == 'approve'
+        ? (isApprovingFinalPrice ? 'onTheWay' : 'approvedByCustomer')
+        : 'cancelledByCustomer';
+    final statusMessage = action == 'approve'
+        ? (isApprovingFinalPrice
+            ? 'وافق العميل على السعر النهائي، المندوب في طريقه للتسليم'
+            : 'وافق العميل على رسوم التوصيل وجاري تجهيز/متابعة الطلب')
+        : 'ألغى العميل الطلب';
+
     JsonMap updatedMap = {};
 
-    if (_hasConfiguredBackend) {
+    if (_hasConfiguredBackend && !isApprovingFinalPrice) {
       try {
         final responseData = await _postBackend(
           '/api/orders/$intOrderId/customer-action',
@@ -4653,6 +4673,7 @@ class AppState extends ChangeNotifier {
           .from('orders')
           .update({
             'status': newStatus,
+            'admin_message': statusMessage,
             'updated_at': DateTime.now().toUtc().toIso8601String(),
           })
           .eq('id', intOrderId)
@@ -4836,6 +4857,76 @@ class AppState extends ChangeNotifier {
 
   Future<void> courierUpdateArrival(dynamic orderId) async {
     await _submitCourierOrderAction(orderId, 'arrived');
+  }
+
+
+  Future<void> courierSubmitProductsPrice(
+    dynamic orderId,
+    double variableProductsPrice, {
+    double? fixedProductsPrice,
+  }) async {
+    final intOrderId = int.tryParse(orderId.toString());
+    if (intOrderId == null) {
+      throw Exception('معرف الطلب غير صالح.');
+    }
+    if (variableProductsPrice <= 0) {
+      throw Exception('الرجاء إدخال سعر صحيح للمنتجات أكبر من صفر.');
+    }
+
+    final existing = orders.firstWhere(
+      (o) => o['id'].toString() == intOrderId.toString(),
+      orElse: () => <String, dynamic>{},
+    );
+
+    final double baseFixedSubtotal = fixedProductsPrice ??
+        (double.tryParse(existing['products_total']?.toString() ?? '0') ?? 0.0);
+    final double deliveryFee =
+        double.tryParse(existing['delivery_fee']?.toString() ?? '0') ?? 0.0;
+
+    final double totalProducts =
+        (baseFixedSubtotal > 0 ? baseFixedSubtotal : 0.0) +
+            variableProductsPrice;
+    final double grandTotal = totalProducts + deliveryFee;
+
+    final updatePayload = <String, dynamic>{
+      'products_total': totalProducts,
+      'total_price': grandTotal,
+      'total_amount': grandTotal,
+      'status': 'finalPricingSentToCustomer',
+      'admin_message':
+          'تم تحديد سعر المنتجات (${totalProducts.toStringAsFixed(0)} ر.ي) مع التوصيل (${deliveryFee.toStringAsFixed(0)} ر.ي) — الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي، بانتظار موافقتك.',
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+
+    final updated = await supabase
+        .from('orders')
+        .update(updatePayload)
+        .eq('id', intOrderId)
+        .select()
+        .single()
+        .timeout(_fastNetworkTimeout);
+
+    final updatedMap = Map<String, dynamic>.from(updated);
+    _upsertOrderInList(updatedMap);
+    unawaited(fetchAdminFinancialReports());
+    _safeNotifyListeners();
+
+    unawaited(() async {
+      final custPhone = _normalizePhone(
+        (updatedMap['phone'] ?? existing['phone'] ?? '').toString(),
+      );
+      if (custPhone.isNotEmpty) {
+        await _dispatchUnifiedPushEvent(
+          recipientType: 'customer',
+          recipientId: custPhone,
+          title: 'تم تحديد سعر المنتجات للطلب #$intOrderId 💰',
+          body:
+              'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي | التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى الموافقة.',
+          eventType: 'final_pricing_sent',
+          orderId: intOrderId,
+        );
+      }
+    }());
   }
 
   Future<void> markOrderDelivered(dynamic orderId) async {
