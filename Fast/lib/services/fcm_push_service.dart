@@ -93,7 +93,8 @@ class FcmPushService {
   static void Function(Map<String, dynamic> payload)? _onTapCallback;
   static void Function(Map<String, dynamic> messageData)? _onForegroundMessage;
   static void Function(String rawPayload)? _onLocalPayloadTap;
-  static final Set<String> _handledMessageIds = <String>{};
+  static final Map<String, DateTime> _recentMessageTimestamps =
+      <String, DateTime>{};
 
   static void setForegroundMessageHandler(
     void Function(Map<String, dynamic> messageData)? handler,
@@ -101,13 +102,38 @@ class FcmPushService {
     _onForegroundMessage = handler;
   }
 
-  static bool _markMessageHandled(String? idOrKey) {
-    final key = (idOrKey ?? '').trim();
-    if (key.isEmpty) return false;
-    if (_handledMessageIds.contains(key)) return true;
-    _handledMessageIds.add(key);
-    if (_handledMessageIds.length > 200) {
-      _handledMessageIds.remove(_handledMessageIds.first);
+  static bool _isDuplicateIncomingMessage(RemoteMessage message) {
+    final now = DateTime.now();
+    _recentMessageTimestamps.removeWhere(
+      (_, ts) => now.difference(ts).inSeconds > 45,
+    );
+
+    final title =
+        (message.notification?.title ?? message.data['title'] ?? '').toString().trim();
+    final body =
+        (message.notification?.body ?? message.data['body'] ?? '').toString().trim();
+    final orderId = (message.data['order_id'] ?? '').toString().trim();
+    final role = (message.data['recipient_role'] ?? message.data['recipient_type'] ?? '')
+        .toString()
+        .trim();
+
+    final contentKey = 'content|$role|$orderId|$title|$body';
+    if (contentKey.replaceAll('|', '').isNotEmpty &&
+        _recentMessageTimestamps.containsKey(contentKey)) {
+      return true;
+    }
+
+    final msgId = (message.messageId ?? '').trim();
+    if (msgId.isNotEmpty) {
+      final idKey = 'id|$msgId';
+      if (_recentMessageTimestamps.containsKey(idKey)) {
+        return true;
+      }
+      _recentMessageTimestamps[idKey] = now;
+    }
+
+    if (contentKey.replaceAll('|', '').isNotEmpty) {
+      _recentMessageTimestamps[contentKey] = now;
     }
     return false;
   }
@@ -225,9 +251,7 @@ class FcmPushService {
       }
 
       FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
-        final msgKey = message.messageId ??
-            '${message.notification?.title ?? message.data['title'] ?? ''}_${message.data['order_id'] ?? ''}';
-        if (_markMessageHandled(msgKey)) return;
+        if (_isDuplicateIncomingMessage(message)) return;
 
         final combined = <String, dynamic>{
           ...message.data,
@@ -443,6 +467,25 @@ class FcmPushService {
     } catch (_) {}
   }
 
+  /// إزالة التوكن من الأدوار/الصفوف الأخرى على نفس الجهاز لمنع وصول الإشعارات لدور غير نشط
+  static Future<void> _detachTokenFromOtherRoles(
+    String token, {
+    required String activeRole,
+  }) async {
+    if (token.trim().isEmpty) return;
+    final supabase = Supabase.instance.client;
+    for (final otherTable in ['customers', 'admins', 'couriers']) {
+      if (activeRole == 'customer' && otherTable == 'customers') continue;
+      if (activeRole == 'admin' && otherTable == 'admins') continue;
+      if (activeRole == 'courier' && otherTable == 'couriers') continue;
+      try {
+        await supabase
+            .from(otherTable)
+            .update({'fcm_token': null}).eq('fcm_token', token.trim());
+      } catch (_) {}
+    }
+  }
+
   static Future<bool> syncTokenForCurrentUser({
     String? role,
     dynamic rowId,
@@ -504,6 +547,14 @@ class FcmPushService {
         return false;
       }
 
+      // تفريغ التوكن من أي صف آخر في نفس الجدول أو في الجداول الأخرى أولاً
+      try {
+        await supabase
+            .from(table)
+            .update({'fcm_token': null}).eq('fcm_token', token);
+      } catch (_) {}
+      await _detachTokenFromOtherRoles(token, activeRole: effectiveRole);
+
       if (hasValidId) {
         final idVal = effectiveId.toString().trim();
         final parsedIntId = int.tryParse(idVal);
@@ -517,9 +568,6 @@ class FcmPushService {
           debugPrint('FCM synced to $table by id=$filterId');
           return true;
         }
-        debugPrint(
-          'FCM id=$filterId not matched in $table, trying phone fallback...',
-        );
       }
 
       if (hasValidPhone) {
@@ -544,9 +592,6 @@ class FcmPushService {
             debugPrint('FCM synced to $table by phone candidates=$candidates');
             return true;
           }
-          debugPrint(
-            'FCM phone candidates=$candidates did not match any row in $table',
-          );
         }
       }
 
@@ -562,6 +607,10 @@ class FcmPushService {
     dynamic rowId,
     String? phone,
   }) async {
+    _lastRole = null;
+    _lastRowId = null;
+    _lastPhone = null;
+
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('fcm_last_role');
