@@ -858,9 +858,11 @@ class _CourierScreenState extends State<CourierScreen> {
     _syncCourierAvailabilityState(appState, courier, isBusy);
 
     final completedOrders = myOrders.where((o) {
-      final isDelivered = o['status']?.toString().trim() == 'delivered';
-      final isSettled = o['is_settled'] == true;
-      return isDelivered && !isSettled;
+      return o['status']?.toString().trim() == 'delivered';
+    }).toList();
+
+    final unsettledDeliveredOrders = completedOrders.where((o) {
+      return o['is_settled'] != true;
     }).toList();
 
     final activeOrders = myOrders
@@ -876,9 +878,8 @@ class _CourierScreenState extends State<CourierScreen> {
         .toList();
 
     var totalEarnings = 0.0;
-    var completedCount = 0;
-    for (final order in completedOrders) {
-      completedCount++;
+    var completedCount = completedOrders.length;
+    for (final order in unsettledDeliveredOrders) {
       totalEarnings +=
           double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
     }
