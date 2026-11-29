@@ -195,7 +195,8 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
     final String resolvedName =
         (resolvedUsername.isNotEmpty ? resolvedUsername : 'مشرف النظام').trim();
 
-    const String resolvedAddress = 'تعز';
+    final String resolvedAddress =
+        (record?['address'] ?? '').toString().trim();
 
     appState.setUser(
       name: resolvedName,
@@ -1148,7 +1149,7 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'أدخل اسمك وعنوانك التفصيلي بدقة في تعز',
+                        'أدخل اسمك وعنوانك التفصيلي بدقة',
                         style: TextStyle(color: Colors.grey, fontSize: 13),
                         textAlign: TextAlign.center,
                       ),
