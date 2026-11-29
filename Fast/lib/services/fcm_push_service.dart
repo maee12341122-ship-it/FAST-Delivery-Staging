@@ -4,13 +4,14 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-const AndroidNotificationChannel _bgHighImportanceChannel =
+const AndroidNotificationChannel kFastHighImportanceChannel =
     AndroidNotificationChannel(
   'high_importance_channel',
-  'إشعارات التطبيق المهمة',
-  description: 'قناة إشعارات الطلبات والتنبيهات الفورية',
+  'إشعارات Fast Delivery',
+  description: 'قناة إشعارات الطلبات والمحادثات الفورية',
   importance: Importance.max,
   playSound: true,
   enableVibration: true,
@@ -36,13 +37,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       if (title.isNotEmpty || body.isNotEmpty) {
         final plugin = FlutterLocalNotificationsPlugin();
         const androidInit =
-            AndroidInitializationSettings('@mipmap/ic_launcher');
+            AndroidInitializationSettings('@drawable/ic_stat_notification');
         await plugin.initialize(
           const InitializationSettings(android: androidInit),
         );
         final androidPlugin = plugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
-        await androidPlugin?.createNotificationChannel(_bgHighImportanceChannel);
+        await androidPlugin
+            ?.createNotificationChannel(kFastHighImportanceChannel);
 
         await plugin.show(
           DateTime.now().microsecondsSinceEpoch % 2147483647,
@@ -50,9 +52,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           body,
           NotificationDetails(
             android: AndroidNotificationDetails(
-              _bgHighImportanceChannel.id,
-              _bgHighImportanceChannel.name,
-              channelDescription: _bgHighImportanceChannel.description,
+              kFastHighImportanceChannel.id,
+              kFastHighImportanceChannel.name,
+              channelDescription: kFastHighImportanceChannel.description,
+              icon: '@drawable/ic_stat_notification',
               importance: Importance.max,
               priority: Priority.high,
               playSound: true,
@@ -71,22 +74,25 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 }
 
 class FcmPushService {
-  static final FlutterLocalNotificationsPlugin _localNotifications =
+  static final FlutterLocalNotificationsPlugin localNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
-  static const AndroidNotificationChannel _channel = _bgHighImportanceChannel;
+  static const AndroidNotificationChannel highImportanceChannel =
+      kFastHighImportanceChannel;
 
   static String? _lastRole;
   static dynamic _lastRowId;
   static String? _lastPhone;
   static String? _cachedToken;
   static bool _firebaseReady = false;
+  static bool _localPluginInitialized = false;
   static bool _listenersInitialized = false;
   static bool _openedListenersAttached = false;
   static bool _refreshListenerAttached = false;
   static Future<void>? _initFuture;
   static void Function(Map<String, dynamic> payload)? _onTapCallback;
   static void Function(Map<String, dynamic> messageData)? _onForegroundMessage;
+  static void Function(String rawPayload)? _onLocalPayloadTap;
   static final Set<String> _handledMessageIds = <String>{};
 
   static void setForegroundMessageHandler(
@@ -127,6 +133,61 @@ class FcmPushService {
     await _initFuture;
   }
 
+  static Future<void> ensureLocalNotificationsInitialized({
+    void Function(String rawPayload)? onLocalPayloadTap,
+  }) async {
+    if (onLocalPayloadTap != null) {
+      _onLocalPayloadTap = onLocalPayloadTap;
+    }
+    if (_localPluginInitialized) return;
+
+    try {
+      const androidInit =
+          AndroidInitializationSettings('@drawable/ic_stat_notification');
+      const iosInit = DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      );
+      const initSettings = InitializationSettings(
+        android: androidInit,
+        iOS: iosInit,
+      );
+
+      await localNotificationsPlugin.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          final raw = response.payload;
+          if (raw == null || raw.isEmpty) return;
+
+          if (_onTapCallback != null) {
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map) {
+                _onTapCallback!(Map<String, dynamic>.from(decoded));
+                return;
+              }
+            } catch (_) {}
+            _onTapCallback!({'order_id': raw, 'raw_payload': raw});
+            return;
+          }
+
+          if (_onLocalPayloadTap != null) {
+            _onLocalPayloadTap!(raw);
+          }
+        },
+      );
+
+      final androidPlugin = localNotificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.createNotificationChannel(highImportanceChannel);
+      _localPluginInitialized = true;
+    } catch (e) {
+      debugPrint('FCM local notifications init error: $e');
+    }
+  }
+
   static Future<void> initialize({
     void Function(Map<String, dynamic> payload)? onNotificationTap,
     void Function(Map<String, dynamic> messageData)? onForegroundMessage,
@@ -139,12 +200,15 @@ class FcmPushService {
     }
 
     await _ensureFirebaseInitialized();
+    await ensureLocalNotificationsInitialized();
 
     if (!_listenersInitialized) {
       _listenersInitialized = true;
 
       try {
-        FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+        FirebaseMessaging.onBackgroundMessage(
+          firebaseMessagingBackgroundHandler,
+        );
       } catch (e) {
         debugPrint('FCM onBackgroundMessage error: $e');
       }
@@ -158,35 +222,6 @@ class FcmPushService {
         );
       } catch (e) {
         debugPrint('FCM foreground options error: $e');
-      }
-
-      try {
-        const androidInit =
-            AndroidInitializationSettings('@mipmap/ic_launcher');
-        const initSettings = InitializationSettings(android: androidInit);
-        await _localNotifications.initialize(
-          initSettings,
-          onDidReceiveNotificationResponse: (NotificationResponse response) {
-            final raw = response.payload;
-            if (raw != null && raw.isNotEmpty && _onTapCallback != null) {
-              try {
-                final decoded = jsonDecode(raw);
-                if (decoded is Map) {
-                  _onTapCallback!(Map<String, dynamic>.from(decoded));
-                  return;
-                }
-              } catch (_) {}
-              _onTapCallback!({'order_id': raw, 'raw_payload': raw});
-            }
-          },
-        );
-
-        final androidPlugin = _localNotifications
-            .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>();
-        await androidPlugin?.createNotificationChannel(_channel);
-      } catch (e) {
-        debugPrint('FCM local notifications init error: $e');
       }
 
       FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
@@ -216,15 +251,16 @@ class FcmPushService {
 
         if (title.isNotEmpty || body.isNotEmpty) {
           try {
-            await _localNotifications.show(
+            await localNotificationsPlugin.show(
               DateTime.now().microsecondsSinceEpoch % 2147483647,
               title,
               body,
               NotificationDetails(
                 android: AndroidNotificationDetails(
-                  _channel.id,
-                  _channel.name,
-                  channelDescription: _channel.description,
+                  highImportanceChannel.id,
+                  highImportanceChannel.name,
+                  channelDescription: highImportanceChannel.description,
+                  icon: '@drawable/ic_stat_notification',
                   importance: Importance.max,
                   priority: Priority.high,
                   playSound: true,
@@ -255,16 +291,20 @@ class FcmPushService {
         _onTapCallback?.call(combined);
       });
 
-      final initialMsg = await FirebaseMessaging.instance.getInitialMessage();
-      if (initialMsg != null) {
-        final combined = <String, dynamic>{
-          ...initialMsg.data,
-          if (initialMsg.notification?.title != null)
-            'title': initialMsg.notification!.title,
-          if (initialMsg.notification?.body != null)
-            'body': initialMsg.notification!.body,
-        };
-        _onTapCallback?.call(combined);
+      try {
+        final initialMsg = await FirebaseMessaging.instance.getInitialMessage();
+        if (initialMsg != null) {
+          final combined = <String, dynamic>{
+            ...initialMsg.data,
+            if (initialMsg.notification?.title != null)
+              'title': initialMsg.notification!.title,
+            if (initialMsg.notification?.body != null)
+              'body': initialMsg.notification!.body,
+          };
+          _onTapCallback?.call(combined);
+        }
+      } catch (e) {
+        debugPrint('FCM getInitialMessage error: $e');
       }
     }
   }
@@ -272,21 +312,38 @@ class FcmPushService {
   static void messagingTokenRefreshListener() {
     if (_refreshListenerAttached) return;
     _refreshListenerAttached = true;
-    FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
+    FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
       final clean = newToken.trim();
-      if (clean.isNotEmpty) {
-        _cachedToken = clean;
-        debugPrint('FCM Token refreshed: $clean');
-        if (_lastRole != null || _lastRowId != null || _lastPhone != null) {
-          unawaited(
-            syncTokenForCurrentUser(
-              role: _lastRole,
-              rowId: _lastRowId,
-              phone: _lastPhone,
-              explicitToken: clean,
-            ),
-          );
-        }
+      if (clean.isEmpty) return;
+      _cachedToken = clean;
+      debugPrint('FCM Token refreshed: $clean');
+
+      String? role = _lastRole;
+      dynamic rowId = _lastRowId;
+      String? phone = _lastPhone;
+
+      if (role == null || (rowId == null && phone == null)) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          role ??= prefs.getString('fcm_last_role');
+          rowId ??= prefs.getString('fcm_last_row_id');
+          phone ??= prefs.getString('fcm_last_phone') ??
+              prefs.getString('userPhone');
+          if (role == null && phone != null && phone.trim().isNotEmpty) {
+            role = 'customer';
+          }
+        } catch (_) {}
+      }
+
+      if (role != null || rowId != null || phone != null) {
+        unawaited(
+          syncTokenForCurrentUser(
+            role: role,
+            rowId: rowId,
+            phone: phone,
+            explicitToken: clean,
+          ),
+        );
       }
     });
   }
@@ -299,6 +356,12 @@ class FcmPushService {
         badge: true,
         sound: true,
       );
+      try {
+        final androidPlugin = localNotificationsPlugin
+            .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin>();
+        await androidPlugin?.requestNotificationsPermission();
+      } catch (_) {}
       debugPrint('FCM permission status: ${settings.authorizationStatus}');
       return settings;
     } catch (e) {
@@ -349,6 +412,9 @@ class FcmPushService {
 
   static String _normalizePhoneDigits(String phone) {
     var digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsOnly.startsWith('00967') && digitsOnly.length > 9) {
+      digitsOnly = digitsOnly.substring(5);
+    }
     if (digitsOnly.startsWith('967') && digitsOnly.length > 9) {
       digitsOnly = digitsOnly.substring(3);
     }
@@ -356,6 +422,25 @@ class FcmPushService {
       digitsOnly = digitsOnly.substring(1);
     }
     return digitsOnly.trim();
+  }
+
+  static Future<void> _persistTargetMeta({
+    String? role,
+    dynamic rowId,
+    String? phone,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (role != null && role.trim().isNotEmpty) {
+        await prefs.setString('fcm_last_role', role.trim().toLowerCase());
+      }
+      if (rowId != null && rowId.toString().trim().isNotEmpty) {
+        await prefs.setString('fcm_last_row_id', rowId.toString().trim());
+      }
+      if (phone != null && phone.trim().isNotEmpty) {
+        await prefs.setString('fcm_last_phone', phone.trim());
+      }
+    } catch (_) {}
   }
 
   static Future<bool> syncTokenForCurrentUser({
@@ -373,6 +458,12 @@ class FcmPushService {
     if (phone != null && phone.trim().isNotEmpty) {
       _lastPhone = phone.trim();
     }
+
+    unawaited(_persistTargetMeta(
+      role: _lastRole,
+      rowId: _lastRowId,
+      phone: _lastPhone,
+    ));
 
     final effectiveRole = _lastRole;
     final effectiveId = _lastRowId;
@@ -427,7 +518,8 @@ class FcmPushService {
           return true;
         }
         debugPrint(
-            'FCM id=$filterId not matched in $table, trying phone fallback...');
+          'FCM id=$filterId not matched in $table, trying phone fallback...',
+        );
       }
 
       if (hasValidPhone) {
@@ -453,7 +545,8 @@ class FcmPushService {
             return true;
           }
           debugPrint(
-              'FCM phone candidates=$candidates did not match any row in $table');
+            'FCM phone candidates=$candidates did not match any row in $table',
+          );
         }
       }
 
@@ -469,6 +562,13 @@ class FcmPushService {
     dynamic rowId,
     String? phone,
   }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('fcm_last_role');
+      await prefs.remove('fcm_last_row_id');
+      await prefs.remove('fcm_last_phone');
+    } catch (_) {}
+
     try {
       final cleanRole = (role ?? '').trim().toLowerCase();
       if (cleanRole.isEmpty) return;
@@ -488,7 +588,9 @@ class FcmPushService {
       if (rowId != null && rowId.toString().trim().isNotEmpty) {
         final rawId = rowId.toString().trim();
         final filterId = int.tryParse(rawId) ?? rawId;
-        await supabase.from(table).update({'fcm_token': null}).eq('id', filterId);
+        await supabase
+            .from(table)
+            .update({'fcm_token': null}).eq('id', filterId);
         return;
       }
 
@@ -531,7 +633,7 @@ class FcmPushService {
         'event_type': eventType.trim(),
     };
 
-    await Supabase.instance.client.functions.invoke(
+    final response = await Supabase.instance.client.functions.invoke(
       'send-fcm-push',
       body: {
         'tokens': cleanTokens,
@@ -541,6 +643,9 @@ class FcmPushService {
           'event_type': eventType.trim(),
         'data': payloadData,
       },
+    );
+    debugPrint(
+      'FCM send-fcm-push response (${response.status}): ${response.data}',
     );
   }
 }
