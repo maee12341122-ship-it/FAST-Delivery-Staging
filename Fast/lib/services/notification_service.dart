@@ -11,21 +11,8 @@ import '../screens/chat_screen.dart';
 import 'fcm_push_service.dart';
 
 class NotificationService {
-  static final FlutterLocalNotificationsPlugin _localNotificationsPlugin =
-      FlutterLocalNotificationsPlugin();
-
   static bool _isInitialized = false;
   static final Set<String> _recentlyShownKeys = <String>{};
-
-  static const AndroidNotificationChannel _highImportanceChannel =
-      AndroidNotificationChannel(
-    'high_importance_channel',
-    'تنبيهات صوتية - Fast Delivery',
-    description: 'قناة مخصصة لتنبيهات الطلبات والشات مع الصوت والاهتزاز',
-    importance: Importance.max,
-    playSound: true,
-    enableVibration: true,
-  );
 
   static void Function(Map<String, dynamic> notificationItem)?
       onNotificationReceived;
@@ -36,6 +23,9 @@ class NotificationService {
 
   static String _normalizePhone(String phone) {
     var clean = phone.trim().replaceAll(RegExp(r'[^0-9]'), '');
+    if (clean.startsWith('00967') && clean.length > 9) {
+      clean = clean.substring(5);
+    }
     if (clean.startsWith('967') && clean.length > 9) clean = clean.substring(3);
     if (clean.startsWith('0') && clean.length > 9) clean = clean.substring(1);
     return clean;
@@ -114,7 +104,7 @@ class NotificationService {
     }
   }
 
-  /// تهيئة الإشعارات المحلية فقط دون تسجيل مستمعات FCM مكررة (تتولاها FcmPushService)
+  /// تهيئة الإشعارات المحلية عبر نفس نسخة FcmPushService لتجنب تضارب المستمعات والقنوات
   static Future<void> initialize({
     void Function(String playerId)? onPlayerIdChanged,
     void Function(Map<String, dynamic> notificationItem)? onExternalNotification,
@@ -130,36 +120,12 @@ class NotificationService {
         await Firebase.initializeApp();
       }
 
-      const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
-
-      const DarwinInitializationSettings initializationSettingsIOS =
-          DarwinInitializationSettings(
-        requestAlertPermission: false,
-        requestBadgePermission: false,
-        requestSoundPermission: false,
-      );
-
-      const InitializationSettings initializationSettings =
-          InitializationSettings(
-        android: initializationSettingsAndroid,
-        iOS: initializationSettingsIOS,
-      );
-
-      await _localNotificationsPlugin.initialize(
-        initializationSettings,
-        onDidReceiveNotificationResponse: (NotificationResponse response) {
-          debugPrint('🚀 [النقر على الإشعار المحلي]: ${response.payload}');
-          if (response.payload != null && response.payload!.isNotEmpty) {
-            handleNotificationNavigationFromPayload(response.payload!);
-          }
+      await FcmPushService.ensureLocalNotificationsInitialized(
+        onLocalPayloadTap: (rawPayload) {
+          debugPrint('🚀 [النقر على الإشعار المحلي]: $rawPayload');
+          handleNotificationNavigationFromPayload(rawPayload);
         },
       );
-
-      final androidPlugin = _localNotificationsPlugin
-          .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>();
-      await androidPlugin?.createNotificationChannel(_highImportanceChannel);
 
       debugPrint('🟢 تم تهيئة الإشعارات المحلية بنجاح دون تضارب مستمعات');
     } catch (e) {
@@ -173,7 +139,8 @@ class NotificationService {
       final decoded = jsonDecode(rawPayload);
       if (decoded is Map) {
         handleNotificationNavigationFromMap(
-            Map<String, dynamic>.from(decoded));
+          Map<String, dynamic>.from(decoded),
+        );
         return;
       }
     } catch (_) {}
@@ -188,8 +155,9 @@ class NotificationService {
         .toString()
         .toLowerCase();
     final orderId = _extractOrderIdFromMap(data, fallbackText);
-    final chatId =
-        (data['chat_id'] ?? data['chatId'] ?? data['room_id'])?.toString().trim();
+    final chatId = (data['chat_id'] ?? data['chatId'] ?? data['room_id'])
+        ?.toString()
+        .trim();
 
     if ((type.contains('chat') ||
             type.contains('message') ||
@@ -200,13 +168,15 @@ class NotificationService {
         navigatorKey.currentState!.push(
           MaterialPageRoute(
             builder: (_) => ChatScreen(
-              orderId: (orderId != null && orderId.isNotEmpty) ? orderId : chatId!,
+              orderId:
+                  (orderId != null && orderId.isNotEmpty) ? orderId : chatId!,
               userRole: (data['recipient_type'] ??
                       data['recipient_role'] ??
                       data['user_role'] ??
                       'customer')
                   .toString(),
-              targetChat: (data['target_chat'] ?? 'unified_order_chat').toString(),
+              targetChat:
+                  (data['target_chat'] ?? 'unified_order_chat').toString(),
             ),
           ),
         );
@@ -433,12 +403,18 @@ class NotificationService {
     if (_isDuplicateEvent(key)) return;
 
     try {
-      const AndroidNotificationDetails androidPlatformChannelSpecifics =
+      await FcmPushService.ensureLocalNotificationsInitialized(
+        onLocalPayloadTap: (rawPayload) {
+          handleNotificationNavigationFromPayload(rawPayload);
+        },
+      );
+
+      final AndroidNotificationDetails androidPlatformChannelSpecifics =
           AndroidNotificationDetails(
-        'high_importance_channel',
-        'تنبيهات صوتية - Fast Delivery',
-        channelDescription:
-            'قناة مخصصة لتنبيهات الطلبات والشات مع الصوت والاهتزاز',
+        FcmPushService.highImportanceChannel.id,
+        FcmPushService.highImportanceChannel.name,
+        channelDescription: FcmPushService.highImportanceChannel.description,
+        icon: '@drawable/ic_stat_notification',
         importance: Importance.max,
         priority: Priority.high,
         playSound: true,
@@ -452,7 +428,7 @@ class NotificationService {
         presentBadge: true,
       );
 
-      const NotificationDetails platformChannelSpecifics = NotificationDetails(
+      final NotificationDetails platformChannelSpecifics = NotificationDetails(
         android: androidPlatformChannelSpecifics,
         iOS: iOSPlatformChannelSpecifics,
       );
@@ -460,7 +436,7 @@ class NotificationService {
       final String? orderIdPayload =
           payload ?? _extractOrderIdFromText('$title $body');
 
-      await _localNotificationsPlugin.show(
+      await FcmPushService.localNotificationsPlugin.show(
         _nextNotificationId(),
         title,
         body,
