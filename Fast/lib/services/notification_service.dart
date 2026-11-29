@@ -12,7 +12,7 @@ import 'fcm_push_service.dart';
 
 class NotificationService {
   static bool _isInitialized = false;
-  static final Set<String> _recentlyShownKeys = <String>{};
+  static final Map<String, DateTime> _recentEventTimes = <String, DateTime>{};
 
   static void Function(Map<String, dynamic> notificationItem)?
       onNotificationReceived;
@@ -45,12 +45,16 @@ class NotificationService {
   }
 
   static bool _isDuplicateEvent(String key) {
-    if (key.isEmpty) return false;
-    if (_recentlyShownKeys.contains(key)) return true;
-    _recentlyShownKeys.add(key);
-    if (_recentlyShownKeys.length > 150) {
-      _recentlyShownKeys.remove(_recentlyShownKeys.first);
+    final clean = key.trim();
+    if (clean.isEmpty) return false;
+    final now = DateTime.now();
+    _recentEventTimes.removeWhere(
+      (_, ts) => now.difference(ts).inSeconds > 30,
+    );
+    if (_recentEventTimes.containsKey(clean)) {
+      return true;
     }
+    _recentEventTimes[clean] = now;
     return false;
   }
 
@@ -69,9 +73,7 @@ class NotificationService {
       '$cleanTitle $cleanBody',
     );
 
-    final dedupeKey = (messageId != null && messageId.trim().isNotEmpty)
-        ? 'fcm_${messageId.trim()}'
-        : '${cleanTitle}_${cleanBody}_${orderId ?? ''}';
+    final dedupeKey = '$cleanTitle|$cleanBody|${orderId ?? ''}';
 
     final item = <String, dynamic>{
       'title': cleanTitle.isNotEmpty ? cleanTitle : 'إشعار جديد',
@@ -79,6 +81,8 @@ class NotificationService {
       'time': DateTime.now().toIso8601String(),
       'is_read': false,
       'dedupe_key': dedupeKey,
+      if (messageId != null && messageId.trim().isNotEmpty)
+        'message_id': messageId.trim(),
       if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
       if (additionalData != null && additionalData.isNotEmpty)
         'additionalData': additionalData,
@@ -104,7 +108,6 @@ class NotificationService {
     }
   }
 
-  /// تهيئة الإشعارات المحلية عبر نفس نسخة FcmPushService لتجنب تضارب المستمعات والقنوات
   static Future<void> initialize({
     void Function(String playerId)? onPlayerIdChanged,
     void Function(Map<String, dynamic> notificationItem)? onExternalNotification,
@@ -232,9 +235,6 @@ class NotificationService {
       if (cleanTable == 'admins') {
         final intAdminId = int.tryParse(cleanId);
         if (intAdminId != null) {
-          await client
-              .from('admins')
-              .update({'fcm_token': fcmToken}).eq('id', intAdminId);
           await FcmPushService.syncTokenForCurrentUser(
             role: 'admin',
             rowId: intAdminId,
@@ -247,9 +247,9 @@ class NotificationService {
               idVal.contains('@') ? idVal.split('@').first : idVal;
           final rows = await client
               .from('admins')
-              .update({'fcm_token': fcmToken})
+              .select('id')
               .eq('username', usernameVal)
-              .select('id');
+              .limit(1);
           if (rows.isNotEmpty) {
             await FcmPushService.syncTokenForCurrentUser(
               role: 'admin',
@@ -257,34 +257,15 @@ class NotificationService {
               explicitToken: fcmToken,
             );
           }
-        } else {
-          final authUser = client.auth.currentUser;
-          final email = (authUser?.email ?? '').trim().toLowerCase();
-          if (email.isNotEmpty) {
-            final usernameVal =
-                email.contains('@') ? email.split('@').first : email;
-            final rows = await client
-                .from('admins')
-                .update({'fcm_token': fcmToken})
-                .eq('username', usernameVal)
-                .select('id');
-            if (rows.isNotEmpty) {
-              await FcmPushService.syncTokenForCurrentUser(
-                role: 'admin',
-                rowId: rows.first['id'],
-                explicitToken: fcmToken,
-              );
-            }
-          }
         }
       } else if (cleanTable == 'couriers') {
         final authUser = client.auth.currentUser;
         if (authUser != null && cleanId == authUser.id) {
           final rows = await client
               .from('couriers')
-              .update({'fcm_token': fcmToken})
+              .select('id')
               .eq('auth_user_id', authUser.id)
-              .select('id');
+              .limit(1);
           if (rows.isNotEmpty) {
             await FcmPushService.syncTokenForCurrentUser(
               role: 'courier',
@@ -295,9 +276,6 @@ class NotificationService {
         } else {
           final intCourierId = int.tryParse(cleanId);
           final filterId = intCourierId ?? cleanId;
-          await client
-              .from('couriers')
-              .update({'fcm_token': fcmToken}).eq('id', filterId);
           await FcmPushService.syncTokenForCurrentUser(
             role: 'courier',
             rowId: filterId,
@@ -307,31 +285,18 @@ class NotificationService {
       } else if (cleanTable == 'customers') {
         final normalizedPhone = _normalizePhone(cleanId);
         if (normalizedPhone.isNotEmpty) {
-          final formattedPhone = '+967$normalizedPhone';
-          final zeroPhone = '0$normalizedPhone';
-          await client
-              .from('customers')
-              .update({'fcm_token': fcmToken})
-              .or('phone.eq.$normalizedPhone,phone.eq.$formattedPhone,phone.eq.$zeroPhone');
           await FcmPushService.syncTokenForCurrentUser(
             role: 'customer',
             phone: normalizedPhone,
             explicitToken: fcmToken,
           );
         } else {
-          await client
-              .from('customers')
-              .update({'fcm_token': fcmToken}).eq('id', cleanId);
           await FcmPushService.syncTokenForCurrentUser(
             role: 'customer',
             rowId: cleanId,
             explicitToken: fcmToken,
           );
         }
-      } else {
-        await client
-            .from(cleanTable)
-            .update({'fcm_token': fcmToken}).eq('id', cleanId);
       }
     } catch (e) {
       debugPrint('⚠️ خطأ في حفظ FCM Token في Supabase: $e');
@@ -350,7 +315,6 @@ class NotificationService {
     );
   }
 
-  /// إرسال مباشر من Flutter إلى دالة send-fcm-push في Supabase
   static Future<void> sendNotificationToUser({
     List<String>? playerIds,
     String? targetPlayerId,
@@ -399,7 +363,7 @@ class NotificationService {
   }) async {
     final key = (dedupeKey != null && dedupeKey.trim().isNotEmpty)
         ? dedupeKey.trim()
-        : '${title.trim()}_${body.trim()}';
+        : '${title.trim()}|${body.trim()}|${payload ?? ''}';
     if (_isDuplicateEvent(key)) return;
 
     try {
