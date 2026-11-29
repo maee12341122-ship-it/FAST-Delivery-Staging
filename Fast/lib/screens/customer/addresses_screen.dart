@@ -102,7 +102,7 @@ class _AddressesScreenState extends State<AddressesScreen> {
                       },
                       style: TextStyle(color: textColor),
                       decoration: InputDecoration(
-                        labelText: 'تسمية العنوان (مثل: منزل هشام المريش)',
+                        labelText: 'تسمية العنوان',
                         labelStyle: const TextStyle(
                           color: Colors.grey,
                           fontSize: 13,
@@ -182,7 +182,7 @@ class _AddressesScreenState extends State<AddressesScreen> {
                       },
                       style: TextStyle(color: textColor),
                       decoration: InputDecoration(
-                        labelText: 'المنطقة أو الحي (مثل: المسبح، ديلوكس)*',
+                        labelText: 'المنطقة أو الحي*',
                         labelStyle: const TextStyle(
                           color: Colors.grey,
                           fontSize: 13,
@@ -274,7 +274,9 @@ class _AddressesScreenState extends State<AddressesScreen> {
                           details: _detailsController.text.trim(),
                           instructions: _instructionsController.text.trim(),
                         );
-                        await appState.updateUserAddress(updatedAddress);
+                        await appState.removeUserAddress(addressToEdit.id);
+                        await appState.addUserAddress(updatedAddress);
+                        appState.selectDefaultAddress(updatedAddress);
 
                         if (context.mounted) {
                           Navigator.pop(dialogContext);
