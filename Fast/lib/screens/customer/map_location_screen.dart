@@ -38,7 +38,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   ];
 
-  // مرجع محلي سريع لأحياء ومناطق تعز ليعمل البحث والتحديد بدون الاعتماد الكلي على Nominatim
+  // مرجع محلي سريع لمساعدة البحث عند تعذر الاتصال بخدمة البحث الخارجية
   static const List<_TaizLandmark> _taizLandmarks = [
     _TaizLandmark(
       name: 'شارع جمال',
@@ -112,7 +112,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   String? _error;
   bool _isServiceDisabled = false;
   bool _isPermissionDeniedForever = false;
-  String _detectedAreaLabel = 'تعز - منطقة معتمدة 📍';
+  String _detectedAreaLabel = 'موقع محدد على الخريطة 📍';
   Timer? _geocodeDebounce;
 
   bool _userEditedAddressManually = false;
@@ -128,8 +128,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     _customAddressController.addListener(_onAddressTextChanged);
     _selectedPoint = widget.initialPoint ?? _taizCenter;
     _detectedAreaLabel = getTaizAreaName(_selectedPoint!);
-    _autoFillAddressFromLabel(_detectedAreaLabel);
-    unawaited(_reverseGeocodePoint(_selectedPoint!, forceAutoFill: true));
+    unawaited(_reverseGeocodePoint(_selectedPoint!, forceAutoFill: false));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkInitialLocationStatus();
     });
@@ -150,6 +149,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
   void _autoFillAddressFromLabel(String label, {bool force = false}) {
     if (!force && _userEditedAddressManually) return;
+    if (_customAddressController.text.trim().isNotEmpty && !force) return;
     final cleanText = _cleanAreaText(label);
     if (cleanText.isEmpty) return;
 
@@ -254,7 +254,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         lng <= 44.028) {
       return 'عصيفرة 📍';
     } else {
-      return 'تعز - منطقة معتمدة 📍';
+      return 'موقع محدد على الخريطة 📍';
     }
   }
 
@@ -340,7 +340,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         }
       }
     } catch (_) {
-      // في حال حظر أو بطء Nominatim على بعض الشبكات يبقى على اسم المنطقة المحلي في تعز
       if (mounted) {
         final localLabel = getTaizAreaName(point);
         setState(() {
@@ -359,12 +358,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     setState(() => _searchingPlace = true);
 
     try {
-      // أولاً: محاولة البحث عبر Nominatim مع مهلة قصيرة حتى لا ينتظر المستخدم طويلاً إذا كان محجوباً على الشبكة
-      final searchQuery = query.contains('تعز') || query.contains('اليمن')
-          ? query
-          : '$query تعز';
       final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=ar&q=${Uri.encodeComponent(searchQuery)}',
+        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=ar&q=${Uri.encodeComponent(query)}',
       );
 
       final res = await http.get(
@@ -388,34 +383,29 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                 .split(',')
                 .first
                 .trim();
-            _userEditedAddressManually = false;
             setState(() {
               _selectedPoint = target;
               _detectedAreaLabel = '$display 📍';
               _searchingPlace = false;
             });
-            _autoFillAddressFromLabel(display, force: true);
+            _autoFillAddressFromLabel(display, force: false);
             _mapController.move(target, 16.5);
             return;
           }
         }
       }
-    } catch (_) {
-      // ننتقل مباشرة للبحث المحلي في تعز عند تعذر الاتصال بالخدمة الخارجية
-    }
+    } catch (_) {}
 
     if (!mounted) return;
 
-    // ثانياً: البحث المحلي الفوري في مناطق تعز
     final localMatch = _findLocalTaizMatch(query);
     if (localMatch != null) {
-      _userEditedAddressManually = false;
       setState(() {
         _selectedPoint = localMatch.point;
         _detectedAreaLabel = '${localMatch.name} 📍';
         _searchingPlace = false;
       });
-      _autoFillAddressFromLabel(localMatch.name, force: true);
+      _autoFillAddressFromLabel(localMatch.name, force: false);
       _mapController.move(localMatch.point, 16.5);
       return;
     }
@@ -425,7 +415,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-              'تعذر الوصول لخدمة البحث الخارجية؛ جرّب اسم منطقة في تعز أو حرّك الخريطة مباشرة.'),
+              'تعذر الوصول لخدمة البحث الخارجية؛ يمكنك تحريك الخريطة وكتابة عنوانك يدوياً.'),
         ),
       );
     }
@@ -518,16 +508,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       return;
     }
 
-    final areaName = _detectedAreaLabel.isNotEmpty
-        ? _detectedAreaLabel
-        : getTaizAreaName(_selectedPoint!);
-    final cleanArea = _cleanAreaText(areaName);
-    final finalFullAddress = addressText.contains(cleanArea)
-        ? addressText
-        : '$addressText - $areaName';
-
     Navigator.pop(context, {
-      'address': finalFullAddress,
+      'address': addressText,
       'latLng': _selectedPoint,
     });
   }
@@ -611,30 +593,28 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       if (!mounted) return;
 
       final localArea = getTaizAreaName(point);
-      _userEditedAddressManually = false;
       setState(() {
         _selectedPoint = point;
         _detectedAreaLabel = localArea;
         _error = null;
       });
-      _autoFillAddressFromLabel(localArea, force: true);
+      _autoFillAddressFromLabel(localArea, force: false);
 
       _mapController.move(point, 17.5);
-      unawaited(_reverseGeocodePoint(point, forceAutoFill: true));
+      unawaited(_reverseGeocodePoint(point, forceAutoFill: false));
     } catch (error) {
       try {
         final lastKnown = await Geolocator.getLastKnownPosition();
         if (lastKnown != null && mounted) {
           final fallbackPoint = LatLng(lastKnown.latitude, lastKnown.longitude);
           final localArea = getTaizAreaName(fallbackPoint);
-          _userEditedAddressManually = false;
           setState(() {
             _selectedPoint = fallbackPoint;
             _detectedAreaLabel = localArea;
             _error =
                 'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
           });
-          _autoFillAddressFromLabel(localArea, force: true);
+          _autoFillAddressFromLabel(localArea, force: false);
           _mapController.move(fallbackPoint, 17.0);
           return;
         }
@@ -800,7 +780,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                         style:
                             const TextStyle(color: Colors.white, fontSize: 13),
                         decoration: InputDecoration(
-                          hintText: 'مثال: حي الروضة، بجوار الشارع العام',
+                          hintText: 'اكتب عنوانك التفصيلي هنا...',
                           hintStyle: const TextStyle(color: Colors.grey),
                           filled: true,
                           fillColor: backgroundColor,
