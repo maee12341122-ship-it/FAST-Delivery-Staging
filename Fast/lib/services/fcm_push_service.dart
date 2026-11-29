@@ -9,7 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 const AndroidNotificationChannel kFastHighImportanceChannel =
     AndroidNotificationChannel(
-  'high_importance_channel',
+  'fast_delivery_alerts_v2',
   'إشعارات Fast Delivery',
   description: 'قناة إشعارات الطلبات والمحادثات الفورية',
   importance: Importance.max,
