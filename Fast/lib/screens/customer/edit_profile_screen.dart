@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/app_state.dart';
 import '../../utils/constants.dart';
-import 'map_location_screen.dart'; // 👈 استدعاء شاشة الخريطة التفاعلية
+import 'map_location_screen.dart';
 
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
@@ -17,10 +17,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late TextEditingController _phoneController;
   late TextEditingController _addressController;
 
-  // 🎯 تعريف موجهات التركيز (FocusNodes) للانتقال السلس عبر الكيبورد
   final FocusNode _nameFocus = FocusNode();
   final FocusNode _phoneFocus = FocusNode();
   final FocusNode _addressFocus = FocusNode();
+
+  String _initialNormalizedPhone = '';
+  bool _isSaving = false;
+
+  String _normalizePhoneDigits(String phone) {
+    var clean = phone.trim().replaceAll(RegExp(r'[^0-9]'), '');
+    if (clean.startsWith('00967') && clean.length > 9) {
+      clean = clean.substring(5);
+    }
+    if (clean.startsWith('967') && clean.length > 9) {
+      clean = clean.substring(3);
+    }
+    if (clean.startsWith('0') && clean.length > 9) {
+      clean = clean.substring(1);
+    }
+    return clean;
+  }
 
   @override
   void initState() {
@@ -28,10 +44,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final appState = context.read<AppState>();
     final profile = appState.userProfile;
 
-    _nameController = TextEditingController(text: profile?['name'] ?? '');
-    _phoneController = TextEditingController(text: profile?['phone'] ?? '');
-    _addressController =
-        TextEditingController(text: profile?['address'] ?? 'تعز - ديلوكس');
+    final rawPhone = profile?['phone']?.toString() ?? '';
+    _initialNormalizedPhone = _normalizePhoneDigits(rawPhone);
+
+    _nameController = TextEditingController(
+      text: profile?['name']?.toString() ?? '',
+    );
+    _phoneController = TextEditingController(
+      text: _initialNormalizedPhone.isNotEmpty
+          ? _initialNormalizedPhone
+          : rawPhone,
+    );
+    _addressController = TextEditingController(
+      text: profile?['address']?.toString() ?? 'تعز - ديلوكس',
+    );
   }
 
   @override
@@ -45,44 +71,241 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     super.dispose();
   }
 
-  // 🚀 دالة حفظ التعديلات الموحدة
+  Future<bool> _verifyNewPhoneWithOtp(
+    AppState appState,
+    String newNormalizedPhone,
+  ) async {
+    try {
+      await appState.requestOtpForPhone(newNormalizedPhone);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إرسال رمز التحقق OTP: $e')),
+        );
+      }
+      return false;
+    }
+
+    if (!mounted) return false;
+    final otpController = TextEditingController();
+    bool verified = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        bool isVerifying = false;
+        String? errorText;
+
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: AlertDialog(
+                backgroundColor: const Color(0xFF1E1E1E),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: AppConstants.gold.withOpacity(0.5)),
+                ),
+                title: Text(
+                  'تأكيد رقم الهاتف الجديد 🔐',
+                  style: TextStyle(
+                    color: AppConstants.gold,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'تم إرسال رمز التحقق إلى الرقم $newNormalizedPhone لفتح سجل جديد للرقم الجديد.',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: otpController,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(
+                        labelText: 'أدخل رمز التحقق (OTP)',
+                        labelStyle: const TextStyle(color: Colors.grey),
+                        errorText: errorText,
+                        filled: true,
+                        fillColor: const Color(0xFF121212),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: isVerifying
+                        ? null
+                        : () {
+                            Navigator.pop(dialogContext);
+                          },
+                    child: const Text(
+                      'إلغاء',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.gold,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: isVerifying
+                        ? null
+                        : () async {
+                            final code = otpController.text.trim();
+                            if (code.isEmpty) {
+                              setDialogState(() {
+                                errorText = 'الرجاء إدخال رمز التحقق';
+                              });
+                              return;
+                            }
+                            setDialogState(() {
+                              isVerifying = true;
+                              errorText = null;
+                            });
+                            try {
+                              final ok = await appState.verifyOtpAndLogin(
+                                newNormalizedPhone,
+                                code,
+                              );
+                              if (ok) {
+                                verified = true;
+                                if (dialogContext.mounted) {
+                                  Navigator.pop(dialogContext);
+                                }
+                              } else {
+                                setDialogState(() {
+                                  isVerifying = false;
+                                  errorText = 'رمز التحقق غير صحيح';
+                                });
+                              }
+                            } catch (e) {
+                              setDialogState(() {
+                                isVerifying = false;
+                                errorText = e
+                                    .toString()
+                                    .replaceAll('Exception: ', '');
+                              });
+                            }
+                          },
+                    child: isVerifying
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.black,
+                            ),
+                          )
+                        : const Text(
+                            'تحقق وفتح السجل',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    otpController.dispose();
+    return verified;
+  }
+
   Future<void> _saveProfile() async {
+    if (_isSaving) return;
+
+    final name = _nameController.text.trim();
+    final rawPhone = _phoneController.text.trim();
+    final newNormalizedPhone = _normalizePhoneDigits(rawPhone);
+    final address = _addressController.text.trim();
+
+    if (name.isEmpty || newNormalizedPhone.isEmpty || address.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('الرجاء إدخال الاسم ورقم الهاتف والعنوان'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
     final appState = context.read<AppState>();
 
-    // 1. حفظ تفاصيل الملف الشخصي
-    await appState.saveUserProfileDetails(
-      _nameController.text.trim(),
-      _addressController.text.trim(),
-    );
+    try {
+      final phoneChanged = _initialNormalizedPhone.isNotEmpty &&
+          newNormalizedPhone != _initialNormalizedPhone;
 
-    // 2. تحديث الاسم ورقم الهاتف في الجلسة المحلية
-    await appState.updateUser(
-      name: _nameController.text.trim(),
-      phone: _phoneController.text.trim(),
-    );
+      if (phoneChanged) {
+        final verified = await _verifyNewPhoneWithOtp(
+          appState,
+          newNormalizedPhone,
+        );
+        if (!verified) {
+          if (mounted) setState(() => _isSaving = false);
+          return;
+        }
+        _initialNormalizedPhone = newNormalizedPhone;
+      }
 
-    if (!mounted) return;
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم حفظ وتحديث بيانات الحساب بنجاح! ✅')),
-    );
+      await appState.saveUserProfileDetails(name, address);
+      await appState.fetchUserAddressesFromSupabase();
+
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            phoneChanged
+                ? 'تم التحقق بالرمز وفتح سجل الرقم الجديد وحفظ البيانات ✅'
+                : 'تم حفظ وتحديث بيانات الحساب بنجاح! ✅',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر حفظ البيانات: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () => FocusScope.of(context)
-          .unfocus(), // إغلاق الكيبورد بسلاسة عند الضغط خارج الحقول
+      onTap: () => FocusScope.of(context).unfocus(),
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
           backgroundColor: const Color(0xFF121212),
           appBar: AppBar(
-            title: Text('تعديل الحساب الشخصي ⚙️',
-                style: TextStyle(
-                    color: AppConstants.gold,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16)),
+            title: Text(
+              'تعديل الحساب الشخصي ⚙️',
+              style: TextStyle(
+                color: AppConstants.gold,
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
+            ),
             backgroundColor: const Color(0xFF1E1E1E),
             iconTheme: IconThemeData(color: AppConstants.gold),
           ),
@@ -91,7 +314,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 👤 حقل الاسم الشخصي
                 TextField(
                   controller: _nameController,
                   focusNode: _nameFocus,
@@ -105,14 +327,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     labelStyle: const TextStyle(color: Colors.grey),
                     prefixIcon: Icon(Icons.person, color: AppConstants.gold),
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     filled: true,
                     fillColor: const Color(0xFF1E1E1E),
                   ),
                 ),
                 const SizedBox(height: 15),
 
-                // 📞 حقل رقم الهاتف
                 TextField(
                   controller: _phoneController,
                   focusNode: _phoneFocus,
@@ -123,18 +345,18 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   },
                   style: const TextStyle(color: Colors.white),
                   decoration: InputDecoration(
-                    labelText: 'رقم الهاتف',
+                    labelText: 'رقم الهاتف (تغييره يطلب رمز تحقق OTP)',
                     labelStyle: const TextStyle(color: Colors.grey),
                     prefixIcon: Icon(Icons.phone, color: AppConstants.gold),
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     filled: true,
                     fillColor: const Color(0xFF1E1E1E),
                   ),
                 ),
                 const SizedBox(height: 15),
 
-                // 🏠 حقل العنوان التفصيلي
                 TextField(
                   controller: _addressController,
                   focusNode: _addressFocus,
@@ -146,20 +368,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     labelStyle: const TextStyle(color: Colors.grey),
                     prefixIcon: Icon(Icons.home, color: AppConstants.gold),
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     filled: true,
                     fillColor: const Color(0xFF1E1E1E),
                   ),
                 ),
                 const SizedBox(height: 20),
 
-                // 🗺️ قسم الخريطة التفاعلية لتحديد الموقع بدقة
                 Text(
                   'تحديد الموقع الجغرافي على الخريطة 🗺️',
                   style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                      color: AppConstants.gold),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: AppConstants.gold,
+                  ),
                 ),
                 const SizedBox(height: 5),
                 const Text(
@@ -168,7 +391,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // 👈 عنصر خريطة تفاعلي ينقل المستخدم إلى MapLocationScreen عند النقر
                 GestureDetector(
                   onTap: () async {
                     final result = await Navigator.push(
@@ -185,7 +407,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                       setState(() {
                         if (address != null && address.isNotEmpty) {
                           if (latLng != null) {
-                            // 🎯 تنسيق الإحداثيات بشكل مرتب ومنظم تماماً
                             final lat = latLng.latitude;
                             final lng = latLng.longitude;
                             final formattedCoords =
@@ -202,8 +423,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                              content: Text(
-                                  'تم تحديث العنوان والإحداثيات بنجاح! 📍')),
+                            content: Text(
+                              'تم تحديث العنوان والإحداثيات بنجاح! 📍',
+                            ),
+                          ),
                         );
                       }
                     }
@@ -227,9 +450,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                             const Text(
                               'اضغط هنا لفتح خريطة جوجل التفاعلية 📍',
                               style: TextStyle(
-                                  color: Colors.white70,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13),
+                                color: Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                           ],
                         ),
@@ -237,19 +461,23 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           bottom: 12,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 6),
+                              horizontal: 14,
+                              vertical: 6,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.black87,
                               borderRadius: BorderRadius.circular(20),
                               border: Border.all(
-                                  color: AppConstants.gold.withOpacity(0.5)),
+                                color: AppConstants.gold.withOpacity(0.5),
+                              ),
                             ),
                             child: Text(
                               'تحديد الدبوس على موقعك في تعز',
                               style: TextStyle(
-                                  fontSize: 11,
-                                  color: AppConstants.gold,
-                                  fontWeight: FontWeight.bold),
+                                fontSize: 11,
+                                color: AppConstants.gold,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ),
@@ -259,7 +487,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 ),
                 const SizedBox(height: 30),
 
-                // 🚀 زر الحفظ ومزامنة البيانات في سوبابيس
                 SizedBox(
                   width: double.infinity,
                   height: 50,
@@ -268,14 +495,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                       backgroundColor: AppConstants.gold,
                       foregroundColor: Colors.black,
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
-                    onPressed: _saveProfile,
-                    child: const Text(
-                      'حفظ التعديلات 🚀',
-                      style:
-                          TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
+                    onPressed: _isSaving ? null : _saveProfile,
+                    child: _isSaving
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              color: Colors.black,
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : const Text(
+                            'حفظ التعديلات 🚀',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                   ),
                 ),
               ],
