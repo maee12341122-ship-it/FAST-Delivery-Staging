@@ -210,7 +210,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   void _showAddNewAddressDialog(BuildContext context, AppState appState) {
-    final titleController = TextEditingController(text: 'عنوان إضافي');
+    final titleController = TextEditingController();
     final areaController = TextEditingController();
     final textController = TextEditingController();
 
@@ -233,7 +233,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     controller: titleController,
                     style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      labelText: 'تسمية العنوان (مثل: المنزل، العمل)',
+                      labelText: 'تسمية العنوان',
                       labelStyle: TextStyle(color: Colors.grey),
                     ),
                   ),
@@ -242,7 +242,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     controller: areaController,
                     style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      labelText: 'المنطقة أو الحي (مثل: المسبح، ديلوكس)*',
+                      labelText: 'المنطقة أو الحي*',
                       labelStyle: TextStyle(color: Colors.grey),
                     ),
                   ),
@@ -266,16 +266,21 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.amber),
                 onPressed: () async {
-                  final title = titleController.text.trim();
+                  final rawTitle = titleController.text.trim();
                   final area = areaController.text.trim();
                   final details = textController.text.trim();
-                  if (title.isNotEmpty &&
-                      (area.isNotEmpty || details.isNotEmpty)) {
+                  if (area.isNotEmpty || details.isNotEmpty) {
+                    final resolvedTitle =
+                        rawTitle.isNotEmpty ? rawTitle : 'عنوان التوصيل';
+                    final resolvedArea =
+                        area.isNotEmpty ? area : details;
+                    final resolvedDetails =
+                        details.isNotEmpty ? details : area;
                     final newAddress = AddressModel(
                       id: DateTime.now().millisecondsSinceEpoch.toString(),
-                      title: title,
-                      area: area.isNotEmpty ? area : 'تعز',
-                      details: details.isNotEmpty ? details : area,
+                      title: resolvedTitle,
+                      area: resolvedArea,
+                      details: resolvedDetails,
                       instructions: '',
                     );
                     await appState.addUserAddress(newAddress);
@@ -283,7 +288,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       Navigator.pop(dialogContext);
                       setState(() {
                         _addressDescriptionController.text =
-                            '$title: ${newAddress.area} - ${newAddress.details}';
+                            '$resolvedTitle: $resolvedArea - $resolvedDetails';
                       });
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
@@ -302,7 +307,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ),
         );
       },
-    );
+    ).whenComplete(() {
+      titleController.dispose();
+      areaController.dispose();
+      textController.dispose();
+    });
   }
 
   Future<void> _submitOrder(AppState appState) async {
