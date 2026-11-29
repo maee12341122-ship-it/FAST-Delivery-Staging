@@ -1788,6 +1788,7 @@ class AppState extends ChangeNotifier {
           .from('admins')
           .select('fcm_token')
           .not('fcm_token', 'is', null)
+          .neq('fcm_token', '')
           .timeout(_fastNetworkTimeout);
 
       return response
@@ -1809,12 +1810,15 @@ class AppState extends ChangeNotifier {
           .from('couriers')
           .select('fcm_token')
           .ilike('name', cleanName)
-          .limit(1)
-          .maybeSingle()
+          .not('fcm_token', 'is', null)
+          .neq('fcm_token', '')
+          .limit(3)
           .timeout(_fastNetworkTimeout);
 
-      final tok = response?['fcm_token']?.toString().trim() ?? '';
-      return tok.isNotEmpty ? tok : null;
+      for (final row in response) {
+        final tok = row['fcm_token']?.toString().trim() ?? '';
+        if (tok.isNotEmpty) return tok;
+      }
     } catch (e) {
       debugPrint('خطأ في جلب توكن المندوب ($courierName): $e');
     }
@@ -1827,19 +1831,22 @@ class AppState extends ChangeNotifier {
       if (cleanPhone.isEmpty) return null;
       final formattedPhone = '+967$cleanPhone';
       final zeroPhone = '0$cleanPhone';
-      final cust = await supabase
+      final rows = await supabase
           .from('customers')
           .select('fcm_token')
           .or('phone.eq.$cleanPhone,phone.eq.$formattedPhone,phone.eq.$zeroPhone')
-          .limit(1)
-          .maybeSingle()
+          .not('fcm_token', 'is', null)
+          .neq('fcm_token', '')
+          .limit(5)
           .timeout(_fastNetworkTimeout);
-      final tok = cust?['fcm_token']?.toString().trim() ?? '';
-      return tok.isNotEmpty ? tok : null;
+      for (final row in rows) {
+        final tok = row['fcm_token']?.toString().trim() ?? '';
+        if (tok.isNotEmpty) return tok;
+      }
     } catch (e) {
       debugPrint('خطأ في جلب توكن العميل ($phone): $e');
-      return null;
     }
+    return null;
   }
 
   Future<String?> getReceiverFcmTokenForChat({
@@ -1866,14 +1873,17 @@ class AppState extends ChangeNotifier {
       if (targetChat == 'admin_courier') {
         final courierId = orderRow?['courier_id']?.toString().trim() ?? '';
         if (courierId.isNotEmpty) {
-          final byId = await supabase
-              .from('couriers')
-              .select('fcm_token')
-              .eq('id', courierId)
-              .maybeSingle()
-              .timeout(_fastNetworkTimeout);
-          final tok = byId?['fcm_token']?.toString().trim() ?? '';
-          if (tok.isNotEmpty) return tok;
+          try {
+            final filterId = int.tryParse(courierId) ?? courierId;
+            final byId = await supabase
+                .from('couriers')
+                .select('fcm_token')
+                .eq('id', filterId)
+                .maybeSingle()
+                .timeout(_fastNetworkTimeout);
+            final tok = byId?['fcm_token']?.toString().trim() ?? '';
+            if (tok.isNotEmpty) return tok;
+          } catch (_) {}
         }
         final courierName = (orderRow?['assigned_courier'] ??
                 orderRow?['driver_name'] ??
@@ -1895,44 +1905,82 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  String _resolveCanonicalCourierId(String idOrName) {
+    final clean = idOrName.trim();
+    if (clean.isEmpty) return clean;
+    for (final c in couriers) {
+      final cId = (c['id'] ?? '').toString().trim();
+      final cName = (c['name'] ?? '').toString().trim();
+      if (cId == clean ||
+          (cName.isNotEmpty && cName.toLowerCase() == clean.toLowerCase())) {
+        if (cId.isNotEmpty) return cId;
+      }
+    }
+    return clean;
+  }
+
   Future<List<String>> _resolvePushTokensForRecipient({
     required String recipientRole,
     required String recipientId,
   }) async {
     final tokens = <String>{};
 
-    try {
-      if (recipientRole == 'admin') {
+    if (recipientRole == 'admin') {
+      try {
         final adminTokens = await getAllAdminFcmTokens();
         tokens.addAll(adminTokens);
-      } else if (recipientRole == 'courier') {
-        if (recipientId.isNotEmpty && recipientId != 'all') {
-          final byId = await supabase
-              .from('couriers')
-              .select('fcm_token')
-              .eq('id', recipientId)
-              .maybeSingle()
-              .timeout(_fastNetworkTimeout);
-          final tokById = byId?['fcm_token']?.toString().trim() ?? '';
-          if (tokById.isNotEmpty) tokens.add(tokById);
+      } catch (e) {
+        debugPrint('تعذر جلب توكنات المشرفين: $e');
+      }
+    } else if (recipientRole == 'courier') {
+      final cleanTarget = recipientId.trim();
+      if (cleanTarget.isNotEmpty && cleanTarget != 'all') {
+        for (final c in couriers) {
+          final cId = (c['id'] ?? '').toString().trim();
+          final cName = (c['name'] ?? '').toString().trim();
+          final cTok = (c['fcm_token'] ?? '').toString().trim();
+          if (cTok.isNotEmpty &&
+              (cId == cleanTarget ||
+                  cName.toLowerCase() == cleanTarget.toLowerCase())) {
+            tokens.add(cTok);
+          }
+        }
 
-          if (tokens.isEmpty) {
-            final tokByName = await getCourierFcmTokenByName(recipientId);
+        if (tokens.isEmpty) {
+          try {
+            final filterId = int.tryParse(cleanTarget) ?? cleanTarget;
+            final byId = await supabase
+                .from('couriers')
+                .select('fcm_token')
+                .eq('id', filterId)
+                .maybeSingle()
+                .timeout(_fastNetworkTimeout);
+            final tokById = byId?['fcm_token']?.toString().trim() ?? '';
+            if (tokById.isNotEmpty) tokens.add(tokById);
+          } catch (_) {}
+        }
+
+        if (tokens.isEmpty) {
+          try {
+            final tokByName = await getCourierFcmTokenByName(cleanTarget);
             if (tokByName != null && tokByName.isNotEmpty) {
               tokens.add(tokByName);
             }
-          }
+          } catch (_) {}
         }
-      } else if (recipientRole == 'customer') {
-        if (recipientId.isNotEmpty && recipientId != 'all') {
-          final custTok = await getCustomerFcmTokenByPhone(recipientId);
+      }
+    } else if (recipientRole == 'customer') {
+      final cleanTarget = recipientId.trim();
+      if (cleanTarget.isNotEmpty && cleanTarget != 'all') {
+        try {
+          final custTok = await getCustomerFcmTokenByPhone(cleanTarget);
           if (custTok != null && custTok.isNotEmpty) {
             tokens.add(custTok);
           }
+        } catch (e) {
+          debugPrint('تعذر جلب توكن العميل ($cleanTarget): $e');
         }
       }
-    } catch (e) {
-      debugPrint('تعذر جلب توكنات المستلم ($recipientRole): $e');
     }
 
     return tokens.where((t) => t.isNotEmpty).toList();
@@ -1949,20 +1997,28 @@ class AppState extends ChangeNotifier {
     Map<String, String>? extraData,
   }) async {
     final cleanRole = recipientType.trim().toLowerCase();
-    final cleanRecipientId = recipientId.trim();
+    final rawRecipientId = recipientId.trim();
     final cleanTitle = title.trim();
     final cleanBody = body.trim();
     final cleanEvent = eventType.trim();
 
-    if (cleanRole.isEmpty || cleanRecipientId.isEmpty) return;
+    if (cleanRole.isEmpty || rawRecipientId.isEmpty) return;
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
+
+    final canonicalRecipientId = cleanRole == 'courier'
+        ? _resolveCanonicalCourierId(rawRecipientId)
+        : (cleanRole == 'customer'
+            ? (_normalizePhone(rawRecipientId).isNotEmpty
+                ? _normalizePhone(rawRecipientId)
+                : rawRecipientId)
+            : rawRecipientId);
 
     final dataPayload = <String, String>{
       'title': cleanTitle,
       'body': cleanBody,
       'event_type': cleanEvent,
       'recipient_type': cleanRole,
-      'recipient_id': cleanRecipientId,
+      'recipient_id': canonicalRecipientId,
       if (orderId != null && orderId.toString().trim().isNotEmpty)
         'order_id': orderId.toString().trim(),
       if (chatId != null && chatId.trim().isNotEmpty) 'chat_id': chatId.trim(),
@@ -1971,12 +2027,12 @@ class AppState extends ChangeNotifier {
 
     try {
       final dedupeKey =
-          '$cleanRole|$cleanRecipientId|$cleanEvent|${dataPayload['order_id'] ?? ''}|${DateTime.now().millisecondsSinceEpoch ~/ 3000}';
+          '$cleanRole|$canonicalRecipientId|$cleanEvent|${dataPayload['order_id'] ?? ''}|${DateTime.now().millisecondsSinceEpoch ~/ 3000}';
       await supabase
           .from('notifications')
           .insert({
             'recipient_role': cleanRole,
-            'recipient_id': cleanRecipientId,
+            'recipient_id': canonicalRecipientId,
             'title': cleanTitle,
             'body': cleanBody,
             if (dataPayload['order_id'] != null)
@@ -2003,7 +2059,7 @@ class AppState extends ChangeNotifier {
             'body': cleanBody,
             'event_type': cleanEvent,
             'recipient_type': cleanRole,
-            'recipient_id': cleanRecipientId,
+            'recipient_id': canonicalRecipientId,
             if (dataPayload['order_id'] != null)
               'order_id': dataPayload['order_id'],
             if (dataPayload['chat_id'] != null)
@@ -2014,7 +2070,8 @@ class AppState extends ChangeNotifier {
         );
         sentViaBackend = true;
       } catch (e) {
-        debugPrint('تعذر إرسال إشعار FCM عبر Backend، سيتم الإرسال عبر Supabase Edge Function: $e');
+        debugPrint(
+            'تعذر إرسال إشعار FCM عبر Backend، سيتم الإرسال عبر Supabase Edge Function: $e');
       }
     }
 
@@ -2022,7 +2079,7 @@ class AppState extends ChangeNotifier {
       try {
         final targetTokens = await _resolvePushTokensForRecipient(
           recipientRole: cleanRole,
-          recipientId: cleanRecipientId,
+          recipientId: rawRecipientId,
         );
         if (targetTokens.isNotEmpty) {
           await FcmPushService.sendPushToTokens(
@@ -2032,9 +2089,11 @@ class AppState extends ChangeNotifier {
             eventType: cleanEvent,
             data: dataPayload,
           );
-          debugPrint('✅ تم إرسال ${targetTokens.length} توكن إلى send-fcm-push ($cleanEvent)');
+          debugPrint(
+              '✅ تم إرسال ${targetTokens.length} توكن إلى send-fcm-push ($cleanEvent)');
         } else {
-          debugPrint('⚠️ لا يوجد fcm_token مسجل للمستلم ($cleanRole:$cleanRecipientId)');
+          debugPrint(
+              '⚠️ لا يوجد fcm_token مسجل للمستلم ($cleanRole:$rawRecipientId)');
         }
       } catch (e) {
         debugPrint('❌ تعذر إرسال إشعار FCM عبر send-fcm-push: $e');
@@ -2279,7 +2338,7 @@ class AppState extends ChangeNotifier {
 
   void shareApp() {
     unawaited(Share.share(
-      'حمل تطبيق Fast Delivery App - أسرع خدمة توصيل\nhttps://play.google.com/store/apps/details?id=com.example.taiz_express',
+      'حمل تطبيق Fast Delivery App - أسرع خدمة توصيل\nhttps://play.google.com/store/apps/details?id=com.maeen.fast_delivery',
       subject: 'تطبيق Fast Delivery App',
     ));
   }
@@ -3944,7 +4003,25 @@ class AppState extends ChangeNotifier {
           .select()
           .eq('recipient_role', role);
 
-      if (role != 'admin' && recipientId.isNotEmpty) {
+      if (role == 'customer' && recipientId.isNotEmpty) {
+        final clean = _normalizePhone(recipientId);
+        if (clean.isNotEmpty) {
+          query = query.or(
+            'recipient_id.eq.$clean,recipient_id.eq.+967$clean,recipient_id.eq.0$clean',
+          );
+        } else {
+          query = query.eq('recipient_id', recipientId);
+        }
+      } else if (role == 'courier' && recipientId.isNotEmpty) {
+        final courierName = (currentCourier?['name'] ?? '').toString().trim();
+        if (courierName.isNotEmpty && courierName != recipientId) {
+          query = query.or(
+            'recipient_id.eq.$recipientId,recipient_id.eq.$courierName',
+          );
+        } else {
+          query = query.eq('recipient_id', recipientId);
+        }
+      } else if (role != 'admin' && recipientId.isNotEmpty) {
         query = query.eq('recipient_id', recipientId);
       }
 
@@ -4135,9 +4212,20 @@ class AppState extends ChangeNotifier {
                   (row['recipient_id'] ?? '').toString().trim();
 
               final matchesRole = rowRole == role || rowRole == 'all';
-              final matchesRecipient = role == 'admin' ||
-                  rowRole == 'all' ||
-                  (recipientId.isNotEmpty && rowRecipientId == recipientId);
+              bool matchesRecipient = role == 'admin' || rowRole == 'all';
+              if (!matchesRecipient && recipientId.isNotEmpty) {
+                if (role == 'customer') {
+                  matchesRecipient =
+                      _normalizePhone(rowRecipientId) == recipientId;
+                } else if (role == 'courier') {
+                  final courierName =
+                      (currentCourier?['name'] ?? '').toString().trim();
+                  matchesRecipient = rowRecipientId == recipientId ||
+                      (courierName.isNotEmpty && rowRecipientId == courierName);
+                } else {
+                  matchesRecipient = rowRecipientId == recipientId;
+                }
+              }
 
               if (!matchesRole || !matchesRecipient) return;
 
@@ -4412,7 +4500,8 @@ class AppState extends ChangeNotifier {
                     orderPhone.isNotEmpty &&
                     orderPhone == myPhone &&
                     !isAdminLoggedIn) {
-                  final bodyText = rawNewStatus == 'pricingSentToCustomer'
+                  final bodyText = (rawNewStatus == 'pricingSentToCustomer' ||
+                          rawNewStatus == 'pricing_sent_to_customer')
                       ? 'تم تحديد رسوم التوصيل (${newRow['delivery_fee'] ?? 0} ر.ي) للطلب #${newRow['id']}، يرجى التأكيد.'
                       : 'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr';
                   addLocalNotification(
@@ -4644,6 +4733,30 @@ class AppState extends ChangeNotifier {
       final cleanCourierName =
           courierName.trim().isEmpty ? 'مندوب عام' : courierName.trim();
 
+      String? matchedCourierId;
+      for (final c in couriers) {
+        if ((c['name'] ?? '').toString().trim().toLowerCase() ==
+            cleanCourierName.toLowerCase()) {
+          matchedCourierId = c['id']?.toString().trim();
+          break;
+        }
+      }
+      if ((matchedCourierId == null || matchedCourierId.isEmpty) &&
+          cleanCourierName != 'مندوب عام') {
+        try {
+          final cRow = await supabase
+              .from('couriers')
+              .select('id')
+              .ilike('name', cleanCourierName)
+              .limit(1)
+              .maybeSingle()
+              .timeout(_fastNetworkTimeout);
+          if (cRow != null && cRow['id'] != null) {
+            matchedCourierId = cRow['id'].toString().trim();
+          }
+        } catch (_) {}
+      }
+
       JsonMap updatedOrder = {};
 
       if (_hasConfiguredBackend) {
@@ -4653,6 +4766,7 @@ class AppState extends ChangeNotifier {
             intOrderId,
             cleanFee,
             cleanCourierName,
+            courierId: matchedCourierId,
           ).timeout(_fastNetworkTimeout);
 
           if (responseData['order'] is Map) {
@@ -4669,20 +4783,24 @@ class AppState extends ChangeNotifier {
         final prodTotal = _extractOrderProductsTotal(existing);
         final grandTotal = prodTotal + cleanFee;
 
+        final updateData = <String, dynamic>{
+          'delivery_fee': cleanFee,
+          'assigned_courier': cleanCourierName,
+          'driver_name': cleanCourierName,
+          if (matchedCourierId != null && matchedCourierId.isNotEmpty)
+            'courier_id': matchedCourierId,
+          'status': 'pricingSentToCustomer',
+          'is_fee_sent': true,
+          'total_price': grandTotal,
+          'total_amount': grandTotal,
+          'admin_message':
+              'تم تحديد رسوم التوصيل ($cleanFee ر.ي)، بانتظار موافقتك.',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        };
+
         final row = await supabase
             .from('orders')
-            .update({
-              'delivery_fee': cleanFee,
-              'assigned_courier': cleanCourierName,
-              'driver_name': cleanCourierName,
-              'status': 'pricingSentToCustomer',
-              'is_fee_sent': true,
-              'total_price': grandTotal,
-              'total_amount': grandTotal,
-              'admin_message':
-                  'تم تحديد رسوم التوصيل ($cleanFee ر.ي)، بانتظار موافقتك.',
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
+            .update(updateData)
             .eq('id', intOrderId)
             .select()
             .single()
