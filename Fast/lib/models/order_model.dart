@@ -189,6 +189,7 @@ class OrderStatuses {
   static const arrivedToCustomer = 'arrivedToCustomer';
   static const arrived = 'arrived';
   static const delivered = 'delivered';
+  static const finalPricingSentToCustomer = 'finalPricingSentToCustomer';
   static const cancelled = 'cancelled';
 
   static String label(String status) {
@@ -205,6 +206,8 @@ class OrderStatuses {
       onTheWay: 'في الطريق',
       arrivedToCustomer: 'وصل للموقع',
       arrived: 'وصل للموقع',
+      finalPricingSentToCustomer: 'بانتظار موافقة العميل على السعر النهائي',
+      'final_pricing_sent_to_customer': 'بانتظار موافقة العميل على السعر النهائي',
       delivered: 'تم التسليم',
       cancelled: 'ملغي',
     };
