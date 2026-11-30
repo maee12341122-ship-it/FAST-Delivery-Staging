@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
 import '../utils/constants.dart';
 import '../widgets/empty_state.dart';
-import 'order_tracking_screen.dart'; // 🚀 استيراد شاشة التتبع والخرائط الحية
+import 'order_tracking_screen.dart';
 
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
@@ -33,6 +33,18 @@ class _OrdersScreenState extends State<OrdersScreen> {
       return totalPrice - deliveryFee;
     }
     return totalPrice;
+  }
+
+  String _formatItemsForDisplay(String rawDesc) {
+    final clean = rawDesc.trim();
+    if (clean.isEmpty || clean == 'لا توجد تفاصيل') {
+      return 'لا توجد تفاصيل';
+    }
+    return clean
+        .split(' / ')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .join('\n• ');
   }
 
   Future<void> _handleAction(
@@ -87,7 +99,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
-    final orders = List<Map<String, dynamic>>.from(appState.customerOrders.isNotEmpty ? appState.customerOrders : appState.orders);
+    final orders = List<Map<String, dynamic>>.from(
+      appState.customerOrders.isNotEmpty ? appState.customerOrders : appState.orders,
+    );
 
     orders.sort((a, b) {
       final idA = int.tryParse(a['id']?.toString() ?? '0') ?? 0;
@@ -112,8 +126,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
           body: orders.isEmpty
               ? const EmptyState(
                   message:
-                      'لا توجد طلبات سابقة حتى الآن
-طلباتك ستظهر هنا بمجرد إرسالها 🚀',
+                      'لا توجد طلبات سابقة حتى الآن\nطلباتك ستظهر هنا بمجرد إرسالها 🚀',
                   icon: Icons.receipt_long_outlined,
                 )
               : ListView.builder(
@@ -125,10 +138,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     final status =
                         order['status']?.toString().trim() ?? 'waitingForPricing';
                     final address = order['address']?.toString() ?? '';
-                    final itemsDesc = order['items_description']?.toString() ??
+                    final rawItemsDesc = order['items_description']?.toString() ??
                         order['items_desc']?.toString() ??
                         order['itemsDesc']?.toString() ??
                         'لا توجد تفاصيل';
+                    final formattedItems = _formatItemsForDisplay(rawItemsDesc);
                     final deliveryFee =
                         double.tryParse(order['delivery_fee']?.toString() ?? '0') ??
                             0.0;
@@ -255,9 +269,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                 color: Colors.black26,
                                 borderRadius: BorderRadius.circular(10),
                               ),
-                              child: Text('🛒 المنتجات: $itemsDesc',
-                                  style: const TextStyle(
-                                      color: Colors.white, fontSize: 13)),
+                              child: Text(
+                                '🛒 المنتجات:\n• $formattedItems',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    height: 1.5),
+                              ),
                             ),
                             const SizedBox(height: 10),
                             Row(
@@ -422,6 +440,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final totalPrice = (sumTotal > 0 && dbTotal < sumTotal)
         ? sumTotal
         : (dbTotal > 0 ? dbTotal : sumTotal);
+    final rawItemsDesc = order['items_description']?.toString() ??
+        order['items_desc']?.toString() ??
+        order['itemsDesc']?.toString() ??
+        'لا توجد';
+    final formattedItems = _formatItemsForDisplay(rawItemsDesc);
 
     showDialog(
       context: context,
@@ -443,9 +466,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
                 Text(
-                    '🛒 المنتجات:
-${order['items_description'] ?? order['items_desc'] ?? order['itemsDesc'] ?? 'لا توجد'}',
-                    style: const TextStyle(color: Colors.amberAccent)),
+                  '🛒 المنتجات:\n• $formattedItems',
+                  style: const TextStyle(
+                      color: Colors.amberAccent, height: 1.5),
+                ),
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
                 Text('💰 سعر المنتجات: ${productsTotal.toStringAsFixed(0)} ر.ي',
