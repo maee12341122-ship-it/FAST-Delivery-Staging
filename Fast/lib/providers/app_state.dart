@@ -4295,7 +4295,10 @@ class AppState extends ChangeNotifier {
                   final bodyText = (rawNewStatus == 'pricingSentToCustomer' ||
                           rawNewStatus == 'pricing_sent_to_customer')
                       ? 'تم تحديد رسوم التوصيل (${newRow['delivery_fee'] ?? 0} ر.ي) للطلب #${newRow['id']}، يرجى التأكيد.'
-                      : 'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr';
+                      : ((rawNewStatus == 'finalPricingSentToCustomer' ||
+                              rawNewStatus == 'final_pricing_sent_to_customer')
+                          ? 'تم تحديد سعر المنتجات (${newRow['products_total'] ?? newRow['total_price'] ?? 0} ر.ي) للطلب #${newRow['id']}، يرجى الموافقة النهائية.'
+                          : 'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr');
                   addLocalNotification(
                     'تحديث طلبك #${newRow['id']}',
                     bodyText,
@@ -4706,9 +4709,15 @@ class AppState extends ChangeNotifier {
         await _dispatchUnifiedPushEvent(
           recipientType: 'courier',
           recipientId: courierTarget,
-          title: 'وافق العميل على الطلب #$intOrderId',
-          body: 'الطلب #$intOrderId جاهز لقبولك وتوصيله.',
-          eventType: 'approved_by_customer',
+          title: isApprovingFinalPrice
+              ? 'وافق العميل على السعر النهائي للطلب #$intOrderId'
+              : 'وافق العميل على الطلب #$intOrderId',
+          body: isApprovingFinalPrice
+              ? 'الطلب #$intOrderId جاهز للتسليم مباشرة.'
+              : 'الطلب #$intOrderId جاهز لقبولك وتوصيله.',
+          eventType: isApprovingFinalPrice
+              ? 'final_price_approved_by_customer'
+              : 'approved_by_customer',
           orderId: intOrderId,
         );
       } else if (action != 'approve') {
