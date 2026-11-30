@@ -314,12 +314,17 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     AppState appState,
     String orderId, {
     required bool approve,
+    bool isFinalVariablePricing = false,
   }) async {
     if (_isSubmittingOrderAction) return;
     setState(() => _isSubmittingOrderAction = true);
     try {
       if (approve) {
-        await appState.customerApprovePricing(orderId);
+        if (isFinalVariablePricing) {
+          await appState.customerApprovePricing(orderId);
+        } else {
+          await appState.customerConfirmOrder(orderId);
+        }
       } else {
         await appState.customerCancelOrder(orderId);
       }
@@ -327,7 +332,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(approve
-                ? 'تم تأكيد السعر وإرسال الطلب للمندوب'
+                ? (isFinalVariablePricing
+                    ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
+                    : 'تم تأكيد السعر وإرسال الطلب للمندوب')
                 : 'تم إلغاء الطلب بنجاح'),
             backgroundColor: approve ? Colors.green[700] : Colors.red[700],
           ),
@@ -601,6 +608,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     Map order,
   ) {
     final progressRatio = (currentStep / 4).clamp(0.0, 1.0);
+    final bool isFinalPricingPending =
+        rawStatus == 'finalPricingSentToCustomer' ||
+            rawStatus == 'final_pricing_sent_to_customer';
+    final String statusLabel = isFinalPricingPending
+        ? 'تم تحديد سعر المنتجات - بانتظار موافقتك النهائية'
+        : appState.getArabicStatus(rawStatus);
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 16),
@@ -614,12 +628,18 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.check_circle,
-                  color: Colors.greenAccent, size: 20),
+              Icon(
+                  isFinalPricingPending
+                      ? Icons.price_check_rounded
+                      : Icons.check_circle,
+                  color: isFinalPricingPending
+                      ? Colors.amber
+                      : Colors.greenAccent,
+                  size: 20),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  appState.getArabicStatus(rawStatus),
+                  statusLabel,
                   style: const TextStyle(
                       color: Colors.amber,
                       fontWeight: FontWeight.bold,
@@ -680,7 +700,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           Text(
             rawStatus == 'delivered'
                 ? 'تم تسليم طلبك بنجاح، شكراً لتعاملكم معنا'
-                : 'موقع التوصيل المحدد: ${order['address'] ?? 'تعز'}',
+                : (isFinalPricingPending
+                    ? 'قام المندوب بتسعير المنتجات المتغيرة، يرجى مراجعة السعر أدناه والموافقة للمتابعة'
+                    : 'موقع التوصيل المحدد: ${order['address'] ?? 'تعز'}'),
             style: const TextStyle(color: Colors.white70, fontSize: 12),
             textAlign: TextAlign.center,
           ),
@@ -699,6 +721,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
       case 'waitingCourierApproval':
       case 'waiting_courier_approval':
       case 'approvedByCustomer':
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
         return 1;
       case 'acceptedByCourier':
       case 'accepted':
@@ -795,6 +819,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         rawStatus == 'arrivedToCustomer' ||
         rawStatus == 'arrived';
     final bool canShowLiveMap = isManagerOrCourier || isActiveDeliveryPhase;
+    final bool isAdminInitialPricing = rawStatus == 'pricingSentToCustomer' ||
+        rawStatus == 'pricing_sent_to_customer';
+    final bool isFinalVariablePricing =
+        rawStatus == 'finalPricingSentToCustomer' ||
+            rawStatus == 'final_pricing_sent_to_customer';
     final String areaDisplay =
         (order['address']?.toString().trim().isNotEmpty == true)
             ? order['address'].toString().trim()
@@ -1072,8 +1101,19 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                       ),
                     ),
                     if (!isManagerOrCourier &&
-                        rawStatus == 'pricingSentToCustomer') ...[
+                        (isAdminInitialPricing || isFinalVariablePricing)) ...[
                       const SizedBox(height: 14),
+                      if (isFinalVariablePricing)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(
+                            'قام المندوب بتسعير المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي) لمتابعة التوصيل؟',
+                            style: const TextStyle(
+                                color: Colors.amber,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold),
+                          ),
+                        ),
                       Row(
                         children: [
                           Expanded(
@@ -1089,8 +1129,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                               onPressed: _isSubmittingOrderAction
                                   ? null
                                   : () => _handleCustomerPricingDecision(
-                                      context, appState, targetId,
-                                      approve: true),
+                                        context,
+                                        appState,
+                                        targetId,
+                                        approve: true,
+                                        isFinalVariablePricing:
+                                            isFinalVariablePricing,
+                                      ),
                               icon: _isSubmittingOrderAction
                                   ? const SizedBox(
                                       width: 16,
@@ -1101,7 +1146,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                               label: Text(
                                 _isSubmittingOrderAction
                                     ? 'جاري التأكيد...'
-                                    : 'تأكيد السعر والموافقة',
+                                    : (isFinalVariablePricing
+                                        ? 'موافقة ومتابعة التوصيل'
+                                        : 'تأكيد السعر والموافقة'),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 12),
                               ),
@@ -1121,8 +1168,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                               onPressed: _isSubmittingOrderAction
                                   ? null
                                   : () => _handleCustomerPricingDecision(
-                                      context, appState, targetId,
-                                      approve: false),
+                                        context,
+                                        appState,
+                                        targetId,
+                                        approve: false,
+                                      ),
                               icon: const Icon(Icons.cancel, size: 18),
                               label: const Text(
                                 'إلغاء الطلب',
