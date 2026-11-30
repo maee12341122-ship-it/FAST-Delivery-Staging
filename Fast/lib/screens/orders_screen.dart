@@ -40,12 +40,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
     AppState appState,
     String orderId, {
     required bool approve,
+    bool isFinalVariablePricing = false,
   }) async {
     if (_submittingOrderIds.contains(orderId)) return;
     setState(() => _submittingOrderIds.add(orderId));
     try {
       if (approve) {
-        await appState.customerApprovePricing(orderId);
+        if (isFinalVariablePricing) {
+          await appState.customerApprovePricing(orderId);
+        } else {
+          await appState.customerConfirmOrder(orderId);
+        }
       } else {
         await appState.customerCancelOrder(orderId);
       }
@@ -54,7 +59,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
           SnackBar(
             content: Text(
               approve
-                  ? 'تم تأكيد السعر بنجاح وجاري إرساله للمندوب ✅'
+                  ? (isFinalVariablePricing
+                      ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك! ✅'
+                      : 'تم تأكيد السعر بنجاح وجاري إرساله للمندوب ✅')
                   : 'تم إلغاء الطلب ❌',
             ),
             backgroundColor: approve ? Colors.green[700] : Colors.red[700],
@@ -80,7 +87,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
-    final orders = List<Map<String, dynamic>>.from(appState.orders);
+    final orders = List<Map<String, dynamic>>.from(appState.customerOrders.isNotEmpty ? appState.customerOrders : appState.orders);
 
     orders.sort((a, b) {
       final idA = int.tryParse(a['id']?.toString() ?? '0') ?? 0;
@@ -105,7 +112,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
           body: orders.isEmpty
               ? const EmptyState(
                   message:
-                      'لا توجد طلبات سابقة حتى الآن\nطلباتك ستظهر هنا بمجرد إرسالها 🚀',
+                      'لا توجد طلبات سابقة حتى الآن
+طلباتك ستظهر هنا بمجرد إرسالها 🚀',
                   icon: Icons.receipt_long_outlined,
                 )
               : ListView.builder(
@@ -115,7 +123,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     final order = orders[index];
                     final orderId = order['id']?.toString() ?? '';
                     final status =
-                        order['status']?.toString() ?? 'waitingForPricing';
+                        order['status']?.toString().trim() ?? 'waitingForPricing';
                     final address = order['address']?.toString() ?? '';
                     final itemsDesc = order['items_description']?.toString() ??
                         order['items_desc']?.toString() ??
@@ -126,15 +134,27 @@ class _OrdersScreenState extends State<OrdersScreen> {
                             0.0;
                     final productsTotal =
                         _resolveProductsTotal(order, deliveryFee);
-                    final totalPrice = double.tryParse(
-                            (order['total_price'] ?? order['total_amount'] ?? '')
+                    final dbTotal = double.tryParse(
+                            (order['total_price'] ?? order['total_amount'] ?? '0')
                                 .toString()) ??
-                        (productsTotal + deliveryFee);
+                        0.0;
+                    final sumTotal = productsTotal + deliveryFee;
+                    final totalPrice = (sumTotal > 0 && dbTotal < sumTotal)
+                        ? sumTotal
+                        : (dbTotal > 0 ? dbTotal : sumTotal);
                     final isSubmitting = _submittingOrderIds.contains(orderId);
+
+                    final bool isAdminInitialPricing =
+                        status == 'pricingSentToCustomer' ||
+                            status == 'pricing_sent_to_customer';
+                    final bool isFinalVariablePricing =
+                        status == 'finalPricingSentToCustomer' ||
+                            status == 'final_pricing_sent_to_customer';
 
                     final notificationKey = '$orderId-$status';
                     if (!_notifiedOrders.contains(notificationKey) &&
-                        (status == 'pricingSentToCustomer' ||
+                        (isAdminInitialPricing ||
+                            isFinalVariablePricing ||
                             status == 'onTheWay' ||
                             status == 'delivered')) {
                       _notifiedOrders.add(notificationKey);
@@ -176,7 +196,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                             AppConstants.gold.withOpacity(0.4)),
                                   ),
                                   child: Text(
-                                    appState.getArabicStatus(status),
+                                    isFinalVariablePricing
+                                        ? 'تم تحديد سعر المنتجات - بانتظار موافقتك النهائية'
+                                        : appState.getArabicStatus(status),
                                     style: const TextStyle(
                                         fontSize: 11,
                                         color: AppConstants.gold,
@@ -270,7 +292,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                               ],
                             ),
                             const SizedBox(height: 14),
-                            if (status == 'pricingSentToCustomer') ...[
+                            if (isAdminInitialPricing ||
+                                isFinalVariablePricing) ...[
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
@@ -281,9 +304,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                 ),
                                 child: Column(
                                   children: [
-                                    const Text(
-                                      'يرجى مراجعة رسوم التوصيل والموافقة للمتابعة 🚀',
-                                      style: TextStyle(
+                                    Text(
+                                      isFinalVariablePricing
+                                          ? 'قام المندوب بتسعير المنتجات المتغيرة (${productsTotal.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${totalPrice.toStringAsFixed(0)} ر.ي) لمتابعة التوصيل؟ 🚀'
+                                          : 'يرجى مراجعة رسوم التوصيل والموافقة للمتابعة 🚀',
+                                      style: const TextStyle(
                                           color: AppConstants.gold,
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold),
@@ -308,9 +333,14 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                                       appState,
                                                       orderId,
                                                       approve: true,
+                                                      isFinalVariablePricing:
+                                                          isFinalVariablePricing,
                                                     ),
-                                            child: const Text('موافقة ✅',
-                                                style: TextStyle(
+                                            child: Text(
+                                                isFinalVariablePricing
+                                                    ? 'موافقة ومتابعة ✅'
+                                                    : 'موافقة ✅',
+                                                style: const TextStyle(
                                                     fontWeight:
                                                         FontWeight.bold)),
                                           ),
@@ -385,9 +415,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
     final deliveryFee =
         double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
     final productsTotal = _resolveProductsTotal(order, deliveryFee);
-    final totalPrice = double.tryParse(
-            (order['total_price'] ?? order['total_amount'] ?? '').toString()) ??
-        (productsTotal + deliveryFee);
+    final dbTotal = double.tryParse(
+            (order['total_price'] ?? order['total_amount'] ?? '0').toString()) ??
+        0.0;
+    final sumTotal = productsTotal + deliveryFee;
+    final totalPrice = (sumTotal > 0 && dbTotal < sumTotal)
+        ? sumTotal
+        : (dbTotal > 0 ? dbTotal : sumTotal);
 
     showDialog(
       context: context,
@@ -409,7 +443,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
                 Text(
-                    '🛒 المنتجات:\n${order['items_description'] ?? order['items_desc'] ?? order['itemsDesc'] ?? 'لا توجد'}',
+                    '🛒 المنتجات:
+${order['items_description'] ?? order['items_desc'] ?? order['itemsDesc'] ?? 'لا توجد'}',
                     style: const TextStyle(color: Colors.amberAccent)),
                 const SizedBox(height: 10),
                 const Divider(color: Colors.white24),
