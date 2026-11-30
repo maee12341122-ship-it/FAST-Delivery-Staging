@@ -198,6 +198,24 @@ class _AdminScreenState extends State<AdminScreen>
     });
   }
 
+  String _formatOrderItemsSummary(Map order) {
+    final raw = (order['items_description'] ??
+            order['items_desc'] ??
+            order['itemsDesc'] ??
+            '')
+        .toString()
+        .trim();
+    if (raw.isEmpty) return 'بدون وصف';
+    if (raw.contains(' / ')) {
+      return raw
+          .split(' / ')
+          .map((part) => part.trim())
+          .where((part) => part.isNotEmpty)
+          .join('\n• ');
+    }
+    return raw;
+  }
+
   void _openAdminChatPicker(BuildContext context, String orderId) {
     Navigator.push(
       context,
@@ -1606,6 +1624,7 @@ class _AdminScreenState extends State<AdminScreen>
 
           final assignedCourierDisplay =
               (order['assigned_courier'] ?? '').toString().trim();
+          final formattedItemsSummary = _formatOrderItemsSummary(order);
 
           return Card(
             color: const Color(0xFF1E1E1E),
@@ -1854,7 +1873,7 @@ class _AdminScreenState extends State<AdminScreen>
                     ],
                     const SizedBox(height: 6),
                     Text(
-                        '🛒 تفاصيل الطلب: ${order['items_description'] ?? order['items_desc'] ?? 'بدون وصف'}',
+                        '🛒 تفاصيل الطلب:\n$formattedItemsSummary',
                         style: const TextStyle(
                             color: Colors.amberAccent, fontSize: 12)),
                     const SizedBox(height: 6),
@@ -1934,7 +1953,7 @@ class _AdminScreenState extends State<AdminScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              initialValue: _selectedCouriersForOrder[orderId],
+                              value: _selectedCouriersForOrder[orderId],
                               dropdownColor: const Color(0xFF1E1E1E),
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 12),
