@@ -758,6 +758,20 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     return sumTotal;
   }
 
+  String _formatItemsDescription(Map order) {
+    final raw = (order['items_description'] ??
+            order['items_desc'] ??
+            order['itemsDesc'] ??
+            '')
+        .toString()
+        .trim();
+    if (raw.isEmpty) return 'غير متوفرة';
+    if (raw.contains(' / ')) {
+      return raw.split(' / ').map((e) => e.trim()).where((e) => e.isNotEmpty).join('\n');
+    }
+    return raw;
+  }
+
   @override
   void dispose() {
     if (_orderChannel != null) {
@@ -828,6 +842,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         (order['address']?.toString().trim().isNotEmpty == true)
             ? order['address'].toString().trim()
             : 'تعز';
+    final String formattedItems = _formatItemsDescription(order);
     final double? restaurantRatingVal = _restaurantRatingData != null
         ? double.tryParse(_restaurantRatingData!['rating']?.toString() ?? '')
         : null;
@@ -1052,7 +1067,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                             fontSize: 14)),
                     const Divider(color: Colors.white12, height: 16),
                     Text(
-                      'المنتجات: ${order['items_description'] ?? order['items_desc'] ?? 'غير متوفرة'}',
+                      'المنتجات:\n$formattedItems',
                       style: const TextStyle(
                           color: Colors.white70, fontSize: 13),
                     ),
