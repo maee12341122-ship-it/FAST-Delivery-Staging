@@ -25,6 +25,7 @@ import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
 
+/// يمثل صف إدخال فردي داخل قائمة الأصناف التسلسلية (اسم الصنف + وصف/توضيح اختياري)
 class _MultiItemDraftEntry {
   final TextEditingController nameController;
   final TextEditingController detailsController;
@@ -82,6 +83,7 @@ class _HomeScreenState extends State<HomeScreen>
   final TextEditingController _customItemPriceController = TextEditingController();
   final TextEditingController _customItemNotesController = TextEditingController();
 
+  // قائمة الإدخال التسلسلي للأصناف بالترتيب حبة بحبة
   final List<_MultiItemDraftEntry> _multiItemEntries = [
     _MultiItemDraftEntry(),
   ];
@@ -114,9 +116,13 @@ class _HomeScreenState extends State<HomeScreen>
   Color _accent(AppState appState) =>
       appState.isDarkMode ? Colors.amber : const Color(0xFF0D47A1);
 
-  void _showCleanSnackBar(BuildContext context, String message,
-      {Duration duration = const Duration(seconds: 2),
-      Color? backgroundColor}) {
+  void _showCleanSnackBar(
+    BuildContext context,
+    String message, {
+    Duration duration = const Duration(seconds: 2),
+    Color? backgroundColor,
+    SnackBarAction? action,
+  }) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -124,6 +130,7 @@ class _HomeScreenState extends State<HomeScreen>
         content: Text(message),
         duration: duration,
         backgroundColor: backgroundColor,
+        action: action,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
@@ -210,12 +217,14 @@ class _HomeScreenState extends State<HomeScreen>
     return false;
   }
 
+  /// إضافة صف جديد في نهاية القائمة التسلسلية للأصناف
   void _addMultiItemRow() {
     setState(() {
       _multiItemEntries.add(_MultiItemDraftEntry());
     });
   }
 
+  /// حذف صف محدد من القائمة التسلسلية مع الحفاظ على ترتيب بقية الأصناف
   void _removeMultiItemRow(int index) {
     if (_multiItemEntries.length <= 1) return;
     setState(() {
@@ -224,6 +233,7 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
+  /// إعادة ضبط القائمة التسلسلية إلى صنف واحد فارغ بعد الإضافة للسلة
   void _resetMultiItemRows() {
     for (int i = _multiItemEntries.length - 1; i >= 1; i--) {
       _multiItemEntries.removeAt(i).dispose();
@@ -1832,6 +1842,8 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  /// واجهة الإدخال التسلسلي للأصناف حبة بحبة مع وصف اختياري لكل صنف
+  /// وتدعم الخضروات، الصيدلية، البقالات، والهدايا والإكسسوارات
   Widget _buildGiftOrPharmacyOrderForm(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
@@ -1902,12 +1914,13 @@ class _HomeScreenState extends State<HomeScreen>
           ),
           const SizedBox(height: 4),
           Text(
-            'يمكنك إضافة أكثر من صنف وتوضيح اختياري لكل صنف — السعر يحدد لاحقاً من المندوب:',
+            'أدخل الأصناف بالترتيب حبة بحبة مع وصف أو توضيح لكل صنف — السعر يحدد لاحقاً من المندوب:',
             style: TextStyle(color: textColor.withOpacity(0.75), fontSize: 12),
           ),
           const SizedBox(height: 12),
           ...List.generate(_multiItemEntries.length, (index) {
             final entry = _multiItemEntries[index];
+            final int sequenceNumber = index + 1;
             return Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(10),
@@ -1924,13 +1937,34 @@ class _HomeScreenState extends State<HomeScreen>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'صنف #${index + 1}',
-                        style: TextStyle(
-                          color: accent,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: accent.withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '$sequenceNumber-',
+                              style: TextStyle(
+                                color: accent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'صنف رقم $sequenceNumber',
+                            style: TextStyle(
+                              color: accent,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ),
                       if (_multiItemEntries.length > 1)
                         InkWell(
@@ -1961,9 +1995,10 @@ class _HomeScreenState extends State<HomeScreen>
                   const SizedBox(height: 8),
                   TextField(
                     controller: entry.nameController,
+                    textInputAction: TextInputAction.next,
                     style: TextStyle(color: textColor),
                     decoration: InputDecoration(
-                      labelText: 'الاسم / الطلب*',
+                      labelText: 'اسم الصنف رقم ($sequenceNumber)*',
                       hintText: isPharmacy
                           ? 'مثال: دواء خافض حرارة / فيتامينات'
                           : (isGrocery
@@ -1988,7 +2023,8 @@ class _HomeScreenState extends State<HomeScreen>
                     style: TextStyle(color: textColor),
                     maxLines: 2,
                     decoration: InputDecoration(
-                      labelText: 'الصفة والتوضيح للمندوب (اختياري)',
+                      labelText:
+                          'وصف وتوضيح الصنف رقم ($sequenceNumber) للمندوب (اختياري)',
                       hintText: isPharmacy
                           ? 'الجرعة أو التركيز أو الكمية (اختياري)...'
                           : (isGrocery
@@ -2025,7 +2061,7 @@ class _HomeScreenState extends State<HomeScreen>
               onPressed: _addMultiItemRow,
               icon: const Icon(Icons.add_circle_outline, size: 18),
               label: const Text(
-                'إضافة صنف آخر',
+                'إضافة صنف آخر بالترتيب',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
               ),
             ),
@@ -2043,15 +2079,21 @@ class _HomeScreenState extends State<HomeScreen>
                     borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: () {
-                final List<Map<String, String>> validItems = [];
-                for (final entry in _multiItemEntries) {
+                // تجميع الأصناف حسب ترتيب إدخالها من 1 إلى N مع رقم تسلسلي صريح
+                final List<Map<String, dynamic>> orderedItems = [];
+                for (int i = 0; i < _multiItemEntries.length; i++) {
+                  final entry = _multiItemEntries[i];
                   final name = entry.nameController.text.trim();
                   final details = entry.detailsController.text.trim();
                   if (name.isNotEmpty) {
-                    validItems.add({'name': name, 'details': details});
+                    orderedItems.add({
+                      'seq': orderedItems.length + 1,
+                      'name': name,
+                      'details': details,
+                    });
                   }
                 }
-                if (validItems.isEmpty) {
+                if (orderedItems.isEmpty) {
                   _showCleanSnackBar(
                       context, 'الرجاء إدخال اسم صنف واحد على الأقل');
                   return;
@@ -2059,12 +2101,15 @@ class _HomeScreenState extends State<HomeScreen>
                 final storePrefix = selectedRestaurantName != null
                     ? '[$selectedRestaurantName - $sectionLabel] '
                     : '[$sectionLabel] ';
-                for (final item in validItems) {
-                  final itemName = item['name']!;
-                  final itemDetails = item['details']!;
+
+                // إضافة كل صنف إلى السلة بنفس الترتيب التسلسلي المدخل
+                for (final item in orderedItems) {
+                  final int seq = item['seq'] as int;
+                  final String itemName = item['name'] as String;
+                  final String itemDetails = item['details'] as String;
                   final combinedCustomName = itemDetails.isNotEmpty
-                      ? '$storePrefix$itemName — التوضيح: $itemDetails (السعر يحدد لاحقاً من المندوب)'
-                      : '$storePrefix$itemName (السعر يحدد لاحقاً من المندوب)';
+                      ? '$storePrefix$seq- $itemName — الوصف: $itemDetails (السعر يحدد لاحقاً من المندوب)'
+                      : '$storePrefix$seq- $itemName (السعر يحدد لاحقاً من المندوب)';
                   appState.addCustomOrderToCart(
                     customName: combinedCustomName,
                     estimatedPrice: 0.0,
@@ -2075,9 +2120,41 @@ class _HomeScreenState extends State<HomeScreen>
                 HapticFeedback.lightImpact();
                 _showCleanSnackBar(
                   context,
-                  validItems.length == 1
+                  orderedItems.length == 1
                       ? 'تمت إضافة الصنف للسلة (السعر يحدد لاحقاً من المندوب)'
-                      : 'تمت إضافة ${validItems.length} أصناف للسلة (السعر يحدد لاحقاً من المندوب)',
+                      : 'تمت إضافة ${orderedItems.length} أصناف بالترتيب للسلة (السعر يحدد لاحقاً من المندوب)',
+                  duration: const Duration(seconds: 3),
+                  action: SnackBarAction(
+                    label: 'عرض السلة',
+                    textColor: appState.isDarkMode
+                        ? Colors.amber
+                        : Colors.lightBlueAccent,
+                    onPressed: () {
+                      if (!mounted) return;
+                      if (appState.userProfile == null) {
+                        Navigator.push(
+                          context,
+                          PageRouteBuilder(
+                            pageBuilder:
+                                (context, animation, secondaryAnimation) =>
+                                    PhoneAuthScreen(
+                              onLoginSuccess: () {
+                                Navigator.pop(context);
+                                setState(() => _currentIndex = 1);
+                              },
+                            ),
+                            transitionsBuilder: (context, animation,
+                                secondaryAnimation, child) {
+                              return FadeTransition(
+                                  opacity: animation, child: child);
+                            },
+                          ),
+                        );
+                        return;
+                      }
+                      setState(() => _currentIndex = 1);
+                    },
+                  ),
                 );
               },
               icon: const Icon(Icons.add_shopping_cart),
