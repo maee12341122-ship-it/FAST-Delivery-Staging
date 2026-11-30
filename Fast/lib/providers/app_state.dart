@@ -1954,7 +1954,7 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// إرسال موحد عبر إدراج صف واحد في جدول notifications (الذي يشغّل Database Webhook -> send-fcm-push)
+  /// إرسال موحد عبر إدراج صف واحد في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
     required String recipientId,
@@ -2280,7 +2280,6 @@ class AppState extends ChangeNotifier {
           return;
         }
 
-        // مرسل الرسالة هو المشرف (admin)
         if (targetChat == 'admin_courier') {
           if (hasCourier) {
             await _dispatchUnifiedPushEvent(
@@ -2306,7 +2305,6 @@ class AppState extends ChangeNotifier {
             );
           }
         } else {
-          // محادثة موحدة: إشعار لكل من العميل والمندوب المعين
           if (custPhone.isNotEmpty) {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
