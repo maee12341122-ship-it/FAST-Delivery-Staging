@@ -45,11 +45,9 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isLoadingRatings = false;
   bool _isInitialFetching = true;
 
-  // تخزين Future البانرات و PageController لتجنب إعادة البناء المستمرة
   late Future<List<dynamic>> _promoBannersFuture;
   late final PageController _promoPageController;
 
-  // مؤقت Debounce لتنعيم البحث ومنع التقطيع أثناء الكتابة
   Timer? _searchDebounce;
   String _debouncedSearchQuery = '';
   Timer? _popupHideTimer;
@@ -5058,17 +5056,20 @@ class _HomeScreenState extends State<HomeScreen>
                                               if (isLaterPriced) {
                                                 appState.addToCart(CartItemModel(
                                                   id: product.id,
-                                                  name: '${product.name} (يحدد لاحقاً)',
+                                                  name:
+                                                      '${product.name} (يحدد لاحقاً)',
                                                   price: 0.0,
                                                   quantity: 1,
-                                                  restaurantId: product.restaurantName,
+                                                  restaurantId:
+                                                      product.restaurantName,
                                                   imageUrl: product.imageUrl,
                                                 ));
                                                 HapticFeedback.lightImpact();
                                                 _showCleanSnackBar(
                                                   context,
                                                   'تمت إضافة ${product.name} للسلة (سيتم تحديد السعر لاحقاً)',
-                                                  duration: const Duration(milliseconds: 900),
+                                                  duration: const Duration(
+                                                      milliseconds: 900),
                                                 );
                                               } else {
                                                 _handleProductTapOrAdd(
