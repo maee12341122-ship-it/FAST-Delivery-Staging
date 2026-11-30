@@ -21,7 +21,7 @@ class _TaizLandmark {
 
 class MapLocationScreen extends StatefulWidget {
   final LatLng? initialPoint;
-  const MapLocationScreen({Key? key, this.initialPoint}) : super(key: key);
+  const MapLocationScreen({super.key, this.initialPoint});
 
   @override
   State<MapLocationScreen> createState() => _MapLocationScreenState();
