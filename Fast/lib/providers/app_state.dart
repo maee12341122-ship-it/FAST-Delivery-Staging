@@ -4859,12 +4859,14 @@ class AppState extends ChangeNotifier {
     await _submitCourierOrderAction(orderId, 'arrived');
   }
 
-
   Future<void> courierSubmitProductsPrice(
     dynamic orderId,
     double variableProductsPrice, {
     double? fixedProductsPrice,
   }) async {
+    if (currentCourier == null) {
+      throw Exception('جلسة المندوب غير صالحة.');
+    }
     final intOrderId = int.tryParse(orderId.toString());
     if (intOrderId == null) {
       throw Exception('معرف الطلب غير صالح.');
