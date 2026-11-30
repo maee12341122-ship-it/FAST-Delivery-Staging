@@ -49,58 +49,87 @@ class OrderModel {
   });
 
   OrderModel copyWith({
-    String? status,
+    String? id,
+    String? customerId,
+    String? customerName,
+    String? customerPhone,
+    AddressModel? address,
+    List<CartItemModel>? items,
+    int? subtotal,
+    int? deliveryFee,
+    int? discount,
+    int? total,
+    String? paymentMethod,
     String? paymentStatus,
+    String? paymentAccount,
+    String? status,
     String? deliveryManId,
     String? assignedCourier,
+    String? itemsDescription,
+    String? notes,
     bool? isFeeSent,
+    DateTime? createdAt,
     DateTime? updatedAt,
   }) {
     return OrderModel(
-      id: id,
-      customerId: customerId,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      address: address,
-      items: items,
-      subtotal: subtotal,
-      deliveryFee: deliveryFee,
-      discount: discount,
-      total: total,
-      paymentMethod: paymentMethod,
+      id: id ?? this.id,
+      customerId: customerId ?? this.customerId,
+      customerName: customerName ?? this.customerName,
+      customerPhone: customerPhone ?? this.customerPhone,
+      address: address ?? this.address,
+      items: items ?? this.items,
+      subtotal: subtotal ?? this.subtotal,
+      deliveryFee: deliveryFee ?? this.deliveryFee,
+      discount: discount ?? this.discount,
+      total: total ?? this.total,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
       paymentStatus: paymentStatus ?? this.paymentStatus,
-      paymentAccount: paymentAccount,
+      paymentAccount: paymentAccount ?? this.paymentAccount,
       status: status ?? this.status,
       deliveryManId: deliveryManId ?? this.deliveryManId,
       assignedCourier: assignedCourier ?? this.assignedCourier,
-      itemsDescription: itemsDescription,
-      notes: notes,
+      itemsDescription: itemsDescription ?? this.itemsDescription,
+      notes: notes ?? this.notes,
       isFeeSent: isFeeSent ?? this.isFeeSent,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );
   }
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'customer_name': customerName,
-        'phone': customerPhone,
-        // تحويل AddressModel إلى نص متناسق ليتم حفظه في عمود text بجدول orders
-        'address': '${address.area} - ${address.details} (${address.title})',
-        'items_description': itemsDescription,
-        'products_total': subtotal,
-        'delivery_fee': deliveryFee,
-        'total_price': total,
-        'payment_method': paymentMethod,
-        'payment_account': paymentAccount,
-        'assigned_courier': assignedCourier,
-        'status': status,
-        'notes': notes,
-        'is_fee_sent': isFeeSent,
-      };
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{
+      'customer_name': customerName,
+      'phone': customerPhone,
+      'address': '${address.area} - ${address.details} (${address.title})',
+      'items_description': itemsDescription,
+      'products_total': subtotal,
+      'delivery_fee': deliveryFee,
+      'total_price': total,
+      'payment_method': paymentMethod,
+      'payment_account': paymentAccount,
+      'assigned_courier': assignedCourier,
+      'status': status,
+      'notes': notes,
+      'is_fee_sent': isFeeSent,
+    };
+
+    if (id.trim().isNotEmpty) {
+      final parsedId = int.tryParse(id.trim());
+      map['id'] = parsedId ?? id.trim();
+    }
+
+    if (customerId.trim().isNotEmpty) {
+      map['customer_id'] = customerId.trim();
+    }
+
+    if (deliveryManId != null && deliveryManId!.trim().isNotEmpty) {
+      map['delivery_man_id'] = deliveryManId!.trim();
+    }
+
+    return map;
+  }
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
-    // دعم قراءة العناصر سواء جاءت تحت مفتاح 'items' أو 'order_items' (عبر الـ Join)
     final rawItems = json['items'] ?? json['order_items'];
     List<CartItemModel> parsedItems = [];
     if (rawItems is List) {
@@ -110,8 +139,43 @@ class OrderModel {
           .toList();
     }
 
+    final parsedSubtotal = (double.tryParse(
+              json['products_total']?.toString() ??
+                  json['subtotal']?.toString() ??
+                  '0',
+            ) ??
+            0)
+        .toInt();
+
+    final parsedDeliveryFee = (double.tryParse(
+              json['delivery_fee']?.toString() ??
+                  json['deliveryFee']?.toString() ??
+                  '0',
+            ) ??
+            0)
+        .toInt();
+
+    final parsedDiscount =
+        (double.tryParse(json['discount']?.toString() ?? '0') ?? 0).toInt();
+
+    final parsedTotalRaw = (double.tryParse(
+              json['total_price']?.toString() ??
+                  json['total']?.toString() ??
+                  json['total_amount']?.toString() ??
+                  '0',
+            ) ??
+            0)
+        .toInt();
+
+    final computedTotal = parsedTotalRaw > 0
+        ? parsedTotalRaw
+        : (parsedSubtotal + parsedDeliveryFee - parsedDiscount);
+
+    final rawId = json['id']?.toString() ?? '';
+    final addressValue = json['address'];
+
     return OrderModel(
-      id: json['id']?.toString() ?? '',
+      id: rawId,
       customerId: json['customer_id']?.toString() ??
           json['customerId']?.toString() ??
           '',
@@ -121,34 +185,19 @@ class OrderModel {
       customerPhone: json['phone']?.toString() ??
           json['customerPhone']?.toString() ??
           '',
-      // معالجة العنوان في حال كان مخزناً كنص عادي في قاعدة البيانات أو كـ Map
-      address: json['address'] is Map
-          ? AddressModel.fromJson(Map<String, dynamic>.from(json['address']))
+      address: addressValue is Map
+          ? AddressModel.fromJson(Map<String, dynamic>.from(addressValue))
           : AddressModel(
-              id: 'legacy-${json['id'] ?? ''}',
+              id: 'legacy-$rawId',
               title: 'العنوان',
-              area: json['address']?.toString() ?? 'تعز',
+              area: addressValue?.toString() ?? 'تعز',
               details: '',
             ),
       items: parsedItems,
-      // استخدام double.tryParse ثم .toInt() لتفادي مشكلة الأرقام العشرية من قاعدة البيانات (مثل 7000.0)
-      subtotal: (double.tryParse(json['products_total']?.toString() ??
-                  json['subtotal']?.toString() ??
-                  '0') ??
-              0)
-          .toInt(),
-      deliveryFee: (double.tryParse(json['delivery_fee']?.toString() ??
-                  json['deliveryFee']?.toString() ??
-                  '0') ??
-              0)
-          .toInt(),
-      discount: (double.tryParse(json['discount']?.toString() ?? '0') ?? 0)
-          .toInt(),
-      total: (double.tryParse(json['total_price']?.toString() ??
-                  json['total']?.toString() ??
-                  '0') ??
-              0)
-          .toInt(),
+      subtotal: parsedSubtotal,
+      deliveryFee: parsedDeliveryFee,
+      discount: parsedDiscount,
+      total: computedTotal,
       paymentMethod: json['payment_method']?.toString() ??
           json['paymentMethod']?.toString() ??
           'cash',
@@ -156,20 +205,28 @@ class OrderModel {
           json['paymentStatus']?.toString() ??
           'unpaid',
       paymentAccount: json['payment_account']?.toString() ?? '',
-      status: json['status']?.toString() ?? 'waitingForPricing',
+      status: json['status']?.toString() ?? OrderStatuses.waitingForPricing,
       deliveryManId: json['delivery_man_id']?.toString() ??
           json['deliveryManId']?.toString(),
-      assignedCourier: json['assigned_courier']?.toString() ?? 'لم يتم التعيين',
-      itemsDescription: json['items_description']?.toString() ?? '',
+      assignedCourier:
+          json['assigned_courier']?.toString() ?? 'لم يتم التعيين',
+      itemsDescription: json['items_description']?.toString() ??
+          json['items_desc']?.toString() ??
+          json['itemsDesc']?.toString() ??
+          '',
       notes: json['notes']?.toString() ?? '',
       isFeeSent: json['is_fee_sent'] == true || json['isFeeSent'] == true,
-      createdAt: DateTime.tryParse(json['created_at']?.toString() ??
-              json['createdAt']?.toString() ??
-              '') ??
+      createdAt: DateTime.tryParse(
+            json['created_at']?.toString() ??
+                json['createdAt']?.toString() ??
+                '',
+          ) ??
           DateTime.now(),
-      updatedAt: DateTime.tryParse(json['updated_at']?.toString() ??
-              json['updatedAt']?.toString() ??
-              '') ??
+      updatedAt: DateTime.tryParse(
+            json['updated_at']?.toString() ??
+                json['updatedAt']?.toString() ??
+                '',
+          ) ??
           DateTime.now(),
     );
   }
@@ -183,6 +240,7 @@ class OrderStatuses {
   static const assigned = 'assigned';
   static const waitingForPricing = 'waitingForPricing';
   static const pricingSentToCustomer = 'pricingSentToCustomer';
+  static const approvedByCustomer = 'approvedByCustomer';
   static const waitingCourierApproval = 'waitingCourierApproval';
   static const acceptedByCourier = 'acceptedByCourier';
   static const onTheWay = 'onTheWay';
@@ -191,6 +249,7 @@ class OrderStatuses {
   static const delivered = 'delivered';
   static const finalPricingSentToCustomer = 'finalPricingSentToCustomer';
   static const cancelled = 'cancelled';
+  static const cancelledByCustomer = 'cancelledByCustomer';
 
   static String label(String status) {
     const labels = <String, String>{
@@ -200,16 +259,26 @@ class OrderStatuses {
       ready: 'جاهز للاستلام',
       assigned: 'تم الإسناد',
       waitingForPricing: 'بانتظار التسعير',
+      'waiting_for_pricing': 'بانتظار التسعير',
       pricingSentToCustomer: 'بانتظار موافقة العميل',
+      'pricing_sent_to_customer': 'بانتظار موافقة العميل',
+      approvedByCustomer: 'وافق العميل على التسعير',
+      'approved_by_customer': 'وافق العميل على التسعير',
       waitingCourierApproval: 'بانتظار موافقة المندوب',
+      'waiting_courier_approval': 'بانتظار موافقة المندوب',
       acceptedByCourier: 'قبل المندوب الطلب',
+      'accepted_by_courier': 'قبل المندوب الطلب',
       onTheWay: 'في الطريق',
+      'on_the_way': 'في الطريق',
       arrivedToCustomer: 'وصل للموقع',
+      'arrived_to_customer': 'وصل للموقع',
       arrived: 'وصل للموقع',
       finalPricingSentToCustomer: 'بانتظار موافقة العميل على السعر النهائي',
       'final_pricing_sent_to_customer': 'بانتظار موافقة العميل على السعر النهائي',
       delivered: 'تم التسليم',
       cancelled: 'ملغي',
+      cancelledByCustomer: 'ألغى العميل الطلب',
+      'cancelled_by_customer': 'ألغى العميل الطلب',
     };
     return labels[status] ?? status;
   }
