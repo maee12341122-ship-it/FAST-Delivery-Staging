@@ -272,10 +272,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   if (area.isNotEmpty || details.isNotEmpty) {
                     final resolvedTitle =
                         rawTitle.isNotEmpty ? rawTitle : 'عنوان التوصيل';
-                    final resolvedArea =
-                        area.isNotEmpty ? area : details;
-                    final resolvedDetails =
-                        details.isNotEmpty ? details : area;
+                    final resolvedArea = area.isNotEmpty ? area : details;
+                    final resolvedDetails = details.isNotEmpty ? details : area;
                     final newAddress = AddressModel(
                       id: DateTime.now().millisecondsSinceEpoch.toString(),
                       title: resolvedTitle,
@@ -314,6 +312,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     });
   }
 
+  bool _isUnpricedCartItem(dynamic item) {
+    final price = double.tryParse(item.price?.toString() ?? '0') ?? 0.0;
+    final name = item.name?.toString() ?? '';
+    return price <= 0 ||
+        name.contains('يحدد لاحقاً') ||
+        name.contains('سعر متغير');
+  }
+
   Future<void> _submitOrder(AppState appState) async {
     if (_isSubmittingOrder) return;
 
@@ -350,24 +356,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final fullAddress =
         '${_addressDescriptionController.text.trim()} (الإحداثيات: $formattedCoords)';
 
-    final bool hasUnpricedItems = appState.cartItems.any(
-      (item) =>
-          item.price <= 0 ||
-          item.name.contains('يحدد لاحقاً') ||
-          item.name.contains('سعر متغير'),
-    );
+    final bool hasUnpricedItems =
+        appState.cartItems.any((item) => _isUnpricedCartItem(item));
 
-    final itemsDesc = appState.cartItems
-        .map((item) {
-          final isUnpriced = item.price <= 0 ||
-              item.name.contains('يحدد لاحقاً') ||
-              item.name.contains('سعر متغير');
-          final priceLabel = isUnpriced
-              ? 'السعر يحدد لاحقاً'
-              : '${item.price * item.quantity} ر.ي';
-          return '${item.name} (x${item.quantity}) - $priceLabel';
-        })
-        .join(', ');
+    final itemsDesc = appState.cartItems.map((item) {
+      final isUnpriced = _isUnpricedCartItem(item);
+      final priceLabel = isUnpriced
+          ? 'السعر يحدد لاحقاً'
+          : '${item.price * item.quantity} ر.ي';
+      return '${item.name} (x${item.quantity}) - $priceLabel';
+    }).join(', ');
 
     final combinedNotes = hasUnpricedItems
         ? (itemsDesc.isEmpty
@@ -412,12 +410,188 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
   }
 
+  Widget _buildCustomerDataSummaryCard(
+    AppState appState,
+    Color cardBg,
+    Color textColor,
+    bool isDark,
+  ) {
+    final displayName = (appState.userProfile?['name'] ?? _nameController.text)
+        .toString()
+        .trim();
+    final displayPhone =
+        (appState.userProfile?['phone'] ?? _phoneController.text)
+            .toString()
+            .trim();
+    final displayAddress = _addressDescriptionController.text.trim();
+    final coordsText =
+        '${_selectedLocation.latitude.toStringAsFixed(4)}, ${_selectedLocation.longitude.toStringAsFixed(4)}';
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.amber.withOpacity(0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.verified_user, color: Colors.amber, size: 18),
+              SizedBox(width: 6),
+              Text(
+                'بياناتك المعتمدة للطلب (ثابتة وغير قابلة للتغيير)',
+                style: TextStyle(
+                  color: Colors.amber,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13.5,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildSummaryRow(
+            label: 'الاسم:',
+            value: displayName.isNotEmpty ? displayName : 'غير محدد',
+            textColor: textColor,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 6),
+          _buildSummaryRow(
+            label: 'رقم الجوال:',
+            value: displayPhone.isNotEmpty ? displayPhone : 'غير محدد',
+            textColor: textColor,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 6),
+          _buildSummaryRow(
+            label: 'العنوان:',
+            value: displayAddress.isNotEmpty
+                ? displayAddress
+                : 'يرجى إدخال تفاصيل العنوان أعلاه',
+            textColor: textColor,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 6),
+          _buildSummaryRow(
+            label: 'الموقع على الخريطة:',
+            value: '($coordsText)',
+            textColor: textColor,
+            isDark: isDark,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryRow({
+    required String label,
+    required String value,
+    required Color textColor,
+    required bool isDark,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF151515) : Colors.grey[100],
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.amber,
+              fontWeight: FontWeight.w600,
+              fontSize: 12.5,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                color: textColor,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProcessExplanationCard(
+    Color cardBg,
+    Color textColor,
+    bool isDark,
+    bool hasUnpricedItems,
+  ) {
+    final steps = <String>[
+      '١. يُرسل طلبك إلى الإدارة لتحديد رسوم التوصيل وإسناد المندوب.',
+      '٢. تصلك رسالة لتأكيد رسوم التوصيل قبل بدء التنفيذ.',
+      if (hasUnpricedItems)
+        '٣. للأصناف ذات السعر المتغير: يحدد المندوب سعر المنتجات وتصلك موافقة نهائية على الإجمالي قبل الانطلاق.',
+      if (!hasUnpricedItems)
+        '٣. يبدأ المندوب بتجهيز وتوصيل طلبك إلى موقعك المحدد.',
+      '٤. يتم الدفع نقداً عند الاستلام بعد وصول المندوب إليك.',
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.amber.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.route, color: Colors.amber, size: 18),
+              SizedBox(width: 6),
+              Text(
+                'ماذا سيحدث بعد تأكيد الطلب؟',
+                style: TextStyle(
+                  color: Colors.amber,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...steps.map(
+            (step) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                step,
+                style: TextStyle(
+                  color: textColor,
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
     final isDark = appState.isDarkMode;
     final cardBg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black87;
+    final hasUnpricedItems =
+        appState.cartItems.any((item) => _isUnpricedCartItem(item));
 
     return GestureDetector(
       onTap: () => FocusScope.of(context).unfocus(),
@@ -458,7 +632,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                           ),
                         ),
                         TextButton.icon(
-                          style: TextButton.styleFrom(foregroundColor: Colors.amber),
+                          style: TextButton.styleFrom(
+                              foregroundColor: Colors.amber),
                           icon: const Icon(Icons.bookmarks, size: 16),
                           label: const Text(
                             'عناويني المحفوظة',
@@ -480,7 +655,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       enableInteractiveSelection: false,
                       style: TextStyle(color: textColor),
                       decoration: InputDecoration(
-                        labelText: 'الاسم الكامل (غير قابل للتعديل أثناء الطلب)',
+                        labelText:
+                            'الاسم الكامل (غير قابل للتعديل أثناء الطلب)',
                         labelStyle: const TextStyle(color: Colors.grey),
                         prefixIcon: const Icon(
                           Icons.lock_outline,
@@ -504,7 +680,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       keyboardType: TextInputType.phone,
                       style: TextStyle(color: textColor),
                       decoration: InputDecoration(
-                        labelText: 'رقم الهاتف (غير قابل للتعديل أثناء الطلب)',
+                        labelText:
+                            'رقم الهاتف (غير قابل للتعديل أثناء الطلب)',
                         labelStyle: const TextStyle(color: Colors.grey),
                         prefixIcon: const Icon(
                           Icons.lock_outline,
@@ -525,6 +702,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       controller: _addressDescriptionController,
                       focusNode: _addressFocus,
                       textInputAction: TextInputAction.done,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _submitOrder(appState),
                       style: TextStyle(color: textColor),
                       decoration: InputDecoration(
@@ -543,7 +721,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -592,7 +769,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-
               const Text(
                 'حدد موقعك بدقة على الخريطة 📍',
                 style: TextStyle(
@@ -676,7 +852,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -703,10 +878,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         ),
                       ],
                     ),
-                    if (appState.cartItems.any((item) =>
-                        item.price <= 0 ||
-                        item.name.contains('يحدد لاحقاً') ||
-                        item.name.contains('سعر متغير'))) ...[
+                    if (hasUnpricedItems) ...[
                       const SizedBox(height: 6),
                       const Text(
                         'يوجد في السلة أصناف بسعر متغير/يحدد لاحقاً وسيتم احتسابها وتسعيرها لاحقاً.',
@@ -721,7 +893,20 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-
+              _buildCustomerDataSummaryCard(
+                appState,
+                cardBg,
+                textColor,
+                isDark,
+              ),
+              const SizedBox(height: 14),
+              _buildProcessExplanationCard(
+                cardBg,
+                textColor,
+                isDark,
+                hasUnpricedItems,
+              ),
+              const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -755,7 +940,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.amber,
