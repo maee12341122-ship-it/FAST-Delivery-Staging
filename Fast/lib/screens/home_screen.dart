@@ -4442,6 +4442,9 @@ class _HomeScreenState extends State<HomeScreen>
           ] else if (isCategoryWithShops &&
               selectedRestaurantName == null &&
               !hasActiveSearch) ...[
+            if (_isGroceryCategory(selectedCategory))
+              _buildGiftOrPharmacyOrderForm(
+                  context, appState, cardBg, textColor),
             Builder(
               builder: (context) {
                 final targetCat = selectedCategory.trim().toLowerCase();
@@ -4519,13 +4522,15 @@ class _HomeScreenState extends State<HomeScreen>
 
                 final categoryStores = dbStores;
                 if (categoryStores.isEmpty) {
-                  return const Padding(
-                    padding: EdgeInsets.all(18.0),
-                    child: Center(
-                        child: Text('لا توجد متاجر متاحة حالياً',
-                            style:
-                                TextStyle(color: Colors.grey, fontSize: 12))),
-                  );
+                  return _isGroceryCategory(selectedCategory)
+                      ? const SizedBox.shrink()
+                      : const Padding(
+                          padding: EdgeInsets.all(18.0),
+                          child: Center(
+                              child: Text('لا توجد متاجر متاحة حالياً',
+                                  style: TextStyle(
+                                      color: Colors.grey, fontSize: 12))),
+                        );
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
