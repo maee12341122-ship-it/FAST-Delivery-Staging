@@ -110,10 +110,46 @@ class _AdminScreenState extends State<AdminScreen>
     super.dispose();
   }
 
+  /// التحقق مما إذا كان الطلب يتبع الأقسام التي تُسعَّر منتجاتها يدوياً عبر المندوب
+  /// (البقالة، الصيدلية، الهدايا والإكسسوارات، الخضروات والفواكه)
+  bool _isCourierPricedCategoryOrder(Map order) {
+    final categoryText =
+        '${order['category'] ?? ''} ${order['section'] ?? ''} ${order['service_type'] ?? ''} ${order['store_category'] ?? ''} ${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}'
+            .toLowerCase();
+
+    if (categoryText.contains('وصل لي') || categoryText.contains('وصللي')) {
+      return false;
+    }
+
+    const keywords = [
+      'بقالة',
+      'بقاله',
+      'سوبر ماركت',
+      'سوبرماركت',
+      'صيدلية',
+      'صيدليه',
+      'أدوية',
+      'ادوية',
+      'ادويه',
+      'هدايا',
+      'إكسسوارات',
+      'اكسسوارات',
+      'خضروات',
+      'خضار',
+      'فواكه',
+      'فواكهه',
+    ];
+
+    return keywords.any((k) => categoryText.contains(k));
+  }
+
   String _getArabicStatus(String status) {
     switch (status.trim()) {
       case 'waitingForPricing':
-        return '⏳ بانتظار التسعير';
+        return '⏳ بانتظار تسعير التوصيل';
+      case 'waitingPricing':
+      case 'pendingPricing':
+        return '🏷️ بانتظار تسعير المنتجات من المندوب';
       case 'pricingSentToCustomer':
         return '🔔 بانتظار موافقة العميل';
       case 'approvedByCustomer':
@@ -1523,6 +1559,7 @@ class _AdminScreenState extends State<AdminScreen>
           final intOrderId = int.tryParse(orderId);
           final rawStatus = order['status']?.toString().trim() ?? '';
           final arabicStatus = _getArabicStatus(rawStatus);
+          final isCourierPriced = _isCourierPricedCategoryOrder(order);
 
           final needsPricingOrReassign = rawStatus == 'waitingForPricing' ||
               rawStatus == 'rejectedByCourier';
@@ -1766,6 +1803,36 @@ class _AdminScreenState extends State<AdminScreen>
                         ),
                       ),
                     ],
+                    if (isCourierPriced) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.deepOrangeAccent.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color:
+                                  Colors.deepOrangeAccent.withValues(alpha: 0.6)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.price_change,
+                                color: Colors.orangeAccent, size: 16),
+                            SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'طلب تسعير عبر المندوب (بقالة / صيدلية / هدايا / خضار وفواكه)',
+                                style: TextStyle(
+                                    color: Colors.orangeAccent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const Divider(color: Colors.white12, height: 16),
                     Text(
                         '👤 العميل: ${order['customer_name'] ?? 'غير معروف'} \n📞 ${order['phone'] ?? ''}',
@@ -1805,9 +1872,19 @@ class _AdminScreenState extends State<AdminScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                              '🛒 سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 13)),
+                              (isCourierPriced && finalProductsPrice <= 0)
+                                  ? '🛒 سعر المنتجات: سيحدده المندوب من المحل 🏷️'
+                                  : '🛒 سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
+                              style: TextStyle(
+                                  color: (isCourierPriced &&
+                                          finalProductsPrice <= 0)
+                                      ? Colors.orangeAccent
+                                      : Colors.white70,
+                                  fontSize: 13,
+                                  fontWeight: (isCourierPriced &&
+                                          finalProductsPrice <= 0)
+                                      ? FontWeight.bold
+                                      : FontWeight.normal)),
                           const SizedBox(height: 4),
                           Text(
                               '🏍️ رسوم التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي',
@@ -1830,7 +1907,9 @@ class _AdminScreenState extends State<AdminScreen>
                       Text(
                           rawStatus == 'rejectedByCourier'
                               ? '⚠️ المندوب السابق رفض الطلب — أعد تعيين مندوب جديد:'
-                              : '⚙️ تسعير الطلب وتعيين المندوب:',
+                              : isCourierPriced
+                                  ? '⚙️ حدد رسوم التوصيل وعيّن المندوب (سعر المنتجات سيُدخله المندوب):'
+                                  : '⚙️ تسعير الطلب وتعيين المندوب:',
                           style: const TextStyle(
                               color: Colors.amber,
                               fontSize: 12,
@@ -1966,7 +2045,9 @@ class _AdminScreenState extends State<AdminScreen>
                             : Text(
                                 rawStatus == 'rejectedByCourier'
                                     ? 'إعادة تعيين المندوب وإرسال الطلب 🚀'
-                                    : 'إرسال التسعير وتعيين المندوب 🚀',
+                                    : isCourierPriced
+                                        ? 'إرسال رسوم التوصيل وتعيين المندوب لتسعير المنتجات 🚀'
+                                        : 'إرسال التسعير وتعيين المندوب 🚀',
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold)),
                       ),
