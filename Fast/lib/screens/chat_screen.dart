@@ -27,7 +27,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final FocusNode _msgFocus = FocusNode();
   final ScrollController _scrollController = ScrollController();
 
-  List> _messages = [];
+  List<Map<String, dynamic>> _messages = [];
   bool _isLoadingInitial = true;
   bool _isSending = false;
   String? _loadError;
