@@ -314,6 +314,338 @@ class _CourierScreenState extends State<CourierScreen> {
     }
   }
 
+  /// التحقق مما إذا كان الطلب يتبع الأقسام التي تُسعَّر منتجاتها يدوياً
+  /// (البقالة، الصيدلية، الهدايا والإكسسوارات، الخضروات والفواكه)
+  bool _isManualPricingCategoryOrder(Map order) {
+    if (_isWassalliServiceOrder(order)) return false;
+
+    final categoryText =
+        '${order['category'] ?? ''} ${order['section'] ?? ''} ${order['service_type'] ?? ''} ${order['store_category'] ?? ''} ${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}'
+            .toLowerCase();
+
+    const keywords = [
+      'بقالة',
+      'بقاله',
+      'سوبر ماركت',
+      'سوبرماركت',
+      'صيدلية',
+      'صيدليه',
+      'أدوية',
+      'ادوية',
+      'ادويه',
+      'هدايا',
+      'إكسسوارات',
+      'اكسسوارات',
+      'خضروات',
+      'خضار',
+      'فواكه',
+      'فواكهه',
+    ];
+
+    return keywords.any((k) => categoryText.contains(k));
+  }
+
+  /// هل الطلب يحتاج إلى إدخال سعر المنتجات وإرساله للعميل؟
+  bool _needsProductsPricing(Map order, double productsPrice) {
+    if (_isWassalliServiceOrder(order)) return false;
+    final status = order['status']?.toString().trim() ?? '';
+
+    const blockedStatuses = {
+      'delivered',
+      'cancelled',
+      'cancelledByCustomer',
+      'rejectedByCourier',
+    };
+    if (blockedStatuses.contains(status)) return false;
+
+    if (status == 'waitingPricing' || status == 'pendingPricing') {
+      return true;
+    }
+
+    if (_isManualPricingCategoryOrder(order) &&
+        productsPrice <= 0 &&
+        status != 'pricingSentToCustomer') {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// نافذة إدخال/تعديل سعر المنتجات غير المسعّرة وإرسال التسعيرة للعميل
+  Future<void> _showProductsPricingDialog(
+    BuildContext context,
+    AppState appState,
+    Map order,
+    String orderId,
+    double deliveryFee,
+    double currentProductsPrice,
+  ) async {
+    final priceController = TextEditingController(
+      text: currentProductsPrice > 0
+          ? currentProductsPrice.toStringAsFixed(0)
+          : '',
+    );
+    final itemsDesc =
+        (order['items_description'] ?? order['items_desc'] ?? '').toString();
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final enteredProductsPrice =
+                double.tryParse(priceController.text.trim()) ?? 0.0;
+            final calculatedGrandTotal = enteredProductsPrice + deliveryFee;
+
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: AlertDialog(
+                backgroundColor: const Color(0xFF1E1E1E),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: Colors.amber.withOpacity(0.5)),
+                ),
+                title: Row(
+                  children: [
+                    const Icon(Icons.price_change, color: Colors.amber),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'تسعير منتجات طلب #$orderId',
+                        style: const TextStyle(
+                          color: Colors.amber,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (itemsDesc.isNotEmpty) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.black26,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            'الطلبات: $itemsDesc',
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12.5),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      const Text(
+                        'أدخل إجمالي سعر المنتجات بعد الاستعلام من المحل (ر.ي):',
+                        style: TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: priceController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        autofocus: true,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold),
+                        decoration: InputDecoration(
+                          hintText: 'مثال: 3500',
+                          hintStyle: const TextStyle(color: Colors.grey),
+                          prefixIcon: const Icon(Icons.shopping_cart,
+                              color: Colors.amber),
+                          suffixText: 'ر.ي',
+                          suffixStyle: const TextStyle(color: Colors.amber),
+                          filled: true,
+                          fillColor: const Color(0xFF121212),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(color: Colors.amber),
+                          ),
+                        ),
+                        onChanged: (_) => setDialogState(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.black26,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white12),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('سعر المنتجات:',
+                                    style: TextStyle(
+                                        color: Colors.white70, fontSize: 12.5)),
+                                Text(
+                                    '${enteredProductsPrice.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('رسوم التوصيل:',
+                                    style: TextStyle(
+                                        color: Colors.white70, fontSize: 12.5)),
+                                Text('${deliveryFee.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        color: Colors.amber,
+                                        fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            const Divider(color: Colors.white12, height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('الإجمالي النهائي للعميل:',
+                                    style: TextStyle(
+                                        color: Colors.greenAccent,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold)),
+                                Text(
+                                    '${calculatedGrandTotal.toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(
+                                        color: Colors.greenAccent,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogCtx),
+                    child: const Text('إلغاء',
+                        style: TextStyle(color: Colors.grey)),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.send_rounded, size: 18),
+                    label: const Text(
+                      'إرسال السعر للعميل',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () async {
+                      final productsTotal =
+                          double.tryParse(priceController.text.trim());
+                      if (productsTotal == null || productsTotal <= 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content:
+                                Text('يرجى إدخال سعر صحيح للمنتجات أولاً ⚠️'),
+                            backgroundColor: Colors.redAccent,
+                          ),
+                        );
+                        return;
+                      }
+
+                      Navigator.pop(dialogCtx);
+                      await _submitProductsPricing(
+                        context,
+                        appState,
+                        orderId,
+                        productsTotal,
+                        deliveryFee,
+                      );
+                    },
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _submitProductsPricing(
+    BuildContext context,
+    AppState appState,
+    String orderId,
+    double productsTotal,
+    double deliveryFee,
+  ) async {
+    if (_updatingOrderIds.contains(orderId)) return;
+    setState(() => _updatingOrderIds.add(orderId));
+
+    final grandTotal = productsTotal + deliveryFee;
+    const nextStatus = 'pricingSentToCustomer';
+
+    try {
+      final dynamic parsedId = int.tryParse(orderId) ?? orderId;
+
+      await Supabase.instance.client.from('orders').update({
+        'products_total': productsTotal,
+        'total_price': grandTotal,
+        'status': nextStatus,
+      }).eq('id', parsedId);
+
+      // تحديث النسخة المحلية فوراً
+      for (final o in appState.orders) {
+        if (o is Map && o['id'].toString() == orderId) {
+          o['products_total'] = productsTotal;
+          o['total_price'] = grandTotal;
+          o['status'] = nextStatus;
+          break;
+        }
+      }
+
+      await appState.fetchOrders();
+      _lastSyncedBusyState = null;
+
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'تم إرسال سعر المنتجات والإجمالي للعميل بنجاح بانتظار موافقته ✅'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'تعذر إرسال التسعيرة: ${e.toString().replaceAll('Exception: ', '')}'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingOrderIds.remove(orderId));
+      }
+    }
+  }
+
   Widget _buildNetworkStatusBar(AppState appState) {
     if (appState.isConnectedToInternet) {
       return const SizedBox.shrink();
@@ -675,7 +1007,9 @@ class _CourierScreenState extends State<CourierScreen> {
                 (courierId.isNotEmpty && assigned == courierId);
             return isMyOrder &&
                 (orderStatus == 'waitingCourierApproval' ||
-                    orderStatus == 'approvedByCustomer');
+                    orderStatus == 'approvedByCustomer' ||
+                    orderStatus == 'waitingPricing' ||
+                    orderStatus == 'pendingPricing');
           }).length
         : 0;
 
@@ -855,7 +1189,11 @@ class _CourierScreenState extends State<CourierScreen> {
     }).toList();
 
     final bool isBusy = _isCourierBusyFromOrders(myOrders);
-    _syncCourierAvailabilityState(appState, courier, isBusy);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _syncCourierAvailabilityState(appState, courier, isBusy);
+      }
+    });
 
     final completedOrders = myOrders.where((o) {
       return o['status']?.toString().trim() == 'delivered';
@@ -1109,6 +1447,8 @@ class _CourierScreenState extends State<CourierScreen> {
             double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
         final productsPrice = _resolveProductsPrice(order, deliveryFee);
         final grandTotal = productsPrice + deliveryFee;
+        final bool requiresPricing =
+            _needsProductsPricing(order, productsPrice);
 
         return Card(
           color: const Color(0xFF1E1E1E),
@@ -1272,9 +1612,17 @@ class _CourierScreenState extends State<CourierScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                            '🛒 سعر المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي',
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 13)),
+                            productsPrice > 0
+                                ? '🛒 سعر المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي'
+                                : '🛒 سعر المنتجات: بانتظار تسعير المندوب ⏳',
+                            style: TextStyle(
+                                color: productsPrice > 0
+                                    ? Colors.white70
+                                    : Colors.orangeAccent,
+                                fontSize: 13,
+                                fontWeight: productsPrice > 0
+                                    ? FontWeight.normal
+                                    : FontWeight.bold)),
                         const SizedBox(height: 4),
                         Text(
                             '🏍️ رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
@@ -1299,18 +1647,89 @@ class _CourierScreenState extends State<CourierScreen> {
                           fontSize: 13,
                           fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
-                  if (orderStatus == 'pricingSentToCustomer') ...[
+                  if (requiresPricing) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepOrangeAccent,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: isUpdating
+                            ? null
+                            : () => _showProductsPricingDialog(
+                                  context,
+                                  appState,
+                                  order,
+                                  orderId,
+                                  deliveryFee,
+                                  productsPrice,
+                                ),
+                        icon: isUpdating
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.price_check_rounded),
+                        label: Text(
+                          isUpdating
+                              ? 'جاري إرسال السعر...'
+                              : 'إدخال سعر المنتجات وإرساله للعميل 💲',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 12.5),
+                        ),
+                      ),
+                    ),
+                  ] else if (orderStatus == 'pricingSentToCustomer') ...[
                     Container(
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                           color: Colors.orange.withOpacity(0.15),
                           borderRadius: BorderRadius.circular(8)),
-                      child: const Center(
-                        child: Text('⏳ بانتظار موافقة العميل على السعر...',
-                            style: TextStyle(
-                                color: Colors.orangeAccent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold)),
+                      child: Column(
+                        children: [
+                          const Text('⏳ بانتظار موافقة العميل على السعر...',
+                              style: TextStyle(
+                                  color: Colors.orangeAccent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(
+                                    color: Colors.orangeAccent),
+                                foregroundColor: Colors.orangeAccent,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 6),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8)),
+                              ),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _showProductsPricingDialog(
+                                        context,
+                                        appState,
+                                        order,
+                                        orderId,
+                                        deliveryFee,
+                                        productsPrice,
+                                      ),
+                              icon: const Icon(Icons.edit, size: 15),
+                              label: const Text(
+                                'تعديل سعر المنتجات',
+                                style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ] else if (orderStatus == 'waitingCourierApproval' ||
