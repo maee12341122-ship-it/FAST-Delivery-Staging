@@ -740,6 +740,24 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
+  double _computeGrandTotal(
+      Map order, double finalProductsPrice, double deliveryFee) {
+    final double sumTotal = finalProductsPrice + deliveryFee;
+    final double dbTotalAmount = double.tryParse(
+            order['total_amount']?.toString() ??
+                order['total']?.toString() ??
+                '0') ??
+        0.0;
+    final double dbTotalPrice =
+        double.tryParse(order['total_price']?.toString() ?? '0') ?? 0.0;
+    if (sumTotal > 0 && (dbTotalAmount < sumTotal || dbTotalPrice < sumTotal)) {
+      return sumTotal;
+    }
+    if (dbTotalAmount > 0) return dbTotalAmount;
+    if (dbTotalPrice > 0) return dbTotalPrice;
+    return sumTotal;
+  }
+
   @override
   void dispose() {
     if (_orderChannel != null) {
@@ -788,28 +806,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
       {'title': 'الوصول', 'icon': Icons.location_on},
       {'title': 'التسليم', 'icon': Icons.check_circle},
     ];
-    final double deliveryFee =
-        double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
-    final double? explicitProductsPrice = double.tryParse(
-        (order['products_total'] ??
-                order['products_price'] ??
-                order['items_price'] ??
-                '')
-            .toString());
-    final double totalPriceField =
-        double.tryParse(order['total_price']?.toString() ?? '0') ?? 0.0;
-    final double finalProductsPrice = explicitProductsPrice ??
-        ((deliveryFee > 0 && totalPriceField >= deliveryFee)
-            ? (totalPriceField - deliveryFee)
-            : totalPriceField);
-    final double dbTotalAmount = double.tryParse(
-            order['total_amount']?.toString() ??
-                order['total']?.toString() ??
-                '0') ??
-        0.0;
-    final double grandTotal = dbTotalAmount > 0
-        ? dbTotalAmount
-        : (finalProductsPrice + deliveryFee);
+    final double deliveryFee = appState.getOrderDeliveryFee(order);
+    final double finalProductsPrice = appState.getOrderProductsTotal(order);
+    final double grandTotal =
+        _computeGrandTotal(order, finalProductsPrice, deliveryFee);
     final String courierName =
         order['assigned_courier']?.toString() ?? 'مندوب عام';
     final bool isManagerOrCourier =
