@@ -204,6 +204,120 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
+  // ==================== دوال مساعدة موحدة لحساب الأسعار والأصناف غير المسعرة ====================
+
+  double _parseNum(dynamic val) {
+    if (val == null) return 0.0;
+    if (val is num) return val.toDouble();
+    final cleaned = val
+        .toString()
+        .replaceAll('ر.ي', '')
+        .replaceAll(',', '')
+        .trim();
+    return double.tryParse(cleaned) ?? 0.0;
+  }
+
+  /// التحقق مما إذا كان الطلب يحتوي على أصناف غير مسعّرة (مثل الصيدلية، البقالة، الخضار، الهدايا)
+  bool orderHasUnpricedItems(Map order) {
+    final desc =
+        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
+    if (desc.contains('يحدد لاحقاً') ||
+        desc.contains('يحدد لاحقا') ||
+        desc.contains('يُحدد لاحقاً') ||
+        desc.contains('يُحدد لاحقا')) {
+      return true;
+    }
+
+    final categoryText =
+        '${order['category'] ?? ''} ${order['section'] ?? ''} ${order['service_type'] ?? ''} $desc'
+            .toLowerCase();
+
+    if (categoryText.contains('وصل لي') || categoryText.contains('وصللي')) {
+      return false;
+    }
+
+    final prodPrice = getOrderProductsTotal(order);
+    if (prodPrice <= 0) {
+      const keywords = [
+        'بقالة',
+        'بقاله',
+        'سوبر ماركت',
+        'صيدلية',
+        'صيدليه',
+        'أدوية',
+        'ادوية',
+        'هدايا',
+        'إكسسوارات',
+        'اكسسوارات',
+        'خضروات',
+        'خضار',
+        'فواكه',
+        'طلب خاص',
+      ];
+      return keywords.any((k) => categoryText.contains(k));
+    }
+
+    return false;
+  }
+
+  /// استخراج سعر المنتجات الصحيح للطلب بدون خلطه مع رسوم التوصيل
+  double getOrderProductsTotal(Map order) {
+    final deliveryFee = _parseNum(order['delivery_fee']);
+    final explicitProd = _parseNum(
+      order['products_total'] ??
+          order['items_price'] ??
+          order['products_price'],
+    );
+    final rawTotal = _parseNum(
+      order['total_price'] ?? order['total_amount'] ?? order['total'],
+    );
+    final status = (order['status'] ?? '').toString().trim();
+
+    if (explicitProd > 0) {
+      return explicitProd;
+    }
+
+    if (rawTotal > 0) {
+      if (deliveryFee > 0 &&
+          rawTotal > deliveryFee &&
+          status != 'waitingForPricing' &&
+          status != 'waiting_for_pricing') {
+        return rawTotal - deliveryFee;
+      }
+      if (deliveryFee > 0 && rawTotal == deliveryFee) {
+        return 0.0;
+      }
+      return rawTotal;
+    }
+
+    return 0.0;
+  }
+
+  /// استخراج رسوم التوصيل للطلب
+  double getOrderDeliveryFee(Map order) {
+    return _parseNum(order['delivery_fee']);
+  }
+
+  /// حساب الإجمالي الكلي الصحيح دائماً = سعر المنتجات + رسوم التوصيل
+  double getOrderGrandTotal(Map order) {
+    final prodTotal = getOrderProductsTotal(order);
+    final deliveryFee = getOrderDeliveryFee(order);
+    return prodTotal + deliveryFee;
+  }
+
+  Map<String, dynamic> _normalizeOrderFinancials(Map rawOrder) {
+    final orderMap = Map<String, dynamic>.from(rawOrder);
+    final prodTotal = getOrderProductsTotal(orderMap);
+    final deliveryFee = getOrderDeliveryFee(orderMap);
+    final grandTotal = prodTotal + deliveryFee;
+
+    orderMap['products_total'] = prodTotal;
+    orderMap['delivery_fee'] = deliveryFee;
+    orderMap['total_price'] = grandTotal;
+    orderMap['total_amount'] = grandTotal;
+    return orderMap;
+  }
+
   String? get _accessToken => supabase.auth.currentSession?.accessToken;
 
   bool get _hasConfiguredBackend {
@@ -516,7 +630,7 @@ class AppState extends ChangeNotifier {
 
   String _ordersSignature(List<Map<String, dynamic>> list) {
     final sortedIds = list.map((o) {
-      return '${o['id']}:${o['status']}:${o['delivery_fee']}:${o['assigned_courier']}:${o['total_price'] ?? o['total'] ?? ''}';
+      return '${o['id']}:${o['status']}:${o['delivery_fee']}:${o['products_total']}:${o['assigned_courier']}:${o['total_price'] ?? o['total'] ?? ''}';
     }).toList()
       ..sort();
     return sortedIds.join('|');
@@ -528,7 +642,9 @@ class AppState extends ChangeNotifier {
           .from('orders')
           .select()
           .timeout(_fastNetworkTimeout);
-      final list = List<Map<String, dynamic>>.from(data);
+      final list = List<Map<String, dynamic>>.from(data)
+          .map(_normalizeOrderFinancials)
+          .toList();
       final oldSig = _ordersSignature(orders);
       final newSig = _ordersSignature(list);
       if (oldSig != newSig) {
@@ -951,20 +1067,26 @@ class AppState extends ChangeNotifier {
         try {
           final backendOrders = await ApiService.fetchAdminOrders(token)
               .timeout(_fastNetworkTimeout);
-          orders = List<Map<String, dynamic>>.from(backendOrders);
+          orders = List<Map<String, dynamic>>.from(backendOrders)
+              .map(_normalizeOrderFinancials)
+              .toList();
         } catch (_) {
           final initialData = await supabase
               .from('orders')
               .select()
               .timeout(_fastNetworkTimeout);
-          orders = List<Map<String, dynamic>>.from(initialData);
+          orders = List<Map<String, dynamic>>.from(initialData)
+              .map(_normalizeOrderFinancials)
+              .toList();
         }
       } else {
         final initialData = await supabase
             .from('orders')
             .select()
             .timeout(_fastNetworkTimeout);
-        orders = List<Map<String, dynamic>>.from(initialData);
+        orders = List<Map<String, dynamic>>.from(initialData)
+            .map(_normalizeOrderFinancials)
+            .toList();
       }
       _sortOrders();
       unawaited(fetchPopularStats());
@@ -1082,19 +1204,7 @@ class AppState extends ChangeNotifier {
   int cancelledOrdersCount = 0;
 
   double _extractOrderProductsTotal(Map order) {
-    final candidates = [
-      order['products_total'],
-      order['items_price'],
-      order['products_price'],
-      order['total_price'],
-    ];
-    for (final val in candidates) {
-      if (val != null) {
-        final parsed = double.tryParse(val.toString());
-        if (parsed != null && parsed >= 0) return parsed;
-      }
-    }
-    return 0.0;
+    return getOrderProductsTotal(order);
   }
 
   Future<void> fetchAdminFinancialReports() async {
@@ -2023,41 +2133,52 @@ class AppState extends ChangeNotifier {
                   _normalizePhone(matchedOrder['phone']?.toString() ?? '');
               final assignedCourier =
                   (matchedOrder['assigned_courier'] ?? '').toString().trim();
+              final assignedCourierId =
+                  (matchedOrder['courier_id'] ?? '').toString().trim();
 
               if (isAdminLoggedIn && currentCourier == null) {
-                if (sender == 'customer') {
+                if (sender != 'admin') {
+                  final senderLabel = sender == 'courier' ? 'المندوب' : 'العميل';
                   addLocalNotification(
-                    'رسالة من عميل على الطلب #$orderId',
+                    'رسالة من $senderLabel على الطلب #$orderId 💬',
                     text,
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
-                    showSystemLocal: false,
+                    showSystemLocal: true,
                   );
                 }
               } else if (currentCourier != null) {
-                if (assignedCourier ==
-                        (currentCourier!['name'] ?? '').toString().trim() &&
-                    sender != 'courier') {
+                final myCourierName =
+                    (currentCourier!['name'] ?? '').toString().trim();
+                final myCourierId =
+                    (currentCourier!['id'] ?? '').toString().trim();
+                final isMyOrder = (myCourierName.isNotEmpty &&
+                        assignedCourier == myCourierName) ||
+                    (myCourierId.isNotEmpty &&
+                        assignedCourierId == myCourierId);
+                if (isMyOrder && sender != 'courier') {
+                  final senderLabel = sender == 'admin' ? 'الإدارة' : 'العميل';
                   addLocalNotification(
-                    'رسالة جديدة على الطلب #$orderId',
+                    'رسالة من $senderLabel على الطلب #$orderId 💬',
                     text,
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
-                    showSystemLocal: false,
+                    showSystemLocal: true,
                   );
                 }
               } else if (sender != 'customer' &&
                   myPhone.isNotEmpty &&
                   orderPhone == myPhone) {
+                final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
                 addLocalNotification(
-                  'رسالة جديدة بخصوص الطلب #$orderId',
+                  'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
                   text,
                   type: 'chat_message',
                   orderId: orderId,
                   persistToDb: false,
-                  showSystemLocal: false,
+                  showSystemLocal: true,
                 );
               }
             },
@@ -2081,7 +2202,9 @@ class AppState extends ChangeNotifier {
     final newMessage = {
       'order_id': parsedId,
       'sender_type': senderRole,
-      'target_chat': 'unified_order_chat',
+      'target_chat': targetChat.trim().isNotEmpty
+          ? targetChat.trim()
+          : 'unified_order_chat',
       'message_text': cleanText,
     };
 
@@ -2098,31 +2221,84 @@ class AppState extends ChangeNotifier {
             .maybeSingle()
             .timeout(_fastNetworkTimeout);
 
+        final custPhone =
+            _normalizePhone(orderRow?['phone']?.toString() ?? '');
+        final courierId = (orderRow?['courier_id'] ??
+                orderRow?['assigned_courier'] ??
+                orderRow?['driver_name'] ??
+                '')
+            .toString()
+            .trim();
+        final hasCourier =
+            courierId.isNotEmpty && courierId != 'لم يتم التعيين';
+
         if (senderRole == 'customer') {
           await _dispatchUnifiedPushEvent(
             recipientType: 'admin',
             recipientId: 'all',
-            title: 'رسالة جديدة على الطلب #$parsedId',
+            title: 'رسالة من العميل على الطلب #$parsedId 💬',
             body: cleanText,
             eventType: 'chat_message',
             orderId: parsedId,
             chatId: parsedId.toString(),
           );
-          return;
-        }
-
-        if (targetChat == 'admin_courier') {
-          final courierId = (orderRow?['courier_id'] ??
-                  orderRow?['assigned_courier'] ??
-                  orderRow?['driver_name'] ??
-                  '')
-              .toString()
-              .trim();
-          if (courierId.isNotEmpty && courierId != 'لم يتم التعيين') {
+          if (hasCourier) {
             await _dispatchUnifiedPushEvent(
               recipientType: 'courier',
               recipientId: courierId,
-              title: 'رسالة جديدة على الطلب #$parsedId',
+              title: 'رسالة من العميل على الطلب #$parsedId 💬',
+              body: cleanText,
+              eventType: 'chat_message',
+              orderId: parsedId,
+              chatId: parsedId.toString(),
+            );
+          }
+          return;
+        }
+
+        if (senderRole == 'courier') {
+          await _dispatchUnifiedPushEvent(
+            recipientType: 'admin',
+            recipientId: 'all',
+            title: 'رسالة من المندوب على الطلب #$parsedId 💬',
+            body: cleanText,
+            eventType: 'chat_message',
+            orderId: parsedId,
+            chatId: parsedId.toString(),
+          );
+          if (custPhone.isNotEmpty && targetChat != 'admin_courier') {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'customer',
+              recipientId: custPhone,
+              title: 'رسالة من المندوب على الطلب #$parsedId 💬',
+              body: cleanText,
+              eventType: 'chat_message',
+              orderId: parsedId,
+              chatId: parsedId.toString(),
+            );
+          }
+          return;
+        }
+
+        // مرسل الرسالة هو المشرف (admin)
+        if (targetChat == 'admin_courier') {
+          if (hasCourier) {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'courier',
+              recipientId: courierId,
+              title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
+              body: cleanText,
+              eventType: 'chat_message',
+              orderId: parsedId,
+              chatId: parsedId.toString(),
+            );
+          }
+        } else if (targetChat == 'admin_customer') {
+          if (custPhone.isNotEmpty) {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'customer',
+              recipientId: custPhone,
+              title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
               body: cleanText,
               eventType: 'chat_message',
               orderId: parsedId,
@@ -2130,13 +2306,23 @@ class AppState extends ChangeNotifier {
             );
           }
         } else {
-          final custPhone =
-              _normalizePhone(orderRow?['phone']?.toString() ?? '');
+          // محادثة موحدة: إشعار لكل من العميل والمندوب المعين
           if (custPhone.isNotEmpty) {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
               recipientId: custPhone,
-              title: 'رسالة جديدة على الطلب #$parsedId',
+              title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
+              body: cleanText,
+              eventType: 'chat_message',
+              orderId: parsedId,
+              chatId: parsedId.toString(),
+            );
+          }
+          if (hasCourier) {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'courier',
+              recipientId: courierId,
+              title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
               body: cleanText,
               eventType: 'chat_message',
               orderId: parsedId,
@@ -3980,6 +4166,18 @@ class AppState extends ChangeNotifier {
               _registerSeenNotificationKey(normalized);
               notifications.insert(0, normalized);
               unawaited(_persistNotificationsForCurrentRole());
+
+              final notifTitle = (normalized['title'] ?? '').toString().trim();
+              final notifBody = (normalized['body'] ?? '').toString().trim();
+              if (notifTitle.isNotEmpty || notifBody.isNotEmpty) {
+                unawaited(NotificationService.showLocalNotification(
+                  notifTitle.isNotEmpty ? notifTitle : 'إشعار جديد 🔔',
+                  notifBody,
+                  payload: normalized['order_id']?.toString(),
+                  dedupeKey: _buildNotificationDedupeKey(normalized),
+                ));
+              }
+
               _safeNotifyListeners();
             },
           )
@@ -4168,7 +4366,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _upsertOrderInList(Map rawOrder) {
-    final orderMap = Map<String, dynamic>.from(rawOrder);
+    final orderMap = _normalizeOrderFinancials(rawOrder);
     final idStr = orderMap['id']?.toString() ?? '';
     final trackStr = orderMap['tracking_code']?.toString() ?? '';
 
@@ -4209,7 +4407,9 @@ class AppState extends ChangeNotifier {
           .from('orders')
           .select()
           .timeout(_fastNetworkTimeout);
-      orders = List<Map<String, dynamic>>.from(initialData);
+      orders = List<Map<String, dynamic>>.from(initialData)
+          .map(_normalizeOrderFinancials)
+          .toList();
       _sortOrders();
       unawaited(fetchPopularStats());
       unawaited(fetchAdminFinancialReports());
@@ -4239,11 +4439,11 @@ class AppState extends ChangeNotifier {
                     type: 'admin_new_order',
                     orderId: newRow['id']?.toString(),
                     persistToDb: false,
-                    showSystemLocal: false,
+                    showSystemLocal: true,
                   );
                 }
               } else if (payload.eventType == PostgresChangeEvent.update) {
-                final newRow = payload.newRecord;
+                final newRow = _normalizeOrderFinancials(payload.newRecord);
                 final oldRow = payload.oldRecord;
                 _upsertOrderInList(newRow);
 
@@ -4254,6 +4454,7 @@ class AppState extends ChangeNotifier {
                 final newStatusAr = getArabicStatus(rawNewStatus);
                 final assignedCourier =
                     (newRow['assigned_courier'] ?? '').toString().trim();
+                final hasUnpriced = orderHasUnpricedItems(newRow);
 
                 final orderPhone =
                     _normalizePhone(newRow['phone']?.toString() ?? '');
@@ -4277,7 +4478,7 @@ class AppState extends ChangeNotifier {
                     type: 'admin_order_update',
                     orderId: newRow['id']?.toString(),
                     persistToDb: false,
-                    showSystemLocal: false,
+                    showSystemLocal: true,
                   );
                 } else if (currentCourier != null) {
                   if (assignedCourier ==
@@ -4288,26 +4489,40 @@ class AppState extends ChangeNotifier {
                       type: 'courier_order_update',
                       orderId: newRow['id']?.toString(),
                       persistToDb: false,
-                      showSystemLocal: false,
+                      showSystemLocal: true,
                     );
                   }
                 } else if (myPhone.isNotEmpty &&
                     orderPhone.isNotEmpty &&
                     orderPhone == myPhone) {
-                  final bodyText = (rawNewStatus == 'pricingSentToCustomer' ||
-                          rawNewStatus == 'pricing_sent_to_customer')
-                      ? 'تم تحديد رسوم التوصيل (${newRow['delivery_fee'] ?? 0} ر.ي) للطلب #${newRow['id']}، يرجى التأكيد.'
-                      : ((rawNewStatus == 'finalPricingSentToCustomer' ||
-                              rawNewStatus == 'final_pricing_sent_to_customer')
-                          ? 'تم تحديد سعر المنتجات (${newRow['products_total'] ?? newRow['total_price'] ?? 0} ر.ي) للطلب #${newRow['id']}، يرجى الموافقة النهائية.'
-                          : 'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr');
+                  String bodyText;
+                  if (rawNewStatus == 'pricingSentToCustomer' ||
+                      rawNewStatus == 'pricing_sent_to_customer') {
+                    final feeVal = getOrderDeliveryFee(newRow).toStringAsFixed(0);
+                    bodyText = hasUnpriced
+                        ? 'تم تحديد رسوم التوصيل ($feeVal ر.ي) للطلب #${newRow['id']} (ملاحظة: المندوب سيُحدد سعر المنتجات غير المسعّرة من المحل ويرسله لك).'
+                        : 'تم تحديد رسوم التوصيل ($feeVal ر.ي) للطلب #${newRow['id']}، يرجى التأكيد.';
+                  } else if (rawNewStatus == 'finalPricingSentToCustomer' ||
+                      rawNewStatus == 'final_pricing_sent_to_customer') {
+                    final prodVal =
+                        getOrderProductsTotal(newRow).toStringAsFixed(0);
+                    final feeVal =
+                        getOrderDeliveryFee(newRow).toStringAsFixed(0);
+                    final grandVal =
+                        getOrderGrandTotal(newRow).toStringAsFixed(0);
+                    bodyText =
+                        'حدد المندوب سعر المنتجات ($prodVal ر.ي) + التوصيل ($feeVal ر.ي) = الإجمالي ($grandVal ر.ي) للطلب #${newRow['id']}، يرجى الموافقة النهائية.';
+                  } else {
+                    bodyText =
+                        'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr';
+                  }
                   addLocalNotification(
                     'تحديث طلبك #${newRow['id']}',
                     bodyText,
                     type: 'customer_order_update',
                     orderId: newRow['id']?.toString(),
                     persistToDb: false,
-                    showSystemLocal: false,
+                    showSystemLocal: true,
                   );
                 }
               } else if (payload.eventType == PostgresChangeEvent.delete) {
@@ -4459,6 +4674,10 @@ class AppState extends ChangeNotifier {
       }
 
       final orderId = order['id'];
+      final hasUnpriced = orderHasUnpricedItems(order) ||
+          itemsDesc.contains('يحدد لاحقاً') ||
+          itemsDesc.contains('يحدد لاحقا');
+
       lastOrderTrackingCode = trackingCode.isNotEmpty ? trackingCode : null;
       userProfile = {
         'phone': normalizedPhone,
@@ -4475,10 +4694,12 @@ class AppState extends ChangeNotifier {
       removeCoupon();
 
       addLocalNotification(
-        'تم استلام الطلب',
-        'طلبك بانتظار مراجعة المشرف وتأكيد رسوم التوصيل',
+        'تم استلام الطلب #${orderId ?? ''}',
+        hasUnpriced
+            ? 'طلبك بانتظار تحديد رسوم التوصيل من المشرف، وسيقوم المندوب بتحديد سعر المنتجات غير المسعّرة عند المحل.'
+            : 'طلبك بانتظار مراجعة المشرف وتأكيد رسوم التوصيل',
         orderId: orderId?.toString(),
-        showSystemLocal: false,
+        showSystemLocal: true,
         persistToDb: false,
       );
       _safeNotifyListeners();
@@ -4554,6 +4775,14 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
       }
 
+      final existing = orders.firstWhere(
+        (o) => o['id'].toString() == intOrderId.toString(),
+        orElse: () => <String, dynamic>{},
+      );
+      final bool hasUnpriced = orderHasUnpricedItems(existing);
+      final double prodTotal = getOrderProductsTotal(existing);
+      final double grandTotal = prodTotal + cleanFee;
+
       JsonMap updatedOrder = {};
 
       if (_hasConfiguredBackend) {
@@ -4573,12 +4802,9 @@ class AppState extends ChangeNotifier {
       }
 
       if (updatedOrder.isEmpty) {
-        final existing = orders.firstWhere(
-          (o) => o['id'].toString() == intOrderId.toString(),
-          orElse: () => <String, dynamic>{},
-        );
-        final prodTotal = _extractOrderProductsTotal(existing);
-        final grandTotal = prodTotal + cleanFee;
+        final adminMsg = hasUnpriced
+            ? 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي) — باقي تسعير المنتجات غير المسعّرة عبر المندوب عند المحل.'
+            : 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي)، بانتظار موافقتك.';
 
         final updateData = <String, dynamic>{
           'delivery_fee': cleanFee,
@@ -4588,10 +4814,10 @@ class AppState extends ChangeNotifier {
             'courier_id': matchedCourierId,
           'status': 'pricingSentToCustomer',
           'is_fee_sent': true,
+          'products_total': prodTotal,
           'total_price': grandTotal,
           'total_amount': grandTotal,
-          'admin_message':
-              'تم تحديد رسوم التوصيل ($cleanFee ر.ي)، بانتظار موافقتك.',
+          'admin_message': adminMsg,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         };
 
@@ -4616,20 +4842,18 @@ class AppState extends ChangeNotifier {
       _safeNotifyListeners();
 
       unawaited(() async {
-        final existing = orders.firstWhere(
-          (o) => o['id'].toString() == intOrderId.toString(),
-          orElse: () => <String, dynamic>{},
-        );
         final custPhone = _normalizePhone(
           (updatedOrder['phone'] ?? existing['phone'] ?? '').toString(),
         );
         if (custPhone.isNotEmpty) {
+          final bodyMsg = hasUnpriced
+              ? 'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي (تنبيه: باقي المندوب سيُحدد سعر المنتجات غير المسعّرة من المحل ويرسله لك). يرجى التأكيد.'
+              : 'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب لمتابعة التوصيل.';
           await _dispatchUnifiedPushEvent(
             recipientType: 'customer',
             recipientId: custPhone,
             title: 'تم تحديد سعر التوصيل للطلب #$intOrderId',
-            body:
-                'رسوم التوصيل: $cleanFee ر.ي. يرجى تأكيد الطلب لمتابعة التوصيل.',
+            body: bodyMsg,
             eventType: 'pricing_sent',
             orderId: intOrderId,
           );
@@ -4724,7 +4948,7 @@ class AppState extends ChangeNotifier {
           recipientType: 'courier',
           recipientId: courierTarget,
           title: isApprovingFinalPrice
-              ? 'وافق العميل على السعر النهائي للطلب #$intOrderId'
+              ? 'وافق العميل على السعر النهائي للطلب #$intOrderId ✅'
               : 'وافق العميل على الطلب #$intOrderId',
           body: isApprovingFinalPrice
               ? 'الطلب #$intOrderId جاهز للتسليم مباشرة.'
@@ -4903,10 +5127,9 @@ class AppState extends ChangeNotifier {
       orElse: () => <String, dynamic>{},
     );
 
-    final double baseFixedSubtotal = fixedProductsPrice ??
-        (double.tryParse(existing['products_total']?.toString() ?? '0') ?? 0.0);
-    final double deliveryFee =
-        double.tryParse(existing['delivery_fee']?.toString() ?? '0') ?? 0.0;
+    final double baseFixedSubtotal =
+        fixedProductsPrice ?? getOrderProductsTotal(existing);
+    final double deliveryFee = getOrderDeliveryFee(existing);
 
     final double totalProducts =
         (baseFixedSubtotal > 0 ? baseFixedSubtotal : 0.0) +
