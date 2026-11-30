@@ -157,6 +157,8 @@ class AppState extends ChangeNotifier {
 
   bool _isDisposed = false;
   bool _isCreatingOrder = false;
+  String? _lastOrderFingerprint;
+  DateTime? _lastOrderSentAt;
   bool _isManualAuthInProgress = false;
   String? _activeCourierUsernameHint;
   dynamic _activeAdminRowId;
@@ -4353,6 +4355,18 @@ class AppState extends ChangeNotifier {
       }
 
       final normalizedPhone = _normalizePhone(phone);
+      final now = DateTime.now();
+      final fingerprint =
+          '$normalizedPhone|${address.trim()}|${itemsDesc.trim()}|${productsTotal.toStringAsFixed(0)}';
+      if (_lastOrderFingerprint == fingerprint &&
+          _lastOrderSentAt != null &&
+          now.difference(_lastOrderSentAt!).inSeconds < 20) {
+        debugPrint('تم تجاهل طلب مكرر خلال أقل من 20 ثانية.');
+        return;
+      }
+      _lastOrderFingerprint = fingerprint;
+      _lastOrderSentAt = now;
+
       final clientRequestKey =
           'req_${DateTime.now().microsecondsSinceEpoch}_$normalizedPhone';
 
