@@ -3534,10 +3534,16 @@ class _HomeScreenState extends State<HomeScreen>
     for (var order in customerOrders) {
       final orderId = order['id']?.toString() ?? '';
       final status = order['status']?.toString() ?? '';
-      if ((status == 'pricingSentToCustomer' ||
-              status == 'pricing_sent_to_customer') &&
-          !_shownPricingDialogs.contains(orderId)) {
-        _shownPricingDialogs.add(orderId);
+      final bool isAdminInitialPricing = status == 'pricingSentToCustomer' ||
+          status == 'pricing_sent_to_customer';
+      final bool isFinalVariablePricing =
+          status == 'finalPricingSentToCustomer' ||
+              status == 'final_pricing_sent_to_customer';
+      final dialogKey = '$orderId:$status';
+
+      if ((isAdminInitialPricing || isFinalVariablePricing) &&
+          !_shownPricingDialogs.contains(dialogKey)) {
+        _shownPricingDialogs.add(dialogKey);
         _isPricingDialogShowing = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!context.mounted) {
@@ -3557,8 +3563,14 @@ class _HomeScreenState extends State<HomeScreen>
                   children: [
                     Icon(Icons.notifications_active, color: accent),
                     const SizedBox(width: 10),
-                    Text('تسعيرة جديدة من المشرف',
-                        style: TextStyle(color: accent, fontSize: 16)),
+                    Expanded(
+                      child: Text(
+                        isFinalVariablePricing
+                            ? 'تأكيد السعر النهائي للطلب'
+                            : 'تسعيرة جديدة من المشرف',
+                        style: TextStyle(color: accent, fontSize: 16),
+                      ),
+                    ),
                   ],
                 ),
                 content: Column(
@@ -3569,6 +3581,10 @@ class _HomeScreenState extends State<HomeScreen>
                         style: TextStyle(
                             color: accent, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
+                    if (isFinalVariablePricing)
+                      Text(
+                          '• سعر المنتجات: (${order['products_total'] ?? order['items_price'] ?? 0} ر.ي)',
+                          style: TextStyle(color: textColor, fontSize: 14)),
                     Text(
                         '• رسوم التوصيل: (${order['delivery_fee'] ?? 0} ر.ي)',
                         style: TextStyle(color: textColor, fontSize: 14)),
@@ -3579,7 +3595,9 @@ class _HomeScreenState extends State<HomeScreen>
                             fontSize: 14)),
                     const SizedBox(height: 12),
                     Text(
-                      'هل توافق على رسوم التوصيل وتأكيد الطلب ليرسل للمندوب؟',
+                      isFinalVariablePricing
+                          ? 'قام المندوب بإدخال سعر المنتجات المتغيرة. هل توافق على السعر الإجمالي لمتابعة التوصيل؟'
+                          : 'هل توافق على رسوم التوصيل وتأكيد الطلب ليرسل للمندوب؟',
                       style: TextStyle(color: textColor, fontSize: 13),
                     ),
                   ],
@@ -3592,15 +3610,27 @@ class _HomeScreenState extends State<HomeScreen>
                           borderRadius: BorderRadius.circular(10)),
                     ),
                     onPressed: () async {
-                      await appState.customerConfirmOrder(order['id']);
+                      if (isFinalVariablePricing) {
+                        await appState.customerApprovePricing(order['id']);
+                      } else {
+                        await appState.customerConfirmOrder(order['id']);
+                      }
                       if (!context.mounted) return;
                       Navigator.pop(context);
-                      _showCleanSnackBar(context,
-                          'تم تأكيد الطلب وإرساله للمندوب بنجاح!');
+                      _showCleanSnackBar(
+                        context,
+                        isFinalVariablePricing
+                            ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
+                            : 'تم تأكيد الطلب وإرساله للمندوب بنجاح!',
+                      );
                     },
-                    child: const Text('موافقة وتأكيد الطلب',
-                        style: TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.bold)),
+                    child: Text(
+                      isFinalVariablePricing
+                          ? 'موافقة ومتابعة التوصيل'
+                          : 'موافقة وتأكيد الطلب',
+                      style: const TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
                   ),
                   TextButton(
                     style:
@@ -5323,6 +5353,9 @@ class _HomeScreenState extends State<HomeScreen>
         return 'بانتظار قبول المندوب للطلب';
       case 'acceptedByCourier':
         return 'تم قبول الطلب من المندوب';
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
+        return 'تم تحديد سعر المنتجات - بانتظار موافقتك النهائية';
       case 'onTheWay':
         return 'المندوب في الطريق إليك';
       case 'arrivedToCustomer':
@@ -5461,6 +5494,14 @@ class _HomeScreenState extends State<HomeScreen>
                     final double grandTotal = dbTotalAmount > 0
                         ? dbTotalAmount
                         : (finalProductsPrice + deliveryFee);
+
+                    final bool isAdminInitialPricing =
+                        status == 'pricingSentToCustomer' ||
+                            status == 'pricing_sent_to_customer';
+                    final bool isFinalVariablePricing =
+                        status == 'finalPricingSentToCustomer' ||
+                            status == 'final_pricing_sent_to_customer';
+
                     return Card(
                       color: cardBg,
                       margin: const EdgeInsets.symmetric(vertical: 8),
@@ -5564,8 +5605,8 @@ class _HomeScreenState extends State<HomeScreen>
                                 ],
                               ),
                               const Divider(color: Colors.grey, height: 20),
-                              if (status == 'pricingSentToCustomer' ||
-                                  status == 'pricing_sent_to_customer') ...[
+                              if (isAdminInitialPricing ||
+                                  isFinalVariablePricing) ...[
                                 Container(
                                   padding: const EdgeInsets.all(10),
                                   margin: const EdgeInsets.only(bottom: 10),
@@ -5579,11 +5620,14 @@ class _HomeScreenState extends State<HomeScreen>
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                          'تم إرسال التسعيرة للطلب، يرجى الموافقة:',
-                                          style: TextStyle(
-                                              color: accent,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 12)),
+                                        isFinalVariablePricing
+                                            ? 'حدد المندوب سعر المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي)، الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي). هل توافق؟'
+                                            : 'تم إرسال التسعيرة للطلب، يرجى الموافقة:',
+                                        style: TextStyle(
+                                            color: accent,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12),
+                                      ),
                                       const SizedBox(height: 8),
                                       Row(
                                         children: [
@@ -5598,12 +5642,22 @@ class _HomeScreenState extends State<HomeScreen>
                                                             8)),
                                               ),
                                               onPressed: () async {
-                                                await appState
-                                                    .customerConfirmOrder(
-                                                        order['id']);
+                                                if (isFinalVariablePricing) {
+                                                  await appState
+                                                      .customerApprovePricing(
+                                                          order['id']);
+                                                } else {
+                                                  await appState
+                                                      .customerConfirmOrder(
+                                                          order['id']);
+                                                }
                                                 if (!context.mounted) return;
-                                                _showCleanSnackBar(context,
-                                                    'تم تأكيد الطلب وإرساله للمندوب بنجاح!');
+                                                _showCleanSnackBar(
+                                                  context,
+                                                  isFinalVariablePricing
+                                                      ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
+                                                      : 'تم تأكيد الطلب وإرساله للمندوب بنجاح!',
+                                                );
                                               },
                                               child: const Text('موافقة',
                                                   style: TextStyle(
