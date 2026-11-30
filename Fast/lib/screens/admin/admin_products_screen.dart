@@ -539,7 +539,7 @@ class _AdminProductsScreenState extends State<AdminProductsScreen> {
                       ),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        initialValue: selectedCategory,
+                        value: selectedCategory,
                         dropdownColor: const Color(0xFF1E1E1E),
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
@@ -572,7 +572,7 @@ class _AdminProductsScreenState extends State<AdminProductsScreen> {
                       ),
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String>(
-                        initialValue: validDropdownValue,
+                        value: validDropdownValue,
                         dropdownColor: const Color(0xFF1E1E1E),
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
@@ -818,7 +818,7 @@ class _AdminProductsScreenState extends State<AdminProductsScreen> {
                       if (isVariablePrice) ...[
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
-                          initialValue: selectedUnit,
+                          value: selectedUnit,
                           dropdownColor: const Color(0xFF1E1E1E),
                           style: const TextStyle(color: Colors.white),
                           decoration: const InputDecoration(
