@@ -5,7 +5,8 @@ class CartItemModel {
   int quantity;
   final String restaurantId;
   final String imageUrl;
-  double get lineTotal => price * quantity;
+
+  double get lineTotal => (price < 0 ? 0.0 : price) * (quantity < 1 ? 1 : quantity);
 
   CartItemModel({
     required this.id,
@@ -16,6 +17,24 @@ class CartItemModel {
     required this.imageUrl,
   });
 
+  CartItemModel copyWith({
+    String? id,
+    String? name,
+    double? price,
+    int? quantity,
+    String? restaurantId,
+    String? imageUrl,
+  }) {
+    return CartItemModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      price: price ?? this.price,
+      quantity: quantity ?? this.quantity,
+      restaurantId: restaurantId ?? this.restaurantId,
+      imageUrl: imageUrl ?? this.imageUrl,
+    );
+  }
+
   Map<String, dynamic> toMap() {
     return {
       'id': id,
@@ -25,6 +44,23 @@ class CartItemModel {
       'restaurantId': restaurantId,
       'imageUrl': imageUrl,
     };
+  }
+
+  Map<String, dynamic> toJson() => toMap();
+
+  Map<String, dynamic> toOrderItemMap({dynamic orderId}) {
+    final safePrice = price < 0 ? 0.0 : price;
+    final safeQty = quantity < 1 ? 1 : quantity;
+    final map = <String, dynamic>{
+      'product_name': name,
+      'price': safePrice,
+      'quantity': safeQty,
+      'total_price': safePrice * safeQty,
+    };
+    if (orderId != null) {
+      map['order_id'] = orderId;
+    }
+    return map;
   }
 
   factory CartItemModel.fromMap(Map<String, dynamic> map) {
@@ -48,10 +84,13 @@ class CartItemModel {
     return CartItemModel(
       id: rawId?.toString() ?? '',
       name: rawName?.toString() ?? '',
-      price: parsedPrice,
+      price: parsedPrice < 0 ? 0.0 : parsedPrice,
       quantity: parsedQty > 0 ? parsedQty : 1,
       restaurantId: rawRestaurantId?.toString() ?? '',
       imageUrl: rawImageUrl?.toString() ?? '',
     );
   }
+
+  factory CartItemModel.fromJson(Map<String, dynamic> json) =>
+      CartItemModel.fromMap(json);
 }
