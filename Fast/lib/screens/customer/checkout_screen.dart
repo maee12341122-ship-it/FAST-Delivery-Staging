@@ -50,6 +50,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     _phoneController.dispose();
     _addressDescriptionController.dispose();
     _addressFocus.dispose();
+    _mapController.dispose();
     super.dispose();
   }
 
@@ -60,7 +61,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled()
           .timeout(const Duration(seconds: 4));
       if (!serviceEnabled) {
-        if (mounted) setState(() => _isLoadingLocation = false);
+        if (mounted) {
+          setState(() => _isLoadingLocation = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'خدمة تحديد الموقع معطلة، يمكنك تحريك الدبوس يدوياً على الخريطة.',
+              ),
+            ),
+          );
+        }
         return;
       }
 
@@ -76,7 +86,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       }
 
       if (permission == LocationPermission.deniedForever) {
-        if (mounted) setState(() => _isLoadingLocation = false);
+        if (mounted) {
+          setState(() => _isLoadingLocation = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'صلاحية الموقع مرفوضة نهائياً من الإعدادات، يمكنك اختيار موقعك يدوياً من الخريطة.',
+              ),
+            ),
+          );
+        }
         return;
       }
 
@@ -85,11 +104,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       ).timeout(const Duration(seconds: 6));
 
       if (mounted) {
+        final nextLocation = LatLng(position.latitude, position.longitude);
         setState(() {
-          _selectedLocation = LatLng(position.latitude, position.longitude);
+          _selectedLocation = nextLocation;
           _isLoadingLocation = false;
         });
-        _mapController.move(_selectedLocation, 16.0);
+        _mapController.move(nextLocation, 16.0);
       }
     } catch (_) {
       if (mounted) setState(() => _isLoadingLocation = false);
@@ -344,6 +364,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       return;
     }
 
+    if (appState.cartItems.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('السلة فارغة، أضف منتجات قبل إرسال الطلب.'),
+        ),
+      );
+      return;
+    }
+
     if (mounted) {
       setState(() => _isSubmittingOrder = true);
     }
@@ -385,7 +414,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             paymentMethod: _selectedPaymentMethod,
             paymentAccount: 'نقدي',
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 12));
 
       if (!mounted) return;
       final trackingCode = appState.lastOrderTrackingCode ?? '—';
