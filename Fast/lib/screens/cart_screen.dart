@@ -50,6 +50,21 @@ class _CartScreenState extends State<CartScreen> {
     super.dispose();
   }
 
+  String _formatCartItemsForOrder(AppState appState) {
+    if (appState.cartItems.isEmpty) return 'طلب عام من السلة';
+    final lines = <String>[];
+    for (var i = 0; i < appState.cartItems.length; i++) {
+      final item = appState.cartItems[i];
+      final cleanName = item.name.trim();
+      final cleanDesc = item.description.trim();
+      final priceLabel =
+          item.price <= 0 ? ' — السعر: يحدد لاحقاً' : '';
+      final descPart = cleanDesc.isNotEmpty ? ' [الوصف: $cleanDesc]' : '';
+      lines.add('${i + 1}- $cleanName (الكمية: ${item.quantity})$descPart$priceLabel');
+    }
+    return lines.join(' / ');
+  }
+
   Future<void> _submitOrder(
     BuildContext context,
     AppState appState,
@@ -61,9 +76,7 @@ class _CartScreenState extends State<CartScreen> {
 
     FocusScope.of(dialogContext).unfocus();
 
-    final itemsDescription = appState.cartItems
-        .map((item) => '${item.name} (${item.quantity})')
-        .join(', ');
+    final itemsDescription = _formatCartItemsForOrder(appState);
 
     if (mounted) {
       setState(() => _isSubmitting = true);
@@ -75,11 +88,12 @@ class _CartScreenState extends State<CartScreen> {
         customerName: _nameController.text.trim(),
         phone: _phoneController.text.trim(),
         address: _addressController.text.trim(),
-        itemsDesc:
-            itemsDescription.isNotEmpty ? itemsDescription : 'طلب عام من السلة',
+        itemsDesc: itemsDescription,
         productsTotal: appState.totalAmount,
         paymentMethod: _selectedPaymentMethod,
-        paymentAccount: 'نقدي',
+        paymentAccount: _accountNumberController.text.trim().isNotEmpty
+            ? _accountNumberController.text.trim()
+            : 'نقدي',
       );
       if (!context.mounted) return;
       if (Navigator.canPop(dialogContext)) {
@@ -354,6 +368,10 @@ class _CartScreenState extends State<CartScreen> {
                         itemCount: appState.cartItems.length,
                         itemBuilder: (ctx, i) {
                           final item = appState.cartItems[i];
+                          final hasDesc = item.description.trim().isNotEmpty;
+                          final priceText = item.price <= 0
+                              ? 'السعر: يحدد لاحقاً'
+                              : '${item.lineTotal.toStringAsFixed(0)} ر.ي';
                           return Card(
                             color: const Color(0xFF1E1E1E),
                             margin: const EdgeInsets.symmetric(vertical: 6),
@@ -364,9 +382,30 @@ class _CartScreenState extends State<CartScreen> {
                                   style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold)),
-                              subtitle: Text('${item.price} ر.ي',
-                                  style:
-                                      const TextStyle(color: AppConstants.gold)),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (hasDesc)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        'الوصف: ${item.description.trim()}',
+                                        style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 12),
+                                      ),
+                                    ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      priceText,
+                                      style: const TextStyle(
+                                          color: AppConstants.gold,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -432,7 +471,8 @@ class _CartScreenState extends State<CartScreen> {
                             children: [
                               const Text('الإجمالي المالي:',
                                   style: TextStyle(color: Colors.white70)),
-                              Text('${appState.totalAmount} ر.ي',
+                              Text(
+                                  '${appState.totalAmount.toStringAsFixed(0)} ر.ي',
                                   style: const TextStyle(
                                       color: AppConstants.gold,
                                       fontWeight: FontWeight.bold,
