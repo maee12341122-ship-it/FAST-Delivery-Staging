@@ -36,13 +36,15 @@ class ApiService {
     defaultValue: '',
   );
 
-  static bool get _isUnconfiguredLocalhost {
+  static bool get isBackendConfigured {
     final trimmed = baseUrl.trim().toLowerCase();
-    return trimmed.isEmpty ||
-        trimmed.contains('10.0.2.2') ||
-        trimmed.contains('localhost') ||
-        trimmed.contains('127.0.0.1');
+    return trimmed.isNotEmpty &&
+        !trimmed.contains('10.0.2.2') &&
+        !trimmed.contains('localhost') &&
+        !trimmed.contains('127.0.0.1');
   }
+
+  static bool get _isUnconfiguredLocalhost => !isBackendConfigured;
 
   static Uri _buildUri(String path, [Map<String, String>? queryParams]) {
     final normalizedBase = baseUrl.endsWith('/')
