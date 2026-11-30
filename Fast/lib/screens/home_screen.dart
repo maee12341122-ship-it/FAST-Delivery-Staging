@@ -1832,7 +1832,9 @@ class _HomeScreenState extends State<HomeScreen>
           Row(
             children: [
               Icon(
-                isPharmacy ? Icons.local_pharmacy : Icons.card_giftcard,
+                isPharmacy
+                    ? Icons.local_pharmacy
+                    : (isGrocery ? Icons.local_grocery_store : Icons.card_giftcard),
                 color: accent,
                 size: 22,
               ),
@@ -1865,8 +1867,8 @@ class _HomeScreenState extends State<HomeScreen>
           const SizedBox(height: 4),
           Text(
             selectedRestaurantName != null
-                ? 'أدخل اسم الطلب والتوضيح للمندوب من ($selectedRestaurantName) — السعر يحدد لاحقاً:'
-                : 'أدخل اسم الطلب والتوضيح للمندوب ليتم إضافته إلى السلة (السعر يحدد لاحقاً).',
+                ? 'أدخل اسم الطلب والتوضيح للمندوب من ($selectedRestaurantName) — السعر يحدد لاحقاً من المندوب:'
+                : 'أدخل اسم الطلب والتوضيح للمندوب ليتم إضافته إلى السلة — السعر يحدد لاحقاً من المندوب.',
             style: TextStyle(color: textColor.withOpacity(0.75), fontSize: 12),
           ),
           const SizedBox(height: 12),
@@ -1878,7 +1880,7 @@ class _HomeScreenState extends State<HomeScreen>
               hintText: isPharmacy
                   ? 'مثال: دواء خافض حرارة / فيتامينات'
                   : (isGrocery
-                      ? 'مثال: سكر / أرز / حليب / معلبات'
+                      ? 'مثال: سكر / أرز / حليب / معلبات / منظفات'
                       : (isProduce
                           ? 'مثال: طماطم / بطاطس / موز / تفاح'
                           : 'مثال: باقة ورد / هدية تخرج / إكسسوار')),
@@ -1902,7 +1904,7 @@ class _HomeScreenState extends State<HomeScreen>
               hintText: isPharmacy
                   ? 'اكتب الجرعة أو التركيز أو الكمية أو أي ملاحظات للصيدلي والمندوب...'
                   : (isGrocery
-                      ? 'اكتب الكمية والحجم والماركة أو أي توضيح للمندوب...'
+                      ? 'اكتب الكمية والحجم والماركة أو أي توضيح للمندوب (السعر يحدد لاحقاً من المندوب)...'
                       : (isProduce
                           ? 'اكتب الوزن بالكيلو أو الصفة (طازج، حجم وسط...) وتوضيحك للمندوب...'
                           : 'اكتب الصفة والتوضيح الكامل للطلب (النوع، اللون، العبارة، التغليف، التفاصيل)...')),
@@ -1945,7 +1947,7 @@ class _HomeScreenState extends State<HomeScreen>
                     ? '[$selectedRestaurantName - $sectionLabel] '
                     : '[$sectionLabel] ';
                 final combinedCustomName =
-                    '$storePrefix$orderName — التوضيح: $orderDetails (يحدد لاحقاً)';
+                    '$storePrefix$orderName — التوضيح: $orderDetails (السعر يحدد لاحقاً من المندوب)';
                 appState.addCustomOrderToCart(
                   customName: combinedCustomName,
                   estimatedPrice: 0.0,
@@ -1958,8 +1960,8 @@ class _HomeScreenState extends State<HomeScreen>
                 _showCleanSnackBar(
                   context,
                   selectedRestaurantName != null
-                      ? 'تمت إضافة طلبك من ($selectedRestaurantName) للسلة (السعر يحدد لاحقاً)'
-                      : 'تمت إضافة الطلب للسلة (السعر يحدد لاحقاً)',
+                      ? 'تمت إضافة طلبك من ($selectedRestaurantName) للسلة (السعر يحدد لاحقاً من المندوب)'
+                      : 'تمت إضافة الطلب للسلة (السعر يحدد لاحقاً من المندوب)',
                 );
               },
               icon: const Icon(Icons.add_shopping_cart),
@@ -1985,8 +1987,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (appState.productModifiers.isEmpty) {
       final bool isLaterPriced = _isLaterPricedProduct(product);
       final double itemCartPrice = isLaterPriced ? 0.0 : product.price;
-      final String itemCartName =
-          isLaterPriced ? '${product.name} (يحدد لاحقاً)' : product.name;
+      final String itemCartName = isLaterPriced
+          ? '${product.name} (السعر يحدد لاحقاً من المندوب)'
+          : product.name;
       appState.addToCart(CartItemModel(
         id: product.id,
         name: itemCartName,
@@ -1999,7 +2002,7 @@ class _HomeScreenState extends State<HomeScreen>
       _showCleanSnackBar(
         context,
         isLaterPriced
-            ? 'تمت إضافة ${product.name} للسلة (سيتم تحديد السعر لاحقاً)'
+            ? 'تمت إضافة ${product.name} للسلة (السعر يحدد لاحقاً من المندوب)'
             : 'تمت إضافة ${product.name} للسلة بنجاح',
         duration: const Duration(milliseconds: 900),
       );
@@ -2357,8 +2360,8 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
                 const Divider(color: Colors.white12, height: 16),
                 _buildInstructionStep(
-                  '3. مراجعة التسعيرة من الإدارة',
-                  'ستقوم الإدارة بتحديد رسوم التوصيل وإرسالها لك. ستظهر لك نافذة فورية للموافقة على السعر أو رفضه.',
+                  '3. مراجعة التسعيرة من الإدارة والمندوب',
+                  'ستقوم الإدارة بتحديد رسوم التوصيل (ويحدد المندوب أسعار الأصناف التي تسعّر لاحقاً)، وستظهر لك نافذة للموافقة أو الرفض.',
                   textColor,
                   accent,
                 ),
@@ -3019,10 +3022,16 @@ class _HomeScreenState extends State<HomeScreen>
                                     controller: _nameController,
                                     enabled: !isSubmittingOrder,
                                     style: TextStyle(color: textColor),
-                                    validator: (val) =>
-                                        (val == null || val.trim().isEmpty)
-                                            ? 'الرجاء إدخال الاسم الكامل'
-                                            : null,
+                                    validator: (val) {
+                                      final t = (val ?? '').trim();
+                                      if (t.isEmpty) {
+                                        return 'الرجاء إدخال الاسم الكامل';
+                                      }
+                                      if (t.length < 3) {
+                                        return 'الاسم يجب أن يكون 3 أحرف على الأقل';
+                                      }
+                                      return null;
+                                    },
                                     decoration: InputDecoration(
                                       labelText: 'الاسم الكامل*',
                                       labelStyle:
@@ -3041,11 +3050,22 @@ class _HomeScreenState extends State<HomeScreen>
                                     controller: _phoneController,
                                     enabled: !isSubmittingOrder,
                                     keyboardType: TextInputType.phone,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.allow(
+                                          RegExp(r'[0-9+]')),
+                                    ],
                                     style: TextStyle(color: textColor),
-                                    validator: (val) =>
-                                        (val == null || val.trim().isEmpty)
-                                            ? 'الرجاء إدخال رقم الهاتف'
-                                            : null,
+                                    validator: (val) {
+                                      final digitsOnly = (val ?? '')
+                                          .replaceAll(RegExp(r'[^0-9]'), '');
+                                      if (digitsOnly.isEmpty) {
+                                        return 'الرجاء إدخال رقم الهاتف';
+                                      }
+                                      if (digitsOnly.length < 9) {
+                                        return 'أدخل رقم هاتف صحيحاً (9 أرقام فأكثر)';
+                                      }
+                                      return null;
+                                    },
                                     decoration: InputDecoration(
                                       labelText: 'رقم الهاتف*',
                                       labelStyle:
@@ -3114,10 +3134,16 @@ class _HomeScreenState extends State<HomeScreen>
                                     controller: _addressDescriptionController,
                                     enabled: !isSubmittingOrder,
                                     style: TextStyle(color: textColor),
-                                    validator: (val) =>
-                                        (val == null || val.trim().isEmpty)
-                                            ? 'الرجاء إدخال العنوان التفصيلي'
-                                            : null,
+                                    validator: (val) {
+                                      final addr = (val ?? '').trim();
+                                      if (addr.isEmpty) {
+                                        return 'الرجاء إدخال العنوان التفصيلي';
+                                      }
+                                      if (addr.length < 4) {
+                                        return 'يرجى كتابة عنوان واضح ومفصل';
+                                      }
+                                      return null;
+                                    },
                                     decoration: InputDecoration(
                                       labelText: 'العنوان التفصيلي (تعز)*',
                                       labelStyle:
@@ -3281,6 +3307,15 @@ class _HomeScreenState extends State<HomeScreen>
                                                     fontWeight:
                                                         FontWeight.bold)),
                                           ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          'تنبيه: الأصناف المسعّرة لاحقاً يتم تحديد سعرها من المندوب قبل اعتماد الإجمالي النهائي.',
+                                          style: TextStyle(
+                                            color: accent,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -3576,7 +3611,7 @@ class _HomeScreenState extends State<HomeScreen>
                     const SizedBox(height: 8),
                     if (isFinalVariablePricing)
                       Text(
-                          '• سعر المنتجات: (${order['products_total'] ?? order['items_price'] ?? 0} ر.ي)',
+                          '• سعر المنتجات (من المندوب): (${order['products_total'] ?? order['items_price'] ?? 0} ر.ي)',
                           style: TextStyle(color: textColor, fontSize: 14)),
                     Text(
                         '• رسوم التوصيل: (${order['delivery_fee'] ?? 0} ر.ي)',
@@ -3589,7 +3624,7 @@ class _HomeScreenState extends State<HomeScreen>
                     const SizedBox(height: 12),
                     Text(
                       isFinalVariablePricing
-                          ? 'قام المندوب بإدخال سعر المنتجات المتغيرة. هل توافق على السعر الإجمالي لمتابعة التوصيل؟'
+                          ? 'تنبيه: قام المندوب بتسعير المنتجات المحددة لاحقاً. هل توافق على الإجمالي الكلي لمتابعة التوصيل؟'
                           : 'هل توافق على رسوم التوصيل وتأكيد الطلب ليرسل للمندوب؟',
                       style: TextStyle(color: textColor, fontSize: 13),
                     ),
@@ -4810,7 +4845,8 @@ class _HomeScreenState extends State<HomeScreen>
                 },
               ),
             ],
-            if (_isProduceCategory(selectedCategory) &&
+            if ((_isProduceCategory(selectedCategory) ||
+                    _isGroceryCategory(selectedCategory)) &&
                 selectedRestaurantName == null &&
                 !hasActiveSearch)
               _buildGiftOrPharmacyOrderForm(
@@ -5008,7 +5044,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 isVariable
                                     ? 'يدوي (أدخل السعر)'
                                     : (isLaterPriced
-                                        ? 'يحدد لاحقاً'
+                                        ? 'السعر يحدد لاحقاً من المندوب'
                                         : '${_formatPrice(product.price)} ر.ي'),
                                 style: TextStyle(
                                     color: accent,
@@ -5058,7 +5094,7 @@ class _HomeScreenState extends State<HomeScreen>
                                                 appState.addToCart(CartItemModel(
                                                   id: product.id,
                                                   name:
-                                                      '${product.name} (يحدد لاحقاً)',
+                                                      '${product.name} (السعر يحدد لاحقاً من المندوب)',
                                                   price: 0.0,
                                                   quantity: 1,
                                                   restaurantId:
@@ -5068,7 +5104,7 @@ class _HomeScreenState extends State<HomeScreen>
                                                 HapticFeedback.lightImpact();
                                                 _showCleanSnackBar(
                                                   context,
-                                                  'تمت إضافة ${product.name} للسلة (سيتم تحديد السعر لاحقاً)',
+                                                  'تمت إضافة ${product.name} للسلة (السعر يحدد لاحقاً من المندوب)',
                                                   duration: const Duration(
                                                       milliseconds: 900),
                                                 );
@@ -5365,7 +5401,7 @@ class _HomeScreenState extends State<HomeScreen>
         return 'تم قبول الطلب من المندوب';
       case 'finalPricingSentToCustomer':
       case 'final_pricing_sent_to_customer':
-        return 'تم تحديد سعر المنتجات - بانتظار موافقتك النهائية';
+        return 'تم تحديد سعر المنتجات من المندوب - بانتظار موافقتك النهائية';
       case 'onTheWay':
         return 'المندوب في الطريق إليك';
       case 'arrivedToCustomer':
@@ -5631,7 +5667,7 @@ class _HomeScreenState extends State<HomeScreen>
                                     children: [
                                       Text(
                                         isFinalVariablePricing
-                                            ? 'حدد المندوب سعر المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي)، الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي). هل توافق؟'
+                                            ? 'تنبيه: قام المندوب بتحديد سعر المنتجات (${finalProductsPrice.toStringAsFixed(0)} ر.ي)، الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي). هل توافق؟'
                                             : 'تم إرسال التسعيرة للطلب، يرجى الموافقة:',
                                         style: TextStyle(
                                             color: accent,
