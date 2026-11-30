@@ -314,39 +314,18 @@ class _CourierScreenState extends State<CourierScreen> {
     }
   }
 
-  /// التحقق مما إذا كان الطلب يتبع الأقسام التي تُسعَّر منتجاتها يدوياً
-  /// (البقالة، الصيدلية، الهدايا والإكسسوارات، الخضروات والفواكه)
-  bool _isManualPricingCategoryOrder(Map order) {
+  /// التحقق مما إذا كان الطلب يحتوي على منتجات غير مسعّرة (سواء كان كلياً أو طلباً مزدوجاً: مطعم + صيدلية/بقالة)
+  bool _hasUnpricedItems(AppState appState, Map order) {
     if (_isWassalliServiceOrder(order)) return false;
-
-    final categoryText =
-        '${order['category'] ?? ''} ${order['section'] ?? ''} ${order['service_type'] ?? ''} ${order['store_category'] ?? ''} ${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}'
-            .toLowerCase();
-
-    const keywords = [
-      'بقالة',
-      'بقاله',
-      'سوبر ماركت',
-      'سوبرماركت',
-      'صيدلية',
-      'صيدليه',
-      'أدوية',
-      'ادوية',
-      'ادويه',
-      'هدايا',
-      'إكسسوارات',
-      'اكسسوارات',
-      'خضروات',
-      'خضار',
-      'فواكه',
-      'فواكهه',
-    ];
-
-    return keywords.any((k) => categoryText.contains(k));
+    return appState.orderHasUnpricedItems(order);
   }
 
-  /// هل الطلب يحتاج إلى إدخال سعر المنتجات وإرساله للعميل؟
-  bool _needsProductsPricing(Map order, double productsPrice) {
+  /// هل الطلب يحتاج إلى إدخال سعر المنتجات غير المسعّرة وإرساله للعميل؟
+  bool _needsProductsPricing(
+    AppState appState,
+    Map order,
+    double currentProductsPrice,
+  ) {
     if (_isWassalliServiceOrder(order)) return false;
     final status = order['status']?.toString().trim() ?? '';
 
@@ -355,6 +334,12 @@ class _CourierScreenState extends State<CourierScreen> {
       'cancelled',
       'cancelledByCustomer',
       'rejectedByCourier',
+      'pricingSentToCustomer',
+      'finalPricingSentToCustomer',
+      'final_pricing_sent_to_customer',
+      'onTheWay',
+      'arrivedToCustomer',
+      'arrived',
     };
     if (blockedStatuses.contains(status)) return false;
 
@@ -362,31 +347,26 @@ class _CourierScreenState extends State<CourierScreen> {
       return true;
     }
 
-    if (_isManualPricingCategoryOrder(order) &&
-        productsPrice <= 0 &&
-        status != 'pricingSentToCustomer') {
+    if (_hasUnpricedItems(appState, order)) {
       return true;
     }
 
     return false;
   }
 
-  /// نافذة إدخال/تعديل سعر المنتجات غير المسعّرة وإرسال التسعيرة للعميل
+  /// نافذة إدخال/تعديل سعر المنتجات غير المسعّرة وجمعه فوق المنتجات المسعّرة مسبقاً
   Future<void> _showProductsPricingDialog(
     BuildContext context,
     AppState appState,
     Map order,
     String orderId,
     double deliveryFee,
-    double currentProductsPrice,
+    double existingFixedProductsPrice,
   ) async {
-    final priceController = TextEditingController(
-      text: currentProductsPrice > 0
-          ? currentProductsPrice.toStringAsFixed(0)
-          : '',
-    );
+    final priceController = TextEditingController();
     final itemsDesc =
         (order['items_description'] ?? order['items_desc'] ?? '').toString();
+    final hasExistingFixedPrice = existingFixedProductsPrice > 0;
 
     await showDialog(
       context: context,
@@ -394,9 +374,11 @@ class _CourierScreenState extends State<CourierScreen> {
       builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
-            final enteredProductsPrice =
+            final enteredVariablePrice =
                 double.tryParse(priceController.text.trim()) ?? 0.0;
-            final calculatedGrandTotal = enteredProductsPrice + deliveryFee;
+            final totalProductsPrice =
+                existingFixedProductsPrice + enteredVariablePrice;
+            final calculatedGrandTotal = totalProductsPrice + deliveryFee;
 
             return Directionality(
               textDirection: TextDirection.rtl,
@@ -412,7 +394,9 @@ class _CourierScreenState extends State<CourierScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'تسعير منتجات طلب #$orderId',
+                        hasExistingFixedPrice
+                            ? 'تسعير الأصناف الإضافية للطلب #$orderId'
+                            : 'تسعير منتجات طلب #$orderId',
                         style: const TextStyle(
                           color: Colors.amber,
                           fontSize: 16,
@@ -443,9 +427,12 @@ class _CourierScreenState extends State<CourierScreen> {
                         ),
                         const SizedBox(height: 12),
                       ],
-                      const Text(
-                        'أدخل إجمالي سعر المنتجات بعد الاستعلام من المحل (ر.ي):',
-                        style: TextStyle(color: Colors.white, fontSize: 13),
+                      Text(
+                        hasExistingFixedPrice
+                            ? 'أدخل سعر الأصناف غير المسعّرة فقط (ر.ي) وسيتم جمعها تلقائياً مع الطلبات المسعّرة مسبقاً:'
+                            : 'أدخل إجمالي سعر المنتجات بعد الاستعلام من المحل (ر.ي):',
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 13),
                       ),
                       const SizedBox(height: 8),
                       TextField(
@@ -486,14 +473,48 @@ class _CourierScreenState extends State<CourierScreen> {
                         ),
                         child: Column(
                           children: [
+                            if (hasExistingFixedPrice) ...[
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text('الطلبات المسعّرة مسبقاً:',
+                                      style: TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 12.5)),
+                                  Text(
+                                      '${existingFixedProductsPrice.toStringAsFixed(0)} ر.ي',
+                                      style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold)),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text('سعر الأصناف غير المسعّرة:',
+                                      style: TextStyle(
+                                          color: Colors.orangeAccent,
+                                          fontSize: 12.5)),
+                                  Text(
+                                      '${enteredVariablePrice.toStringAsFixed(0)} ر.ي',
+                                      style: const TextStyle(
+                                          color: Colors.orangeAccent,
+                                          fontWeight: FontWeight.bold)),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                            ],
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('سعر المنتجات:',
+                                const Text('إجمالي سعر المنتجات:',
                                     style: TextStyle(
                                         color: Colors.white70, fontSize: 12.5)),
                                 Text(
-                                    '${enteredProductsPrice.toStringAsFixed(0)} ر.ي',
+                                    '${totalProductsPrice.toStringAsFixed(0)} ر.ي',
                                     style: const TextStyle(
                                         color: Colors.white,
                                         fontWeight: FontWeight.bold)),
@@ -555,9 +576,9 @@ class _CourierScreenState extends State<CourierScreen> {
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     onPressed: () async {
-                      final productsTotal =
+                      final variablePrice =
                           double.tryParse(priceController.text.trim());
-                      if (productsTotal == null || productsTotal <= 0) {
+                      if (variablePrice == null || variablePrice <= 0) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content:
@@ -573,8 +594,8 @@ class _CourierScreenState extends State<CourierScreen> {
                         context,
                         appState,
                         orderId,
-                        productsTotal,
-                        deliveryFee,
+                        variablePrice,
+                        existingFixedProductsPrice,
                       );
                     },
                   ),
@@ -591,42 +612,25 @@ class _CourierScreenState extends State<CourierScreen> {
     BuildContext context,
     AppState appState,
     String orderId,
-    double productsTotal,
-    double deliveryFee,
+    double variableProductsPrice,
+    double existingFixedProductsPrice,
   ) async {
     if (_updatingOrderIds.contains(orderId)) return;
     setState(() => _updatingOrderIds.add(orderId));
 
-    final grandTotal = productsTotal + deliveryFee;
-    const nextStatus = 'pricingSentToCustomer';
-
     try {
-      final dynamic parsedId = int.tryParse(orderId) ?? orderId;
-
-      await Supabase.instance.client.from('orders').update({
-        'products_total': productsTotal,
-        'total_price': grandTotal,
-        'status': nextStatus,
-      }).eq('id', parsedId);
-
-      // تحديث النسخة المحلية فوراً
-      for (final o in appState.orders) {
-        if (o is Map && o['id'].toString() == orderId) {
-          o['products_total'] = productsTotal;
-          o['total_price'] = grandTotal;
-          o['status'] = nextStatus;
-          break;
-        }
-      }
-
-      await appState.fetchOrders();
+      await appState.courierSubmitProductsPrice(
+        orderId,
+        variableProductsPrice,
+        fixedProductsPrice: existingFixedProductsPrice,
+      );
       _lastSyncedBusyState = null;
 
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-              'تم إرسال سعر المنتجات والإجمالي للعميل بنجاح بانتظار موافقته ✅'),
+              'تم إرسال السعر النهائي للمنتجات والتوصيل للعميل بانتظار موافقته ✅'),
           backgroundColor: Colors.green,
         ),
       );
@@ -967,25 +971,9 @@ class _CourierScreenState extends State<CourierScreen> {
     );
   }
 
-  double _resolveProductsPrice(Map order, double deliveryFee) {
+  double _resolveProductsPrice(AppState appState, Map order) {
     if (_isWassalliServiceOrder(order)) return 0.0;
-
-    final explicitProductsTotal =
-        double.tryParse(order['products_total']?.toString() ?? '');
-    if (explicitProductsTotal != null && explicitProductsTotal > 0) {
-      return explicitProductsTotal;
-    }
-
-    final storedTotal = double.tryParse(
-          (order['total_price'] ?? order['total_amount'] ?? '0').toString(),
-        ) ??
-        0.0;
-
-    if (storedTotal <= 0) return 0.0;
-    if (deliveryFee > 0 && storedTotal >= deliveryFee) {
-      return storedTotal - deliveryFee;
-    }
-    return storedTotal;
+    return appState.getOrderProductsTotal(order);
   }
 
   @override
@@ -1443,12 +1431,11 @@ class _CourierScreenState extends State<CourierScreen> {
                 : route!['pickup']!)
             : customerAddress;
 
-        final deliveryFee =
-            double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
-        final productsPrice = _resolveProductsPrice(order, deliveryFee);
+        final deliveryFee = appState.getOrderDeliveryFee(order);
+        final productsPrice = _resolveProductsPrice(appState, order);
         final grandTotal = productsPrice + deliveryFee;
         final bool requiresPricing =
-            _needsProductsPricing(order, productsPrice);
+            _needsProductsPricing(appState, order, productsPrice);
 
         return Card(
           color: const Color(0xFF1E1E1E),
@@ -1612,17 +1599,19 @@ class _CourierScreenState extends State<CourierScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                            productsPrice > 0
-                                ? '🛒 سعر المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي'
-                                : '🛒 سعر المنتجات: بانتظار تسعير المندوب ⏳',
+                            requiresPricing
+                                ? (productsPrice > 0
+                                    ? '🛒 المنتجات المسعّرة: ${productsPrice.toStringAsFixed(0)} ر.ي + أصناف بانتظار تسعيرك ⏳'
+                                    : '🛒 سعر المنتجات: بانتظار تسعير المندوب ⏳')
+                                : '🛒 سعر المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي',
                             style: TextStyle(
-                                color: productsPrice > 0
-                                    ? Colors.white70
-                                    : Colors.orangeAccent,
+                                color: requiresPricing
+                                    ? Colors.orangeAccent
+                                    : Colors.white70,
                                 fontSize: 13,
-                                fontWeight: productsPrice > 0
-                                    ? FontWeight.normal
-                                    : FontWeight.bold)),
+                                fontWeight: requiresPricing
+                                    ? FontWeight.bold
+                                    : FontWeight.normal)),
                         const SizedBox(height: 4),
                         Text(
                             '🏍️ رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
@@ -1632,7 +1621,9 @@ class _CourierScreenState extends State<CourierScreen> {
                                 fontWeight: FontWeight.bold)),
                         const Divider(color: Colors.white12, height: 8),
                         Text(
-                            '💰 الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
+                            requiresPricing
+                                ? '💰 الإجمالي المبدئي: ${grandTotal.toStringAsFixed(0)} ر.ي (+ غير المسعّر)'
+                                : '💰 الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
                             style: const TextStyle(
                                 color: Colors.greenAccent,
                                 fontWeight: FontWeight.bold,
@@ -1648,6 +1639,24 @@ class _CourierScreenState extends State<CourierScreen> {
                           fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
                   if (requiresPricing) ...[
+                    if (orderStatus == 'waitingCourierApproval' ||
+                        orderStatus == 'approvedByCustomer') ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: Colors.orangeAccent.withOpacity(0.4)),
+                        ),
+                        child: const Text(
+                          '💡 هذا الطلب يحتوي على أصناف غير مسعّرة: اقبل الطلب وتوجه للمحل لتسعيرها وإرسال السعر النهائي للعميل.',
+                          style: TextStyle(
+                              color: Colors.orangeAccent, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
@@ -1678,13 +1687,72 @@ class _CourierScreenState extends State<CourierScreen> {
                         label: Text(
                           isUpdating
                               ? 'جاري إرسال السعر...'
-                              : 'إدخال سعر المنتجات وإرساله للعميل 💲',
+                              : (productsPrice > 0
+                                  ? 'إدخال سعر الأصناف غير المسعّرة وإرساله للعميل 💲'
+                                  : 'إدخال سعر المنتجات وإرساله للعميل 💲'),
                           style: const TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 12.5),
                         ),
                       ),
                     ),
-                  ] else if (orderStatus == 'pricingSentToCustomer') ...[
+                    if (orderStatus == 'waitingCourierApproval' ||
+                        orderStatus == 'approvedByCustomer') ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green,
+                                foregroundColor: Colors.white,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _changeOrderStatus(
+                                      context, appState, orderId, 'onTheWay'),
+                              icon: const Icon(Icons.check_circle, size: 18),
+                              label: const Text(
+                                'قبول والانطلاق للمحل 🚀',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 1,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Colors.redAccent),
+                                foregroundColor: Colors.redAccent,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _changeOrderStatus(context, appState,
+                                      orderId, 'rejectedByCourier'),
+                              icon: const Icon(Icons.close, size: 16),
+                              label: const Text(
+                                'رفض',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ] else if (orderStatus == 'pricingSentToCustomer' ||
+                      orderStatus == 'finalPricingSentToCustomer' ||
+                      orderStatus == 'final_pricing_sent_to_customer') ...[
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
@@ -1718,11 +1786,11 @@ class _CourierScreenState extends State<CourierScreen> {
                                         order,
                                         orderId,
                                         deliveryFee,
-                                        productsPrice,
+                                        0.0,
                                       ),
                               icon: const Icon(Icons.edit, size: 15),
                               label: const Text(
-                                'تعديل سعر المنتجات',
+                                'إعادة إدخال إجمالي سعر المنتجات',
                                 style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.bold),
