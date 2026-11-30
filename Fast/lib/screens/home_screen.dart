@@ -179,7 +179,15 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isLaterPricedCategory(String? categoryName) {
     return _isGroceryCategory(categoryName) ||
         _isPharmacyCategory(categoryName) ||
-        _isGiftCategory(categoryName);
+        _isGiftCategory(categoryName) ||
+        _isProduceCategory(categoryName);
+  }
+
+  bool _supportsLaterPricedFreeForm(String? categoryName) {
+    return _isGroceryCategory(categoryName) ||
+        _isPharmacyCategory(categoryName) ||
+        _isGiftCategory(categoryName) ||
+        _isProduceCategory(categoryName);
   }
 
   bool _isLaterPricedProduct(ProductModel product) {
@@ -188,8 +196,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   bool _isManualPriceProduct(ProductModel product) {
-    return _isProduceCategory(product.category) ||
-        _isProduceCategory(product.subCategory);
+    return false;
   }
 
   bool _isStoreOpenStatus(Map<String, dynamic> store, AppState appState) {
@@ -1796,8 +1803,13 @@ class _HomeScreenState extends State<HomeScreen>
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
     final isPharmacy = _isPharmacyCategory(selectedCategory);
-    final sectionLabel =
-        isPharmacy ? 'قسم الصيدلية' : 'قسم الهدايا والإكسسوارات';
+    final isGrocery = _isGroceryCategory(selectedCategory);
+    final isProduce = _isProduceCategory(selectedCategory);
+    final sectionLabel = isPharmacy
+        ? 'قسم الصيدلية'
+        : (isGrocery
+            ? 'قسم البقالات'
+            : (isProduce ? 'قسم الخضار والفواكه' : 'قسم الهدايا والإكسسوارات'));
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
@@ -1853,8 +1865,8 @@ class _HomeScreenState extends State<HomeScreen>
           const SizedBox(height: 4),
           Text(
             selectedRestaurantName != null
-                ? 'أدخل الطلب، السعر، والتوضيح لطلبك من ($selectedRestaurantName):'
-                : 'أدخل الطلب، السعر، والتوضيح ليتم إضافته إلى السلة.',
+                ? 'أدخل اسم الطلب والتوضيح للمندوب من ($selectedRestaurantName) — السعر يحدد لاحقاً:'
+                : 'أدخل اسم الطلب والتوضيح للمندوب ليتم إضافته إلى السلة (السعر يحدد لاحقاً).',
             style: TextStyle(color: textColor.withOpacity(0.75), fontSize: 12),
           ),
           const SizedBox(height: 12),
@@ -1865,26 +1877,12 @@ class _HomeScreenState extends State<HomeScreen>
               labelText: '1. الاسم / الطلب*',
               hintText: isPharmacy
                   ? 'مثال: دواء خافض حرارة / فيتامينات'
-                  : 'مثال: باقة ورد / هدية تخرج / إكسسوار',
+                  : (isGrocery
+                      ? 'مثال: سكر / أرز / حليب / معلبات'
+                      : (isProduce
+                          ? 'مثال: طماطم / بطاطس / موز / تفاح'
+                          : 'مثال: باقة ورد / هدية تخرج / إكسسوار')),
               prefixIcon: Icon(Icons.shopping_bag_outlined, color: accent),
-              filled: true,
-              fillColor: appState.isDarkMode
-                  ? const Color(0xFF121212)
-                  : Colors.grey[100],
-              border:
-                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _giftPharmaOrderPriceController,
-            keyboardType: TextInputType.number,
-            style: TextStyle(color: textColor),
-            decoration: InputDecoration(
-              labelText: '2. السعر (ر.ي)*',
-              hintText: 'أدخل السعر بالريال اليمني',
-              prefixIcon: Icon(Icons.payments_outlined, color: accent),
               filled: true,
               fillColor: appState.isDarkMode
                   ? const Color(0xFF121212)
@@ -1900,10 +1898,14 @@ class _HomeScreenState extends State<HomeScreen>
             style: TextStyle(color: textColor),
             maxLines: 3,
             decoration: InputDecoration(
-              labelText: '3. التوضيح*',
+              labelText: '2. الصفة والتوضيح للمندوب*',
               hintText: isPharmacy
-                  ? 'اكتب الجرعة أو التركيز أو أي ملاحظات للصيدلي...'
-                  : 'اكتب التوضيح الكامل للطلب (اللون، العبارة على البطاقة، التغليف، التفاصيل)...',
+                  ? 'اكتب الجرعة أو التركيز أو الكمية أو أي ملاحظات للصيدلي والمندوب...'
+                  : (isGrocery
+                      ? 'اكتب الكمية والحجم والماركة أو أي توضيح للمندوب...'
+                      : (isProduce
+                          ? 'اكتب الوزن بالكيلو أو الصفة (طازج، حجم وسط...) وتوضيحك للمندوب...'
+                          : 'اكتب الصفة والتوضيح الكامل للطلب (النوع، اللون، العبارة، التغليف، التفاصيل)...')),
               prefixIcon: Icon(Icons.description_outlined, color: accent),
               filled: true,
               fillColor: appState.isDarkMode
@@ -1928,32 +1930,25 @@ class _HomeScreenState extends State<HomeScreen>
               ),
               onPressed: () {
                 final orderName = _giftPharmaOrderNameController.text.trim();
-                final priceText = _giftPharmaOrderPriceController.text.trim();
                 final orderDetails =
                     _giftPharmaOrderDetailsController.text.trim();
-                final parsedPrice = double.tryParse(priceText);
                 if (orderName.isEmpty) {
                   _showCleanSnackBar(context, 'الرجاء إدخال الاسم والطلب');
                   return;
                 }
-                if (parsedPrice == null || parsedPrice <= 0) {
-                  _showCleanSnackBar(
-                      context, 'الرجاء إدخال سعر صحيح أكبر من صفر');
-                  return;
-                }
                 if (orderDetails.isEmpty) {
                   _showCleanSnackBar(
-                      context, 'الرجاء إدخال التوضيح وتفاصيل الطلب');
+                      context, 'الرجاء إدخال الصفة والتوضيح للمندوب');
                   return;
                 }
                 final storePrefix = selectedRestaurantName != null
                     ? '[$selectedRestaurantName - $sectionLabel] '
                     : '[$sectionLabel] ';
                 final combinedCustomName =
-                    '$storePrefix$orderName — التوضيح: $orderDetails';
+                    '$storePrefix$orderName — التوضيح: $orderDetails (يحدد لاحقاً)';
                 appState.addCustomOrderToCart(
                   customName: combinedCustomName,
-                  estimatedPrice: parsedPrice,
+                  estimatedPrice: 0.0,
                 );
                 _giftPharmaOrderNameController.clear();
                 _giftPharmaOrderPriceController.clear();
@@ -1963,8 +1958,8 @@ class _HomeScreenState extends State<HomeScreen>
                 _showCleanSnackBar(
                   context,
                   selectedRestaurantName != null
-                      ? 'تمت إضافة طلبك من ($selectedRestaurantName) إلى السلة بنجاح'
-                      : 'تمت إضافة الطلب إلى السلة بنجاح',
+                      ? 'تمت إضافة طلبك من ($selectedRestaurantName) للسلة (السعر يحدد لاحقاً)'
+                      : 'تمت إضافة الطلب للسلة (السعر يحدد لاحقاً)',
                 );
               },
               icon: const Icon(Icons.add_shopping_cart),
@@ -4756,7 +4751,7 @@ class _HomeScreenState extends State<HomeScreen>
                   );
                 },
               ),
-              if (isGiftSelected)
+              if (_supportsLaterPricedFreeForm(selectedCategory))
                 _buildGiftOrPharmacyOrderForm(
                     context, appState, cardBg, textColor),
               Builder(
@@ -4815,7 +4810,13 @@ class _HomeScreenState extends State<HomeScreen>
                 },
               ),
             ],
-            if (filteredProducts.isEmpty && !isGiftSelected)
+            if (_isProduceCategory(selectedCategory) &&
+                selectedRestaurantName == null &&
+                !hasActiveSearch)
+              _buildGiftOrPharmacyOrderForm(
+                  context, appState, cardBg, textColor),
+            if (filteredProducts.isEmpty &&
+                !_supportsLaterPricedFreeForm(selectedCategory))
               const Padding(
                 padding: EdgeInsets.all(24.0),
                 child: Center(
@@ -5260,9 +5261,17 @@ class _HomeScreenState extends State<HomeScreen>
                                       fontSize: 14)),
                               const SizedBox(height: 4),
                               Text(
-                                  'السعر: ${_formatPrice(item.price)} ر.ي | الإجمالي: ${_formatPrice(item.price * item.quantity)} ر.ي',
-                                  style: const TextStyle(
-                                      color: Colors.grey, fontSize: 12)),
+                                  item.price <= 0
+                                      ? 'السعر: يحدد لاحقاً من المندوب | الكمية: ${item.quantity}'
+                                      : 'السعر: ${_formatPrice(item.price)} ر.ي | الإجمالي: ${_formatPrice(item.price * item.quantity)} ر.ي',
+                                  style: TextStyle(
+                                      color: item.price <= 0
+                                          ? accent
+                                          : Colors.grey,
+                                      fontSize: 12,
+                                      fontWeight: item.price <= 0
+                                          ? FontWeight.w600
+                                          : FontWeight.normal)),
                             ],
                           ),
                         ),
