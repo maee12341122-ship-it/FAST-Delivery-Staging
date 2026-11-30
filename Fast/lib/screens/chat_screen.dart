@@ -27,7 +27,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final FocusNode _msgFocus = FocusNode();
   final ScrollController _scrollController = ScrollController();
 
-  List<Map<String, dynamic>> _messages = [];
+  List> _messages = [];
   bool _isLoadingInitial = true;
   bool _isSending = false;
   String? _loadError;
@@ -55,6 +55,17 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   dynamic get _parsedOrderId => int.tryParse(widget.orderId) ?? widget.orderId;
+
+  String _formatTimestamp(dynamic rawCreatedAt) {
+    if (rawCreatedAt == null) return '';
+    final parsed = DateTime.tryParse(rawCreatedAt.toString())?.toLocal();
+    if (parsed == null) return '';
+    final hour24 = parsed.hour;
+    final period = hour24 >= 12 ? 'م' : 'ص';
+    final hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '$hour12:$minute $period';
+  }
 
   Future<void> _initChatSync() async {
     await _fetchMessagesHttp(showLoader: true);
@@ -355,6 +366,7 @@ class _ChatScreenState extends State<ChatScreen> {
         final msg = _messages[index];
         final String senderType = msg['sender_type']?.toString() ?? '';
         final String messageText = msg['message_text']?.toString() ?? '';
+        final String timeLabel = _formatTimestamp(msg['created_at']);
         final bool isMe = senderType == widget.userRole;
 
         final String senderLabel = senderType == 'admin'
@@ -377,14 +389,30 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  senderLabel,
-                  style: TextStyle(
-                    color:
-                        isMe ? Colors.white : _getSenderBadgeColor(senderType),
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      senderLabel,
+                      style: TextStyle(
+                        color: isMe
+                            ? Colors.white
+                            : _getSenderBadgeColor(senderType),
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (timeLabel.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        timeLabel,
+                        style: TextStyle(
+                          color: isMe ? Colors.white70 : Colors.grey,
+                          fontSize: 9.5,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(
