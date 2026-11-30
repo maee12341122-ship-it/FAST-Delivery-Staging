@@ -1,16 +1,21 @@
 class CartItemModel {
   final String id;
   final String name;
+  final String description;
   final double price;
   int quantity;
   final String restaurantId;
   final String imageUrl;
 
-  double get lineTotal => (price < 0 ? 0.0 : price) * (quantity < 1 ? 1 : quantity);
+  double get lineTotal =>
+      (price < 0 ? 0.0 : price) * (quantity < 1 ? 1 : quantity);
+
+  bool get isPricedLater => price <= 0;
 
   CartItemModel({
     required this.id,
     required this.name,
+    this.description = '',
     required this.price,
     this.quantity = 1,
     required this.restaurantId,
@@ -20,6 +25,7 @@ class CartItemModel {
   CartItemModel copyWith({
     String? id,
     String? name,
+    String? description,
     double? price,
     int? quantity,
     String? restaurantId,
@@ -28,6 +34,7 @@ class CartItemModel {
     return CartItemModel(
       id: id ?? this.id,
       name: name ?? this.name,
+      description: description ?? this.description,
       price: price ?? this.price,
       quantity: quantity ?? this.quantity,
       restaurantId: restaurantId ?? this.restaurantId,
@@ -39,6 +46,7 @@ class CartItemModel {
     return {
       'id': id,
       'name': name,
+      'description': description,
       'price': price,
       'quantity': quantity,
       'restaurantId': restaurantId,
@@ -53,6 +61,7 @@ class CartItemModel {
     final safeQty = quantity < 1 ? 1 : quantity;
     final map = <String, dynamic>{
       'product_name': name,
+      if (description.trim().isNotEmpty) 'description': description.trim(),
       'price': safePrice,
       'quantity': safeQty,
       'total_price': safePrice * safeQty,
@@ -60,12 +69,16 @@ class CartItemModel {
     if (orderId != null) {
       map['order_id'] = orderId;
     }
+    if (restaurantId.trim().isNotEmpty) {
+      map['restaurant_id'] = restaurantId.trim();
+    }
     return map;
   }
 
   factory CartItemModel.fromMap(Map<String, dynamic> map) {
     final rawId = map['id'] ?? map['product_id'];
     final rawName = map['name'] ?? map['product_name'];
+    final rawDescription = map['description'] ?? map['notes'] ?? '';
     final rawPrice = map['price'] ?? map['unit_price'];
     final rawQty = map['quantity'];
     final rawRestaurantId = map['restaurantId'] ?? map['restaurant_id'];
@@ -84,6 +97,7 @@ class CartItemModel {
     return CartItemModel(
       id: rawId?.toString() ?? '',
       name: rawName?.toString() ?? '',
+      description: rawDescription?.toString() ?? '',
       price: parsedPrice < 0 ? 0.0 : parsedPrice,
       quantity: parsedQty > 0 ? parsedQty : 1,
       restaurantId: rawRestaurantId?.toString() ?? '',
