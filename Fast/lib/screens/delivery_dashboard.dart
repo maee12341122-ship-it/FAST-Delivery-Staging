@@ -205,7 +205,7 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
+        SnackBar(content: Text(e.toString().replaceAll('Exception: ', ''))),
       );
     } finally {
       if (mounted) {
@@ -227,6 +227,161 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
             (assigned == targetName || driver == targetName)) ||
         (targetId.isNotEmpty &&
             (assigned == targetId || courierIdField == targetId));
+  }
+
+  bool _hasVariablePriceItems(Map<String, dynamic> order) {
+    final desc =
+        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
+    final productsTotal = double.tryParse(
+          (order['products_total'] ?? order['items_price'] ?? '0').toString(),
+        ) ??
+        0.0;
+    return desc.contains('يحدد لاحقاً') ||
+        desc.contains('سعر متغير') ||
+        productsTotal <= 0;
+  }
+
+  void _showSubmitVariablePriceDialog(
+    BuildContext context,
+    AppState appState,
+    Map<String, dynamic> order,
+  ) {
+    final orderId = order['id']?.toString() ?? '';
+    final fixedSubtotal = double.tryParse(
+          (order['products_total'] ?? order['items_price'] ?? '0').toString(),
+        ) ??
+        0.0;
+    final deliveryFee = double.tryParse(
+          (order['delivery_fee'] ?? order['delivery_cost'] ?? '0').toString(),
+        ) ??
+        0.0;
+    final itemsDesc =
+        (order['items_description'] ?? order['items_desc'] ?? '').toString();
+
+    final priceController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            backgroundColor: const Color(0xFF1E1E1E),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: AppConstants.gold.withOpacity(0.4)),
+            ),
+            title: Text(
+              'تسعير المنتجات للطلب #$orderId 💰',
+              style: const TextStyle(
+                color: AppConstants.gold,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'تفاصيل الطلب:\n$itemsDesc',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 10),
+                  if (fixedSubtotal > 0)
+                    Text(
+                      'المنتجات الثابتة السابقة: ${fixedSubtotal.toStringAsFixed(0)} ر.ي',
+                      style: const TextStyle(
+                        color: Colors.greenAccent,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  Text(
+                    'رسوم التوصيل المعتمدة: ${deliveryFee.toStringAsFixed(0)} ر.ي',
+                    style: const TextStyle(
+                      color: AppConstants.gold,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: priceController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: fixedSubtotal > 0
+                          ? 'سعر الأصناف المتغيرة فقط (ر.ي)*'
+                          : 'إجمالي سعر المنتجات (ر.ي)*',
+                      labelStyle: const TextStyle(color: Colors.grey),
+                      prefixIcon:
+                          const Icon(Icons.payments, color: AppConstants.gold),
+                      filled: true,
+                      fillColor: const Color(0xFF121212),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'سيصل إشعار فوري للعميل بالإجمالي النهائي للموافقة قبل إتمام التوصيل.',
+                    style: TextStyle(color: Colors.grey, fontSize: 11.5),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('إلغاء', style: TextStyle(color: Colors.grey)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.gold,
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: () async {
+                  final enteredVal =
+                      double.tryParse(priceController.text.trim()) ?? 0.0;
+                  if (enteredVal <= 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('يرجى إدخال سعر صحيح أكبر من صفر'),
+                      ),
+                    );
+                    return;
+                  }
+                  Navigator.pop(dialogContext);
+                  await _runOrderAction(orderId, () async {
+                    await appState.courierSubmitProductsPrice(
+                      orderId,
+                      enteredVal,
+                      fixedProductsPrice: fixedSubtotal,
+                    );
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'تم إرسال السعر للعميل وبانتظار موافقته ✅',
+                        ),
+                      ),
+                    );
+                  });
+                },
+                child: const Text(
+                  'إرسال السعر للعميل',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ).whenComplete(() {
+      priceController.dispose();
+    });
   }
 
   @override
@@ -375,21 +530,42 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                           final phone = order['phone']?.toString() ?? '';
                           final address = order['address']?.toString() ?? '';
                           final itemsDesc =
-                              order['items_description']?.toString() ?? '';
+                              (order['items_description'] ?? order['items_desc'] ?? '')
+                                  .toString();
 
                           final totalPrice =
-                              order['total_price']?.toString() ?? '0';
-                          final itemsPrice =
-                              order['items_price']?.toString() ??
-                                  order['subtotal']?.toString() ??
-                                  'غير متوفر';
-                          final deliveryFee =
-                              order['delivery_fee']?.toString() ??
-                                  order['delivery_cost']?.toString() ??
-                                  '0';
+                              (order['total_price'] ?? order['total_amount'] ?? '0')
+                                  .toString();
+                          final itemsPrice = (order['products_total'] ??
+                                  order['items_price'] ??
+                                  order['subtotal'] ??
+                                  '0')
+                              .toString();
+                          final deliveryFee = (order['delivery_fee'] ??
+                                  order['delivery_cost'] ??
+                                  '0')
+                              .toString();
 
-                          final status = order['status']?.toString() ?? '';
+                          final status = order['status']?.toString().trim() ?? '';
                           final isOrderBusy = _busyOrderIds.contains(orderId);
+                          final hasVariablePrice = _hasVariablePriceItems(order);
+
+                          final bool canAcceptOrReject =
+                              status == 'waitingCourierApproval' ||
+                                  status == 'waiting_courier_approval' ||
+                                  status == 'approvedByCustomer';
+                          final bool isAcceptedStage =
+                              status == 'acceptedByCourier' ||
+                                  status == 'accepted' ||
+                                  status == 'assigned';
+                          final bool isWaitingFinalCustomerApproval =
+                              status == 'finalPricingSentToCustomer' ||
+                                  status == 'final_pricing_sent_to_customer';
+                          final bool isOnTheWayStage =
+                              status == 'onTheWay' || status == 'on_the_way';
+                          final bool isArrivedStage =
+                              status == 'arrived' ||
+                                  status == 'arrivedToCustomer';
 
                           final paymentMethod =
                               order['payment_method']?.toString() ?? 'cash';
@@ -439,6 +615,15 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                       ),
                                     ],
                                   ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'الحالة: ${appState.getArabicStatus(status)}',
+                                    style: const TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                   const Divider(color: Colors.white12),
                                   Row(
                                     mainAxisAlignment:
@@ -476,6 +661,32 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                     style: const TextStyle(
                                         color: Colors.white, fontSize: 13),
                                   ),
+                                  if (hasVariablePrice &&
+                                      (canAcceptOrReject ||
+                                          isAcceptedStage ||
+                                          isWaitingFinalCustomerApproval)) ...[
+                                    const SizedBox(height: 8),
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.orange.withOpacity(0.15),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                            color: Colors.orangeAccent),
+                                      ),
+                                      child: Text(
+                                        isWaitingFinalCustomerApproval
+                                            ? '⏳ تم إرسال سعر المنتجات للعميل، بانتظار موافقته النهائية.'
+                                            : '⚠️ هذا الطلب يحتوي على أصناف بسعر متغير؛ يرجى إدخال سعر المنتجات بعد القبول لإرساله للعميل.',
+                                        style: const TextStyle(
+                                          color: Colors.orangeAccent,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   const SizedBox(height: 10),
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(10),
@@ -580,10 +791,12 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                     ),
                                   ),
                                   const SizedBox(height: 10),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
+                                  Wrap(
+                                    alignment: WrapAlignment.end,
+                                    spacing: 8,
+                                    runSpacing: 8,
                                     children: [
-                                      if (status == 'waitingCourierApproval') ...[
+                                      if (canAcceptOrReject) ...[
                                         ElevatedButton.icon(
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: Colors.red,
@@ -601,7 +814,6 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                               size: 16),
                                           label: const Text('رفض الطلب'),
                                         ),
-                                        const SizedBox(width: 8),
                                         ElevatedButton.icon(
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: Colors.green,
@@ -626,8 +838,27 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                           label: const Text('قبول الطلب'),
                                         ),
                                       ],
-                                      if (status == 'onTheWay' ||
-                                          status == 'acceptedByCourier')
+                                      if (isAcceptedStage && hasVariablePrice)
+                                        ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: Colors.deepOrange,
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: isOrderBusy
+                                              ? null
+                                              : () =>
+                                                  _showSubmitVariablePriceDialog(
+                                                    context,
+                                                    appState,
+                                                    order,
+                                                  ),
+                                          icon: const Icon(Icons.price_change,
+                                              size: 16),
+                                          label: const Text(
+                                              'إدخال سعر المنتجات للعميل 💰'),
+                                        ),
+                                      if (isOnTheWayStage ||
+                                          (isAcceptedStage && !hasVariablePrice))
                                         ElevatedButton.icon(
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: Colors.amber,
@@ -645,8 +876,7 @@ class _DeliveryDashboardState extends State<DeliveryDashboard> {
                                               size: 16),
                                           label: const Text('وصلت لموقع العميل'),
                                         ),
-                                      if (status == 'arrived' ||
-                                          status == 'arrivedToCustomer')
+                                      if (isArrivedStage)
                                         ElevatedButton.icon(
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: Colors.blueAccent,
