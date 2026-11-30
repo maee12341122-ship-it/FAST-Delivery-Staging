@@ -65,7 +65,9 @@ class _CartScreenState extends State<CartScreen> {
         .map((item) => '${item.name} (${item.quantity})')
         .join(', ');
 
-    _isSubmitting = true;
+    if (mounted) {
+      setState(() => _isSubmitting = true);
+    }
     setDialogState(() {});
 
     try {
@@ -97,7 +99,9 @@ class _CartScreenState extends State<CartScreen> {
         );
       }
     } finally {
-      _isSubmitting = false;
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
       if (dialogContext.mounted) {
         try {
           setDialogState(() {});
@@ -367,11 +371,17 @@ class _CartScreenState extends State<CartScreen> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   IconButton(
-                                    icon: const Icon(
-                                        Icons.remove_circle_outline,
-                                        color: Colors.redAccent),
-                                    onPressed: () =>
-                                        appState.updateQuantity(item.id, -1),
+                                    icon: _isSubmitting
+                                        ? const Icon(
+                                            Icons.remove_circle_outline,
+                                            color: Colors.grey)
+                                        : const Icon(
+                                            Icons.remove_circle_outline,
+                                            color: Colors.redAccent),
+                                    onPressed: _isSubmitting
+                                        ? null
+                                        : () =>
+                                            appState.updateQuantity(item.id, -1),
                                   ),
                                   Text('${item.quantity}',
                                       style: const TextStyle(
@@ -379,10 +389,15 @@ class _CartScreenState extends State<CartScreen> {
                                           fontWeight: FontWeight.bold,
                                           fontSize: 15)),
                                   IconButton(
-                                    icon: const Icon(Icons.add_circle_outline,
-                                        color: Colors.greenAccent),
-                                    onPressed: () =>
-                                        appState.updateQuantity(item.id, 1),
+                                    icon: _isSubmitting
+                                        ? const Icon(Icons.add_circle_outline,
+                                            color: Colors.grey)
+                                        : const Icon(Icons.add_circle_outline,
+                                            color: Colors.greenAccent),
+                                    onPressed: _isSubmitting
+                                        ? null
+                                        : () =>
+                                            appState.updateQuantity(item.id, 1),
                                   ),
                                 ],
                               ),
