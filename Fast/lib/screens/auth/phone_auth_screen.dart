@@ -12,7 +12,7 @@ import '../courier_screen.dart';
 class PhoneAuthScreen extends StatefulWidget {
   final VoidCallback? onLoginSuccess;
 
-  const PhoneAuthScreen({Key? key, this.onLoginSuccess}) : super(key: key);
+  const PhoneAuthScreen({super.key, this.onLoginSuccess});
 
   @override
   State<PhoneAuthScreen> createState() => _PhoneAuthScreenState();
