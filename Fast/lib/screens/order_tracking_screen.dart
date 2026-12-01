@@ -473,8 +473,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           ),
         ),
       ),
-    );
-    reviewController.dispose();
+    ).whenComplete(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        reviewController.dispose();
+      });
+    });
   }
 
   Future<void> _showCourierRatingDialog(BuildContext parentContext,
@@ -596,8 +599,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           ),
         ),
       ),
-    );
-    reviewController.dispose();
+    ).whenComplete(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        reviewController.dispose();
+      });
+    });
   }
 
   Widget _buildCustomerIllustrationCard(
@@ -767,7 +773,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         .trim();
     if (raw.isEmpty) return 'غير متوفرة';
     if (raw.contains(' / ')) {
-      return raw.split(' / ').map((e) => e.trim()).where((e) => e.isNotEmpty).join('\n');
+      return raw
+          .split(' / ')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .join('\n');
     }
     return raw;
   }
