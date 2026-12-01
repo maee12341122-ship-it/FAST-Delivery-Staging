@@ -1,3 +1,6 @@
+// ملف: lib/controllers/order_controller.dart (نسخة محسّنة للخطوة 1)
+// تم إضافة customer_id, payment_method, payment_account, total_amount وتحسين التحقق
+
 import 'package:get/get.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/order_model.dart';
@@ -42,14 +45,20 @@ class OrderController extends GetxController {
 
       final cleanPhone = _normalizePhone(newOrder.customerPhone);
       final Map<String, dynamic> orderData = {
-        'customer_name': newOrder.customerName,
-        'phone': cleanPhone.isNotEmpty ? cleanPhone : newOrder.customerPhone,
+        if (newOrder.customerId.trim().isNotEmpty)
+          'customer_id': newOrder.customerId.trim(),
+        'customer_name': newOrder.customerName.trim(),
+        'phone': cleanPhone.isNotEmpty ? cleanPhone : newOrder.customerPhone.trim(),
         'address':
             '${newOrder.address.area} - ${newOrder.address.details} (${newOrder.address.title})',
         'items_description': newOrder.itemsDescription,
         'products_total': newOrder.subtotal,
         'delivery_fee': newOrder.deliveryFee,
         'total_price': newOrder.total,
+        'total_amount': newOrder.total,
+        'payment_method': newOrder.paymentMethod,
+        'payment_account': newOrder.paymentAccount,
+        'payment_status': newOrder.paymentStatus,
         'status': newOrder.status,
         'assigned_courier': newOrder.assignedCourier,
         'is_fee_sent': newOrder.isFeeSent,
