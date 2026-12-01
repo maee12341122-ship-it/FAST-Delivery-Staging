@@ -16,10 +16,6 @@ class _CartScreenState extends State<CartScreen> {
   final _phoneController = TextEditingController();
   final _addressController = TextEditingController();
 
-  final FocusNode _nameFocus = FocusNode();
-  final FocusNode _phoneFocus = FocusNode();
-  final FocusNode _addressFocus = FocusNode();
-
   String _selectedPaymentMethod = 'cash';
   final TextEditingController _accountNumberController = TextEditingController();
   bool _isSubmitting = false;
@@ -30,12 +26,19 @@ class _CartScreenState extends State<CartScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final appState = Provider.of<AppState>(context, listen: false);
-      if (appState.userProfile != null) {
-        _nameController.text = appState.userProfile?['name'] ?? '';
-        _phoneController.text = appState.userProfile?['phone'] ?? '';
-        _addressController.text = appState.userProfile?['address'] ?? '';
-      }
+      _syncUserData(appState);
     });
+  }
+
+  void _syncUserData(AppState appState) {
+    if (appState.userProfile != null) {
+      _nameController.text =
+          (appState.userProfile?['name'] ?? '').toString().trim();
+      _phoneController.text =
+          (appState.userProfile?['phone'] ?? '').toString().trim();
+      _addressController.text =
+          (appState.userProfile?['address'] ?? '').toString().trim();
+    }
   }
 
   @override
@@ -44,9 +47,6 @@ class _CartScreenState extends State<CartScreen> {
     _phoneController.dispose();
     _addressController.dispose();
     _accountNumberController.dispose();
-    _nameFocus.dispose();
-    _phoneFocus.dispose();
-    _addressFocus.dispose();
     super.dispose();
   }
 
@@ -57,10 +57,10 @@ class _CartScreenState extends State<CartScreen> {
       final item = appState.cartItems[i];
       final cleanName = item.name.trim();
       final cleanDesc = item.description.trim();
-      final priceLabel =
-          item.price <= 0 ? ' — السعر: يحدد لاحقاً' : '';
+      final priceLabel = item.price <= 0 ? ' — السعر: يحدد لاحقاً' : '';
       final descPart = cleanDesc.isNotEmpty ? ' [الوصف: $cleanDesc]' : '';
-      lines.add('${i + 1}- $cleanName (الكمية: ${item.quantity})$descPart$priceLabel');
+      lines.add(
+          '${i + 1}- $cleanName (الكمية: ${item.quantity})$descPart$priceLabel');
     }
     return lines.join(' / ');
   }
@@ -72,11 +72,20 @@ class _CartScreenState extends State<CartScreen> {
     void Function(void Function()) setDialogState,
   ) async {
     if (_isSubmitting) return;
+    _syncUserData(appState);
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     FocusScope.of(dialogContext).unfocus();
 
     final itemsDescription = _formatCartItemsForOrder(appState);
+    final lockedName =
+        (appState.userProfile?['name'] ?? _nameController.text).toString().trim();
+    final lockedPhone =
+        (appState.userProfile?['phone'] ?? _phoneController.text).toString().trim();
+    final lockedAddress =
+        (appState.userProfile?['address'] ?? _addressController.text)
+            .toString()
+            .trim();
 
     if (mounted) {
       setState(() => _isSubmitting = true);
@@ -85,9 +94,9 @@ class _CartScreenState extends State<CartScreen> {
 
     try {
       await appState.createOrder(
-        customerName: _nameController.text.trim(),
-        phone: _phoneController.text.trim(),
-        address: _addressController.text.trim(),
+        customerName: lockedName,
+        phone: lockedPhone,
+        address: lockedAddress,
         itemsDesc: itemsDescription,
         productsTotal: appState.totalAmount,
         paymentMethod: _selectedPaymentMethod,
@@ -127,6 +136,8 @@ class _CartScreenState extends State<CartScreen> {
   void _showCheckoutDialog(BuildContext context, AppState appState) {
     if (_isSubmitting) return;
     _isSubmitting = false;
+    _syncUserData(appState);
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -186,69 +197,90 @@ class _CartScreenState extends State<CartScreen> {
                             ],
                           ),
                         ),
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.05),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white12),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.lock_outline,
+                                size: 16, color: AppConstants.gold),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'هذه بياناتك المسجّلة في الحساب للعرض فقط، لتعديلها يرجى الانتقال إلى الملف الشخصي.',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       TextFormField(
                         controller: _nameController,
-                        focusNode: _nameFocus,
-                        enabled: !_isSubmitting,
-                        textInputAction: TextInputAction.next,
-                        onSubmitted: (_) {
-                          FocusScope.of(context).requestFocus(_phoneFocus);
-                        },
-                        style: const TextStyle(color: Colors.white),
+                        readOnly: true,
+                        enableInteractiveSelection: false,
+                        style: const TextStyle(color: Colors.white70),
                         decoration: const InputDecoration(
                           labelText: 'الاسم الكامل',
                           labelStyle: TextStyle(color: Colors.grey),
+                          suffixIcon: Icon(Icons.lock_outline,
+                              size: 18, color: Colors.grey),
                           border: OutlineInputBorder(),
                           filled: true,
                           fillColor: Color(0xFF121212),
                         ),
                         validator: (v) => v == null || v.trim().isEmpty
-                            ? 'يرجى إدخال الاسم'
+                            ? 'يرجى إكمال الاسم من الملف الشخصي أولاً'
                             : null,
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: _phoneController,
-                        focusNode: _phoneFocus,
-                        enabled: !_isSubmitting,
+                        readOnly: true,
+                        enableInteractiveSelection: false,
                         keyboardType: TextInputType.phone,
-                        textInputAction: TextInputAction.next,
-                        onSubmitted: (_) {
-                          FocusScope.of(context).requestFocus(_addressFocus);
-                        },
-                        style: const TextStyle(color: Colors.white),
+                        style: const TextStyle(color: Colors.white70),
                         decoration: const InputDecoration(
                           labelText: 'رقم الهاتف',
                           labelStyle: TextStyle(color: Colors.grey),
+                          suffixIcon: Icon(Icons.lock_outline,
+                              size: 18, color: Colors.grey),
                           border: OutlineInputBorder(),
                           filled: true,
                           fillColor: Color(0xFF121212),
                         ),
                         validator: (v) => v == null || v.trim().length < 9
-                            ? 'يرجى إدخال رقم صحيح'
+                            ? 'يرجى التحقق من رقم الهاتف في الملف الشخصي'
                             : null,
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: _addressController,
-                        focusNode: _addressFocus,
-                        enabled: !_isSubmitting,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (_) {
-                          if (!_isSubmitting) {
-                            _submitOrder(context, appState, ctx, setDialogState);
-                          }
-                        },
-                        style: const TextStyle(color: Colors.white),
+                        readOnly: true,
+                        enableInteractiveSelection: false,
+                        maxLines: 2,
+                        minLines: 1,
+                        style: const TextStyle(color: Colors.white70),
                         decoration: const InputDecoration(
                           labelText: 'العنوان التفصيلي (تعز)',
                           labelStyle: TextStyle(color: Colors.grey),
+                          suffixIcon: Icon(Icons.lock_outline,
+                              size: 18, color: Colors.grey),
                           border: OutlineInputBorder(),
                           filled: true,
                           fillColor: Color(0xFF121212),
                         ),
                         validator: (v) => v == null || v.trim().isEmpty
-                            ? 'يرجى إدخال العنوان'
+                            ? 'يرجى تحديد العنوان من الملف الشخصي أولاً'
                             : null,
                       ),
                       const SizedBox(height: 16),
@@ -419,8 +451,8 @@ class _CartScreenState extends State<CartScreen> {
                                             color: Colors.redAccent),
                                     onPressed: _isSubmitting
                                         ? null
-                                        : () =>
-                                            appState.updateQuantity(item.id, -1),
+                                        : () => appState.updateQuantity(
+                                            item.id, -1),
                                   ),
                                   Text('${item.quantity}',
                                       style: const TextStyle(
@@ -493,9 +525,11 @@ class _CartScreenState extends State<CartScreen> {
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12)),
                               ),
-                              onPressed: (appState.isStoreOpen && !_isSubmitting)
-                                  ? () => _showCheckoutDialog(context, appState)
-                                  : null,
+                              onPressed:
+                                  (appState.isStoreOpen && !_isSubmitting)
+                                      ? () =>
+                                          _showCheckoutDialog(context, appState)
+                                      : null,
                               child: Text(
                                 appState.isStoreOpen
                                     ? 'إتمام الطلب 🚀'
