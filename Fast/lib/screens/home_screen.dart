@@ -4307,7 +4307,7 @@ class _ShopTabView extends StatelessWidget {
                 IconButton(
                   tooltip: 'طي خيارات البحث',
                   onPressed: () {
-                    FocusScope.of(context).unfocus();
+                    FocusManager.instance.primaryFocus?.unfocus();
                     state.setState(() {
                       state._isSearching = false;
                       state._clearSearchState();
