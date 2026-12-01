@@ -116,6 +116,23 @@ class _HomeScreenState extends State<HomeScreen>
   Color _accent(AppState appState) =>
       appState.isDarkMode ? Colors.amber : const Color(0xFF0D47A1);
 
+  bool _isValidYemenMobileDigits(String digits) {
+    return RegExp(r'^(77|73|71|70)\d{7}$').hasMatch(digits);
+  }
+
+  void _syncLockedProfileControllers(AppState appState) {
+    final profile = appState.userProfile;
+    if (profile != null) {
+      _nameController.text = (profile['name'] ?? '').toString().trim();
+      _phoneController.text = (profile['phone'] ?? '').toString().trim();
+      if (_addressDescriptionController.text.trim().isEmpty &&
+          profile['address'] != null) {
+        _addressDescriptionController.text =
+            profile['address'].toString().trim();
+      }
+    }
+  }
+
   void _showCleanSnackBar(
     BuildContext context,
     String message, {
@@ -1062,12 +1079,7 @@ class _HomeScreenState extends State<HomeScreen>
       unawaited(FcmPushService.initialize());
       unawaited(appState.syncFcmTokenForCurrentUsers());
 
-      if (appState.userProfile != null) {
-        _nameController.text = appState.userProfile?['name'] ?? '';
-        _phoneController.text = appState.userProfile?['phone'] ?? '';
-        _addressDescriptionController.text =
-            appState.userProfile?['address'] ?? '';
-      }
+      _syncLockedProfileControllers(appState);
       _previousUnreadCount = appState.unreadNotificationsCount;
       _checkAndShowPrivacyPolicyDialog(context, appState);
     });
@@ -3111,12 +3123,19 @@ class _HomeScreenState extends State<HomeScreen>
   void _showCheckoutDialog(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     if (_isSubmittingCheckout) return;
-    if (appState.userProfile != null) {
-      _nameController.text = appState.userProfile?['name'] ?? '';
-      _phoneController.text = appState.userProfile?['phone'] ?? '';
-      _addressDescriptionController.text =
-          appState.userProfile?['address'] ?? '';
-    }
+    _syncLockedProfileControllers(appState);
+
+    final String lockedName =
+        (appState.userProfile?['name'] ?? _nameController.text)
+            .toString()
+            .trim();
+    final String lockedPhone =
+        (appState.userProfile?['phone'] ?? _phoneController.text)
+            .toString()
+            .trim();
+    _nameController.text = lockedName;
+    _phoneController.text = lockedPhone;
+
     final TextEditingController couponController = TextEditingController();
     final GlobalKey<FormState> sheetFormKey = GlobalKey<FormState>();
     final accent = _accent(appState);
@@ -3211,65 +3230,74 @@ class _HomeScreenState extends State<HomeScreen>
                                 mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  // الاسم الكامل مجمّد من بيانات الحساب المسجل
                                   TextFormField(
                                     controller: _nameController,
-                                    enabled: !isSubmittingOrder,
-                                    style: TextStyle(color: textColor),
+                                    readOnly: true,
+                                    enabled: false,
+                                    style: TextStyle(
+                                        color: textColor,
+                                        fontWeight: FontWeight.bold),
                                     validator: (val) {
                                       final t = (val ?? '').trim();
-                                      if (t.isEmpty) {
-                                        return 'الرجاء إدخال الاسم الكامل';
-                                      }
-                                      if (t.length < 3) {
-                                        return 'الاسم يجب أن يكون 3 أحرف على الأقل';
+                                      if (t.isEmpty || t.length < 3) {
+                                        return 'بيانات الاسم غير مكتملة في الحساب';
                                       }
                                       return null;
                                     },
                                     decoration: InputDecoration(
-                                      labelText: 'الاسم الكامل*',
+                                      labelText:
+                                          'الاسم الكامل (مجمّد من الحساب)',
                                       labelStyle:
                                           const TextStyle(color: Colors.grey),
-                                      border: OutlineInputBorder(
+                                      prefixIcon: Icon(Icons.lock_outline,
+                                          color: accent, size: 18),
+                                      disabledBorder: OutlineInputBorder(
                                         borderRadius: BorderRadius.circular(12),
+                                        borderSide: BorderSide(
+                                            color: accent.withOpacity(0.35)),
                                       ),
                                       filled: true,
                                       fillColor: appState.isDarkMode
                                           ? const Color(0xFF121212)
-                                          : Colors.grey[100],
+                                          : Colors.grey[200],
                                     ),
                                   ),
                                   const SizedBox(height: 12),
+                                  // رقم الهاتف مجمّد من بيانات الحساب المسجل
                                   TextFormField(
                                     controller: _phoneController,
-                                    enabled: !isSubmittingOrder,
+                                    readOnly: true,
+                                    enabled: false,
                                     keyboardType: TextInputType.phone,
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.allow(
-                                          RegExp(r'[0-9+]')),
-                                    ],
-                                    style: TextStyle(color: textColor),
+                                    style: TextStyle(
+                                        color: textColor,
+                                        fontWeight: FontWeight.bold),
                                     validator: (val) {
                                       final digitsOnly = (val ?? '')
                                           .replaceAll(RegExp(r'[^0-9]'), '');
-                                      if (digitsOnly.isEmpty) {
-                                        return 'الرجاء إدخال رقم الهاتف';
-                                      }
-                                      if (digitsOnly.length < 9) {
-                                        return 'أدخل رقم هاتف صحيحاً (9 أرقام فأكثر)';
+                                      if (!_isValidYemenMobileDigits(
+                                          digitsOnly)) {
+                                        return 'رقم الهاتف غير صالح أو غير موثق في الحساب';
                                       }
                                       return null;
                                     },
                                     decoration: InputDecoration(
-                                      labelText: 'رقم الهاتف*',
+                                      labelText:
+                                          'رقم الهاتف (مجمّد من الحساب)',
                                       labelStyle:
                                           const TextStyle(color: Colors.grey),
-                                      border: OutlineInputBorder(
+                                      prefixIcon: Icon(Icons.lock_outline,
+                                          color: accent, size: 18),
+                                      disabledBorder: OutlineInputBorder(
                                         borderRadius: BorderRadius.circular(12),
+                                        borderSide: BorderSide(
+                                            color: accent.withOpacity(0.35)),
                                       ),
                                       filled: true,
                                       fillColor: appState.isDarkMode
                                           ? const Color(0xFF121212)
-                                          : Colors.grey[100],
+                                          : Colors.grey[200],
                                     ),
                                   ),
                                   const SizedBox(height: 12),
@@ -3638,6 +3666,33 @@ class _HomeScreenState extends State<HomeScreen>
                                                       false)) {
                                                     return;
                                                   }
+                                                  final verifiedName =
+                                                      (appState.userProfile?[
+                                                                  'name'] ??
+                                                              lockedName)
+                                                          .toString()
+                                                          .trim();
+                                                  final verifiedPhone =
+                                                      (appState.userProfile?[
+                                                                  'phone'] ??
+                                                              lockedPhone)
+                                                          .toString()
+                                                          .trim();
+                                                  final cleanDigits =
+                                                      verifiedPhone.replaceAll(
+                                                          RegExp(r'[^0-9]'),
+                                                          '');
+                                                  if (verifiedName.length < 3 ||
+                                                      !_isValidYemenMobileDigits(
+                                                          cleanDigits)) {
+                                                    _showCleanSnackBar(
+                                                      context,
+                                                      'تعذر إرسال الطلب: الاسم أو رقم الهاتف المسجل في الحساب غير صالح.',
+                                                      backgroundColor:
+                                                          Colors.redAccent,
+                                                    );
+                                                    return;
+                                                  }
                                                   _isSubmittingCheckout = true;
                                                   setDialogState(() =>
                                                       isSubmittingOrder = true);
@@ -3653,12 +3708,8 @@ class _HomeScreenState extends State<HomeScreen>
                                                               .couponDiscountAmount;
                                                   try {
                                                     await appState.createOrder(
-                                                      customerName:
-                                                          _nameController.text
-                                                              .trim(),
-                                                      phone: _phoneController
-                                                          .text
-                                                          .trim(),
+                                                      customerName: verifiedName,
+                                                      phone: verifiedPhone,
                                                       address:
                                                           _addressDescriptionController
                                                               .text
