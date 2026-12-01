@@ -123,6 +123,8 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
 
                         final status = order['status']?.toString() ??
                             'waitingForPricing';
+                        final bool hasUnpricedItems =
+                            appState.orderHasUnpricedItems(order);
                         final rawAssigned =
                             (order['assigned_courier'] ?? '').toString().trim();
                         final assignedCourier = rawAssigned.isEmpty
@@ -207,6 +209,44 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                                       ),
                                     ],
                                   ),
+                                  if (hasUnpricedItems) ...[
+                                    const SizedBox(height: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.deepOrangeAccent
+                                            .withOpacity(0.15),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: Colors.deepOrangeAccent
+                                              .withOpacity(0.6),
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        children: [
+                                          Icon(
+                                            Icons.price_change,
+                                            color: Colors.orangeAccent,
+                                            size: 16,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              'يحتوي على منتجات غير مسعّرة — يتم تسعيرها من المندوب عند المحل',
+                                              style: TextStyle(
+                                                color: Colors.orangeAccent,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                   const Divider(
                                     height: 20,
                                     color: Colors.white12,
@@ -332,10 +372,24 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                                           mainAxisAlignment:
                                               MainAxisAlignment.spaceBetween,
                                           children: [
-                                            Text(
-                                              'سعر المنتجات: ${productsTotal.toStringAsFixed(0)} ر.ي',
-                                              style: const TextStyle(
-                                                color: Colors.white70,
+                                            Expanded(
+                                              child: Text(
+                                                (hasUnpricedItems &&
+                                                        productsTotal <= 0)
+                                                    ? 'سعر المنتجات: يحدده المندوب 🏷️'
+                                                    : 'سعر المنتجات: ${productsTotal.toStringAsFixed(0)} ر.ي',
+                                                style: TextStyle(
+                                                  color: (hasUnpricedItems &&
+                                                          productsTotal <= 0)
+                                                      ? Colors.orangeAccent
+                                                      : Colors.white70,
+                                                  fontWeight:
+                                                      (hasUnpricedItems &&
+                                                              productsTotal <=
+                                                                  0)
+                                                          ? FontWeight.bold
+                                                          : FontWeight.normal,
+                                                ),
                                               ),
                                             ),
                                             Text(
@@ -470,7 +524,9 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                                       child: Text(
                                         isAlreadyPriced
                                             ? 'تعديل رسوم التوصيل والمندوب 🔄'
-                                            : 'تحديد رسوم التوصيل وإسناد المندوب 🚀',
+                                            : hasUnpricedItems
+                                                ? 'تحديد رسوم التوصيل وإسناد المندوب للتسعير 🚀'
+                                                : 'تحديد رسوم التوصيل وإسناد المندوب 🚀',
                                         style: const TextStyle(
                                           fontWeight: FontWeight.bold,
                                         ),
@@ -688,6 +744,7 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
       text: currentFee > 0 ? currentFee.toStringAsFixed(0) : '',
     );
 
+    final bool hasUnpricedItems = appState.orderHasUnpricedItems(order);
     final rawCourier = (order['assigned_courier'] ?? '').toString().trim();
     final availableNames = appState.couriers
         .map((c) => (c['name'] ?? '').toString().trim())
@@ -732,6 +789,27 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (hasUnpricedItems) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withOpacity(0.15),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: Colors.orangeAccent.withOpacity(0.5),
+                          ),
+                        ),
+                        child: const Text(
+                          'ملاحظة: الطلب يحتوي على منتجات غير مسعّرة؛ سيُرسل للمندوب أولاً لتسعير المنتجات ثم إشعار العميل بالسعر النهائي.',
+                          style: TextStyle(
+                            color: Colors.orangeAccent,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ],
                     TextField(
                       controller: feeController,
                       keyboardType: TextInputType.number,
@@ -844,31 +922,13 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
 
                         try {
                           final chosenCourierName = selectedCourier!.trim();
+                          // setOrderDeliveryFee يتولى تلقائياً توجيه الطلب للمندوب (waitingCourierApproval)
+                          // إذا كان غير مسعّر، أو للعميل (pricingSentToCustomer) إذا كان مسعّراً مسبقاً،
+                          // مع إرسال الإشعارات المناسبة بدون تكرار.
                           await appState.setOrderDeliveryFee(
                             orderId,
                             fee,
                             chosenCourierName,
-                          );
-
-                          // إرسال تنبيه فوري للمندوب المسند إليه الطلب أيضاً
-                          final matchedCourier = appState.couriers.firstWhere(
-                            (c) =>
-                                (c['name'] ?? '').toString().trim() ==
-                                chosenCourierName,
-                            orElse: () => <String, dynamic>{},
-                          );
-                          final courierTargetId =
-                              (matchedCourier['id'] ?? '').toString().trim();
-                          await appState.sendAutoNotification(
-                            recipientType: 'courier',
-                            recipientId: courierTargetId.isNotEmpty
-                                ? courierTargetId
-                                : chosenCourierName,
-                            title: 'تم ترشيحك لتوصيل الطلب #$orderId 🛵',
-                            body:
-                                'رسوم التوصيل: ${fee.toStringAsFixed(0)} ر.ي — بانتظار تأكيد العميل.',
-                            orderId: orderId,
-                            eventType: 'courier_assigned',
                           );
 
                           if (dialogContext.mounted) {
@@ -876,9 +936,11 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                           }
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
+                            SnackBar(
                               content: Text(
-                                'تم إرسال رسوم التوصيل وإسناد المندوب وإرسال الإشعارات بنجاح! 🚀',
+                                hasUnpricedItems
+                                    ? 'تم تحديد رسوم التوصيل وإسناد الطلب للمندوب لتسعير المنتجات 🛵'
+                                    : 'تم إرسال رسوم التوصيل وإسناد المندوب وإرسال الإشعار للعميل بنجاح! 🚀',
                               ),
                             ),
                           );
@@ -899,7 +961,11 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                         }
                       },
                 child: Text(
-                  isSubmitting ? 'جاري الإرسال...' : 'إرسال للعميل',
+                  isSubmitting
+                      ? 'جاري الإرسال...'
+                      : hasUnpricedItems
+                          ? 'إرسال للمندوب للتسعير'
+                          : 'إرسال للعميل',
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
