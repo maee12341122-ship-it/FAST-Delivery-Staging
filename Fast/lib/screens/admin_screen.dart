@@ -110,68 +110,13 @@ class _AdminScreenState extends State<AdminScreen>
     super.dispose();
   }
 
-  /// التحقق مما إذا كان الطلب يتبع الأقسام التي تُسعَّر منتجاتها يدوياً عبر المندوب
-  /// (البقالة، الصيدلية، الهدايا والإكسسوارات، الخضروات والفواكه)
-  bool _isCourierPricedCategoryOrder(Map order) {
-    final categoryText =
-        '${order['category'] ?? ''} ${order['section'] ?? ''} ${order['service_type'] ?? ''} ${order['store_category'] ?? ''} ${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}'
-            .toLowerCase();
-
-    if (categoryText.contains('وصل لي') || categoryText.contains('وصللي')) {
-      return false;
-    }
-
-    const keywords = [
-      'بقالة',
-      'بقاله',
-      'سوبر ماركت',
-      'سوبرماركت',
-      'صيدلية',
-      'صيدليه',
-      'أدوية',
-      'ادوية',
-      'ادويه',
-      'هدايا',
-      'إكسسوارات',
-      'اكسسوارات',
-      'خضروات',
-      'خضار',
-      'فواكه',
-      'فواكهه',
-    ];
-
-    return keywords.any((k) => categoryText.contains(k));
+  /// التحقق الموحد عبر AppState لمعرفة ما إذا كان الطلب يحتوي على أصناف غير مسعّرة
+  bool _isCourierPricedCategoryOrder(AppState appState, Map order) {
+    return appState.orderHasUnpricedItems(order);
   }
 
-  String _getArabicStatus(String status) {
-    switch (status.trim()) {
-      case 'waitingForPricing':
-        return '⏳ بانتظار تسعير التوصيل';
-      case 'waitingPricing':
-      case 'pendingPricing':
-        return '🏷️ بانتظار تسعير المنتجات من المندوب';
-      case 'pricingSentToCustomer':
-        return '🔔 بانتظار موافقة العميل';
-      case 'approvedByCustomer':
-      case 'waitingCourierApproval':
-        return '🛵 بانتظار قبول المندوب';
-      case 'acceptedByCourier':
-        return '🚀 وافق المندوب';
-      case 'rejectedByCourier':
-        return '⚠️ رفض المندوب (أعد التعيين)';
-      case 'onTheWay':
-        return '🟢 المندوب في الطريق';
-      case 'arrived':
-      case 'arrivedToCustomer':
-        return '📍 وصل المندوب للموقع';
-      case 'delivered':
-        return '✅ تم التسليم';
-      case 'cancelled':
-      case 'cancelledByCustomer':
-        return '❌ ملغى';
-      default:
-        return status;
-    }
+  String _getArabicStatus(AppState appState, String status) {
+    return appState.getArabicStatus(status);
   }
 
   bool _isCourierBusy(AppState appState, Map courier) {
@@ -1576,8 +1521,8 @@ class _AdminScreenState extends State<AdminScreen>
           final orderId = order['id'].toString();
           final intOrderId = int.tryParse(orderId);
           final rawStatus = order['status']?.toString().trim() ?? '';
-          final arabicStatus = _getArabicStatus(rawStatus);
-          final isCourierPriced = _isCourierPricedCategoryOrder(order);
+          final arabicStatus = _getArabicStatus(appState, rawStatus);
+          final isCourierPriced = _isCourierPricedCategoryOrder(appState, order);
 
           final needsPricingOrReassign = rawStatus == 'waitingForPricing' ||
               rawStatus == 'rejectedByCourier';
@@ -1841,7 +1786,7 @@ class _AdminScreenState extends State<AdminScreen>
                             SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                'طلب تسعير عبر المندوب (بقالة / صيدلية / هدايا / خضار وفواكه)',
+                                'طلب يحتوي على منتجات غير مسعّرة — يتم تسعيرها من المندوب عند المحل',
                                 style: TextStyle(
                                     color: Colors.orangeAccent,
                                     fontSize: 11,
@@ -1927,7 +1872,7 @@ class _AdminScreenState extends State<AdminScreen>
                           rawStatus == 'rejectedByCourier'
                               ? '⚠️ المندوب السابق رفض الطلب — أعد تعيين مندوب جديد:'
                               : isCourierPriced
-                                  ? '⚙️ حدد رسوم التوصيل وعيّن المندوب (سعر المنتجات سيُدخله المندوب):'
+                                  ? '⚙️ حدد رسوم التوصيل وعيّن المندوب (سعر المنتجات سيُدخله المندوب ثم يُرسل للعميل):'
                                   : '⚙️ تسعير الطلب وتعيين المندوب:',
                           style: const TextStyle(
                               color: Colors.amber,
@@ -2035,9 +1980,10 @@ class _AdminScreenState extends State<AdminScreen>
                                       orderId, fee, selectedCourier);
                                   if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                            content: Text(
-                                                'تم إرسال التسعير وتعيين المندوب بنجاح ✅')));
+                                        SnackBar(
+                                            content: Text(isCourierPriced
+                                                ? 'تم تحديد رسوم التوصيل وإسناد الطلب للمندوب لتسعير المنتجات ✅'
+                                                : 'تم إرسال التسعير وتعيين المندوب بنجاح ✅')));
                                   }
                                 } catch (e) {
                                   if (context.mounted) {
@@ -2065,7 +2011,7 @@ class _AdminScreenState extends State<AdminScreen>
                                 rawStatus == 'rejectedByCourier'
                                     ? 'إعادة تعيين المندوب وإرسال الطلب 🚀'
                                     : isCourierPriced
-                                        ? 'إرسال رسوم التوصيل وتعيين المندوب لتسعير المنتجات 🚀'
+                                        ? 'تحديد رسوم التوصيل وإسناد المندوب للتسعير 🚀'
                                         : 'إرسال التسعير وتعيين المندوب 🚀',
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold)),
