@@ -22,14 +22,24 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   LatLng? _courierPosition;
   LatLng _customerPosition =
       const LatLng(13.5795, 44.0209); // مركز تعز الافتراضي
+  bool _hasCustomCustomerCoords = false;
+  bool _followCourier = true;
+  bool _hasFittedInitialBounds = false;
+
   RealtimeChannel? _orderChannel;
   RealtimeChannel? _locationChannel;
+  Timer? _locationPollTimer;
+
+  Map<String, dynamic>? _fetchedOrderFallback;
+  bool _isFetchingOrder = false;
+
   Map<String, dynamic>? _restaurantRatingData;
   Map<String, dynamic>? _courierRatingData;
   bool _isLoadingRatings = false;
   bool _isSubmittingOrderAction = false;
   String? _lastObservedStatus;
   String? _lastObservedCourier;
+  String? _lastObservedCourierId;
 
   @override
   void initState() {
@@ -47,24 +57,76 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           sourceOrder = Map<String, dynamic>.from(found.first);
         }
       }
-      _lastObservedStatus = sourceOrder?['status']?.toString().trim();
-      _lastObservedCourier =
-          sourceOrder?['assigned_courier']?.toString().trim();
-      _extractCustomerCoordinates(sourceOrder);
+
+      if (sourceOrder != null) {
+        _applyInitialOrderSnapshot(sourceOrder);
+      } else {
+        unawaited(_fetchOrderFromSupabase(targetId));
+      }
+
       _subscribeToOrderUpdates(targetId);
-      _fetchOrderRatings(targetId);
-      final appState = context.read<AppState>();
-      final isAdminOrCourier =
-          appState.isAdminLoggedIn || appState.currentCourier != null;
-      final initStatus = _lastObservedStatus ?? '';
-      final isActivePhase = initStatus == 'onTheWay' ||
-          initStatus == 'on_the_way' ||
-          initStatus == 'arrivedToCustomer' ||
-          initStatus == 'arrived';
-      final initialCourier =
-          sourceOrder?['assigned_courier']?.toString().trim() ?? '';
-      if ((isAdminOrCourier || isActivePhase) && initialCourier.isNotEmpty) {
-        unawaited(_fetchAndListenCourierLocation(initialCourier));
+      unawaited(_fetchOrderRatings(targetId));
+    }
+  }
+
+  void _applyInitialOrderSnapshot(Map<String, dynamic> sourceOrder) {
+    _lastObservedStatus = sourceOrder['status']?.toString().trim();
+    _lastObservedCourier =
+        sourceOrder['assigned_courier']?.toString().trim();
+    _lastObservedCourierId = sourceOrder['courier_id']?.toString().trim();
+    _extractCustomerCoordinates(sourceOrder);
+
+    final appState = context.read<AppState>();
+    final isAdminOrCourier =
+        appState.isAdminLoggedIn || appState.currentCourier != null;
+    final initStatus = _lastObservedStatus ?? '';
+    final isActivePhase = _isDeliveryTrackingStatus(initStatus);
+    final initialCourier = _lastObservedCourier ?? '';
+    final initialCourierId = _lastObservedCourierId ?? '';
+
+    if ((isAdminOrCourier || isActivePhase) &&
+        (initialCourier.isNotEmpty || initialCourierId.isNotEmpty)) {
+      unawaited(_fetchAndListenCourierLocation(
+        courierNameOrId:
+            initialCourierId.isNotEmpty ? initialCourierId : initialCourier,
+        courierId: initialCourierId,
+        courierName: initialCourier,
+      ));
+    }
+  }
+
+  bool _isDeliveryTrackingStatus(String status) {
+    return status == 'onTheWay' ||
+        status == 'on_the_way' ||
+        status == 'arrivedToCustomer' ||
+        status == 'arrived';
+  }
+
+  Future<void> _fetchOrderFromSupabase(String orderId) async {
+    if (mounted) {
+      setState(() => _isFetchingOrder = true);
+    }
+    try {
+      final row = await Supabase.instance.client
+          .from('orders')
+          .select()
+          .eq('id', orderId)
+          .maybeSingle();
+
+      if (row != null && mounted) {
+        final orderMap = Map<String, dynamic>.from(row);
+        setState(() {
+          _fetchedOrderFallback = orderMap;
+          _isFetchingOrder = false;
+        });
+        _applyInitialOrderSnapshot(orderMap);
+      } else if (mounted) {
+        setState(() => _isFetchingOrder = false);
+      }
+    } catch (e) {
+      debugPrint('تعذر جلب بيانات الطلب من السيرفر: $e');
+      if (mounted) {
+        setState(() => _isFetchingOrder = false);
       }
     }
   }
@@ -77,6 +139,33 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         _mapController.move(point, zoom);
       } catch (e) {
         debugPrint('تعذر تحريك الخريطة حالياً: $e');
+      }
+    });
+  }
+
+  void _fitCustomerAndCourierBounds() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        if (_courierPosition != null && _hasCustomCustomerCoords) {
+          final bounds = LatLngBounds.fromPoints([
+            _courierPosition!,
+            _customerPosition,
+          ]);
+          _mapController.fitCamera(
+            CameraFit.bounds(
+              bounds: bounds,
+              padding: const EdgeInsets.all(55),
+            ),
+          );
+        } else if (_courierPosition != null) {
+          _mapController.move(_courierPosition!, 16.5);
+        } else {
+          _mapController.move(_customerPosition, 16.5);
+        }
+      } catch (e) {
+        debugPrint('تعذر توسيط الخريطة: $e');
       }
     });
   }
@@ -119,16 +208,53 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
+  LatLng? _parseLatLngFromText(String text) {
+    if (text.isEmpty) return null;
+    final matches = RegExp(
+      r'\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)',
+    ).allMatches(text).toList();
+    if (matches.isEmpty) return null;
+
+    // استخدام آخر زوج إحداثيات صالح (يمثل موقع التسليم في طلبات "وصل لي" أو الإحداثيات المعتمدة)
+    for (final match in matches.reversed) {
+      final lat = double.tryParse(match.group(1) ?? '');
+      final lng = double.tryParse(match.group(2) ?? '');
+      if (lat != null &&
+          lng != null &&
+          (lat != 0.0 || lng != 0.0) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180) {
+        return LatLng(lat, lng);
+      }
+    }
+    return null;
+  }
+
   void _extractCustomerCoordinates(Map<String, dynamic>? order) {
     if (order == null) return;
     final String address = order['address']?.toString() ?? '';
+    final String itemsDesc = (order['items_description'] ??
+            order['items_desc'] ??
+            order['itemsDesc'] ??
+            '')
+        .toString();
+
     try {
       final latVal = double.tryParse(order['lat']?.toString() ?? '') ??
-          double.tryParse(order['latitude']?.toString() ?? '');
+          double.tryParse(order['latitude']?.toString() ?? '') ??
+          double.tryParse(order['customer_lat']?.toString() ?? '') ??
+          double.tryParse(order['delivery_lat']?.toString() ?? '');
       final lngVal = double.tryParse(order['lng']?.toString() ?? '') ??
-          double.tryParse(order['longitude']?.toString() ?? '');
+          double.tryParse(order['lon']?.toString() ?? '') ??
+          double.tryParse(order['longitude']?.toString() ?? '') ??
+          double.tryParse(order['customer_lng']?.toString() ?? '') ??
+          double.tryParse(order['delivery_lng']?.toString() ?? '');
+
       if (latVal != null &&
           lngVal != null &&
+          (latVal != 0.0 || lngVal != 0.0) &&
           latVal >= -90 &&
           latVal <= 90 &&
           lngVal >= -180 &&
@@ -136,30 +262,19 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         if (mounted) {
           setState(() {
             _customerPosition = LatLng(latVal, lngVal);
+            _hasCustomCustomerCoords = true;
           });
         }
         return;
       }
-      if (address.contains('(') && address.contains(')')) {
-        final coordsPart =
-            address.substring(address.indexOf('(') + 1, address.indexOf(')'));
-        final parts = coordsPart.split(',');
-        if (parts.length >= 2) {
-          final lat = double.tryParse(parts[0].trim());
-          final lng = double.tryParse(parts[1].trim());
-          if (lat != null &&
-              lng != null &&
-              lat >= -90 &&
-              lat <= 90 &&
-              lng >= -180 &&
-              lng <= 180) {
-            if (mounted) {
-              setState(() {
-                _customerPosition = LatLng(lat, lng);
-              });
-            }
-          }
-        }
+
+      final parsedPoint =
+          _parseLatLngFromText(address) ?? _parseLatLngFromText(itemsDesc);
+      if (parsedPoint != null && mounted) {
+        setState(() {
+          _customerPosition = parsedPoint;
+          _hasCustomCustomerCoords = true;
+        });
       }
     } catch (e) {
       debugPrint('استخدام موقع تعز الافتراضي: $e');
@@ -168,17 +283,26 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
 
   void _handleOrderRealtimePayload(Map<String, dynamic> record) {
     if (record.isEmpty || !mounted) return;
+    _fetchedOrderFallback = Map<String, dynamic>.from(record);
+
     final nextStatus = record['status']?.toString().trim();
     final nextCourier = record['assigned_courier']?.toString().trim() ?? '';
+    final nextCourierId = record['courier_id']?.toString().trim() ?? '';
+
     final statusChanged = nextStatus != null &&
         nextStatus.isNotEmpty &&
         nextStatus != _lastObservedStatus;
     final courierChanged =
-        nextCourier.isNotEmpty && nextCourier != _lastObservedCourier;
+        (nextCourier.isNotEmpty && nextCourier != _lastObservedCourier) ||
+            (nextCourierId.isNotEmpty &&
+                nextCourierId != _lastObservedCourierId);
 
     _lastObservedStatus = nextStatus;
     if (nextCourier.isNotEmpty) {
       _lastObservedCourier = nextCourier;
+    }
+    if (nextCourierId.isNotEmpty) {
+      _lastObservedCourierId = nextCourierId;
     }
 
     _extractCustomerCoordinates(record);
@@ -193,14 +317,18 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final appState = context.read<AppState>();
     final isAdminOrCourier =
         appState.isAdminLoggedIn || appState.currentCourier != null;
-    final isActivePhase = nextStatus == 'onTheWay' ||
-        nextStatus == 'on_the_way' ||
-        nextStatus == 'arrivedToCustomer' ||
-        nextStatus == 'arrived';
+    final isActivePhase = _isDeliveryTrackingStatus(nextStatus ?? '');
+    final effectiveCourier =
+        nextCourierId.isNotEmpty ? nextCourierId : nextCourier;
+
     if ((isAdminOrCourier || isActivePhase) &&
-        nextCourier.isNotEmpty &&
+        effectiveCourier.isNotEmpty &&
         (_locationChannel == null || courierChanged)) {
-      unawaited(_fetchAndListenCourierLocation(nextCourier));
+      unawaited(_fetchAndListenCourierLocation(
+        courierNameOrId: effectiveCourier,
+        courierId: nextCourierId,
+        courierName: nextCourier,
+      ));
     }
 
     if (mounted) {
@@ -227,86 +355,211 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         .subscribe();
   }
 
-  String _resolveCourierLocationKey(String courierNameOrId) {
-    final trimmed = courierNameOrId.trim();
-    if (!mounted) return trimmed;
-    final appState = context.read<AppState>();
-    for (final c in appState.couriers) {
-      final name = c['name']?.toString().trim() ?? '';
-      final id = c['id']?.toString().trim() ?? '';
-      if (name.toLowerCase() == trimmed.toLowerCase() || id == trimmed) {
-        return id.isNotEmpty ? id : name;
-      }
+  Set<String> _buildCourierCandidateKeys({
+    required String courierNameOrId,
+    String? courierId,
+    String? courierName,
+  }) {
+    final keys = <String>{};
+    void addKey(String? val) {
+      final t = val?.trim() ?? '';
+      if (t.isNotEmpty) keys.add(t);
     }
-    return trimmed;
-  }
 
-  Future<void> _fetchAndListenCourierLocation(String courierNameOrId) async {
-    try {
-      final resolvedKey = _resolveCourierLocationKey(courierNameOrId);
-      final keysToCheck = {courierNameOrId.trim(), resolvedKey}
-          .where((k) => k.isNotEmpty)
-          .toList();
-      Map<String, dynamic>? foundRow;
-      String activeChannelKey =
-          resolvedKey.isNotEmpty ? resolvedKey : courierNameOrId.trim();
-      for (final key in keysToCheck) {
-        final res = await Supabase.instance.client
-            .from('courier_locations')
-            .select('courier_id, latitude, longitude, updated_at')
-            .eq('courier_id', key)
-            .maybeSingle();
-        if (res != null &&
-            res['latitude'] != null &&
-            res['longitude'] != null) {
-          foundRow = Map<String, dynamic>.from(res);
-          activeChannelKey = key;
-          break;
+    addKey(courierNameOrId);
+    addKey(courierId);
+    addKey(courierName);
+
+    if (mounted) {
+      final appState = context.read<AppState>();
+      for (final c in appState.couriers) {
+        final name = c['name']?.toString().trim() ?? '';
+        final id = c['id']?.toString().trim() ?? '';
+        final phone = c['phone']?.toString().trim() ?? '';
+        final matchesAny = keys.any(
+          (k) =>
+              k.toLowerCase() == name.toLowerCase() ||
+              k == id ||
+              (phone.isNotEmpty && k == phone),
+        );
+        if (matchesAny) {
+          addKey(id);
+          addKey(name);
+          addKey(phone);
         }
       }
-      if (foundRow != null && mounted) {
-        final lat = (foundRow['latitude'] as num).toDouble();
-        final lng = (foundRow['longitude'] as num).toDouble();
-        final pos = LatLng(lat, lng);
+    }
+    return keys;
+  }
+
+  LatLng? _extractCourierLatLngFromRow(Map<String, dynamic> row) {
+    final rawLat = row['latitude'] ?? row['lat'];
+    final rawLng = row['longitude'] ?? row['lng'] ?? row['lon'];
+    final lat = double.tryParse(rawLat?.toString() ?? '');
+    final lng = double.tryParse(rawLng?.toString() ?? '');
+    if (lat != null &&
+        lng != null &&
+        (lat != 0.0 || lng != 0.0) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lng >= -180 &&
+        lng <= 180) {
+      return LatLng(lat, lng);
+    }
+    return null;
+  }
+
+  Future<void> _fetchCourierRowOnce({
+    required String orderId,
+    required Set<String> candidateKeys,
+  }) async {
+    Map<String, dynamic>? foundRow;
+
+    // 1) البحث أولاً برقم الطلب في جدول courier_locations إن وجد
+    if (orderId.isNotEmpty) {
+      try {
+        final byOrder = await Supabase.instance.client
+            .from('courier_locations')
+            .select()
+            .eq('order_id', orderId)
+            .limit(1);
+        if (byOrder.isNotEmpty) {
+          foundRow = Map<String, dynamic>.from(byOrder.first);
+        }
+      } catch (_) {}
+    }
+
+    // 2) البحث بمعرف المندوب أو اسمه في جدول courier_locations
+    if (foundRow == null) {
+      for (final key in candidateKeys) {
+        try {
+          final res = await Supabase.instance.client
+              .from('courier_locations')
+              .select()
+              .eq('courier_id', key)
+              .limit(1);
+          if (res.isNotEmpty) {
+            final row = Map<String, dynamic>.from(res.first);
+            if (_extractCourierLatLngFromRow(row) != null) {
+              foundRow = row;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (foundRow != null && mounted) {
+      final pos = _extractCourierLatLngFromRow(foundRow);
+      if (pos != null) {
+        final isFirstFix = _courierPosition == null;
         setState(() {
           _courierPosition = pos;
         });
-        safeMoveMapTo(pos, 16.5);
+        if (isFirstFix && !_hasFittedInitialBounds) {
+          _hasFittedInitialBounds = true;
+          _fitCustomerAndCourierBounds();
+        } else if (_followCourier) {
+          safeMoveMapTo(pos, 16.5);
+        }
       }
+    }
+  }
+
+  Future<void> _fetchAndListenCourierLocation({
+    required String courierNameOrId,
+    String? courierId,
+    String? courierName,
+  }) async {
+    try {
+      final String targetOrderId =
+          (widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '')
+              .trim();
+      final candidateKeys = _buildCourierCandidateKeys(
+        courierNameOrId: courierNameOrId,
+        courierId: courierId,
+        courierName: courierName,
+      );
+
+      await _fetchCourierRowOnce(
+        orderId: targetOrderId,
+        candidateKeys: candidateKeys,
+      );
+
       if (_locationChannel != null) {
         await Supabase.instance.client.removeChannel(_locationChannel!);
+        _locationChannel = null;
       }
+
+      final channelKey = targetOrderId.isNotEmpty
+          ? 'order_$targetOrderId'
+          : (candidateKeys.isNotEmpty ? candidateKeys.first : 'live');
+
       _locationChannel = Supabase.instance.client
-          .channel('public:courier_locations:courier_id=eq.$activeChannelKey')
+          .channel('public:courier_locations:$channelKey')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'courier_locations',
-            filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'courier_id',
-              value: activeChannelKey,
-            ),
             callback: (payload) {
               final newData = payload.newRecord;
-              if (newData.isNotEmpty &&
-                  newData['latitude'] != null &&
-                  newData['longitude'] != null &&
-                  mounted) {
-                final lat = (newData['latitude'] as num).toDouble();
-                final lng = (newData['longitude'] as num).toDouble();
-                final nextPos = LatLng(lat, lng);
-                setState(() {
-                  _courierPosition = nextPos;
-                });
-                safeMoveMapTo(nextPos, 17.0);
+              if (newData.isEmpty || !mounted) return;
+
+              final recOrderId = newData['order_id']?.toString().trim() ?? '';
+              final recCourierId =
+                  newData['courier_id']?.toString().trim() ?? '';
+
+              final matchesOrder =
+                  targetOrderId.isNotEmpty && recOrderId == targetOrderId;
+              final matchesCourier = candidateKeys.any(
+                (k) => k.toLowerCase() == recCourierId.toLowerCase(),
+              );
+
+              if (matchesOrder || matchesCourier) {
+                final nextPos = _extractCourierLatLngFromRow(newData);
+                if (nextPos != null) {
+                  final isFirstFix = _courierPosition == null;
+                  setState(() {
+                    _courierPosition = nextPos;
+                  });
+                  if (isFirstFix && !_hasFittedInitialBounds) {
+                    _hasFittedInitialBounds = true;
+                    _fitCustomerAndCourierBounds();
+                  } else if (_followCourier) {
+                    safeMoveMapTo(nextPos, 17.0);
+                  }
+                }
               }
             },
           )
           .subscribe();
+
+      _locationPollTimer?.cancel();
+      _locationPollTimer = Timer.periodic(
+        const Duration(seconds: 6),
+        (_) => unawaited(
+          _fetchCourierRowOnce(
+            orderId: targetOrderId,
+            candidateKeys: candidateKeys,
+          ),
+        ),
+      );
     } catch (e) {
       debugPrint('خطأ في متابعة موقع المندوب: $e');
     }
+  }
+
+  String _formatDistanceToCourier() {
+    if (_courierPosition == null) return '';
+    final meters = const Distance().as(
+      LengthUnit.Meter,
+      _courierPosition!,
+      _customerPosition,
+    );
+    if (meters < 1000) {
+      return '${meters.round()} م';
+    }
+    return '${(meters / 1000).toStringAsFixed(1)} كم';
   }
 
   Future<void> _handleCustomerPricingDecision(
@@ -784,12 +1037,14 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
 
   @override
   void dispose() {
+    _locationPollTimer?.cancel();
     if (_orderChannel != null) {
       unawaited(Supabase.instance.client.removeChannel(_orderChannel!));
     }
     if (_locationChannel != null) {
       unawaited(Supabase.instance.client.removeChannel(_locationChannel!));
     }
+    _mapController.dispose();
     super.dispose();
   }
 
@@ -800,8 +1055,27 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '';
     final order = appState.orders.firstWhere(
       (o) => o['id'].toString() == targetId,
-      orElse: () => widget.orderMap ?? {},
+      orElse: () => _fetchedOrderFallback ?? widget.orderMap ?? {},
     );
+
+    if (order.isEmpty && _isFetchingOrder) {
+      return Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: const Color(0xFF121212),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF1E1E1E),
+            title:
+                const Text('تتبع الطلب', style: TextStyle(color: Colors.amber)),
+            iconTheme: const IconThemeData(color: Colors.amber),
+          ),
+          body: const Center(
+            child: CircularProgressIndicator(color: Colors.amber),
+          ),
+        ),
+      );
+    }
+
     if (order.isEmpty) {
       return Directionality(
         textDirection: TextDirection.rtl,
@@ -820,6 +1094,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         ),
       );
     }
+
     final String rawStatus =
         order['status']?.toString().trim() ?? 'waitingForPricing';
     final int currentStep = _stepFromStatus(rawStatus);
@@ -838,10 +1113,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         order['assigned_courier']?.toString() ?? 'مندوب عام';
     final bool isManagerOrCourier =
         appState.isAdminLoggedIn || appState.currentCourier != null;
-    final bool isActiveDeliveryPhase = rawStatus == 'onTheWay' ||
-        rawStatus == 'on_the_way' ||
-        rawStatus == 'arrivedToCustomer' ||
-        rawStatus == 'arrived';
+    final bool isActiveDeliveryPhase = _isDeliveryTrackingStatus(rawStatus);
     final bool canShowLiveMap = isManagerOrCourier || isActiveDeliveryPhase;
     final bool isAdminInitialPricing = rawStatus == 'pricingSentToCustomer' ||
         rawStatus == 'pricing_sent_to_customer';
@@ -850,9 +1122,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             rawStatus == 'final_pricing_sent_to_customer';
     final String areaDisplay =
         (order['address']?.toString().trim().isNotEmpty == true)
-            ? order['address'].toString().trim()
+            ? order['address']
+                .toString()
+                .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+                .trim()
             : 'تعز';
     final String formattedItems = _formatItemsDescription(order);
+    final String distanceToCourier = _formatDistanceToCourier();
     final double? restaurantRatingVal = _restaurantRatingData != null
         ? double.tryParse(_restaurantRatingData!['rating']?.toString() ?? '')
         : null;
@@ -948,7 +1224,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
               const SizedBox(height: 16),
               if (canShowLiveMap) ...[
                 Container(
-                  height: 250,
+                  height: 280,
                   decoration: BoxDecoration(
                     color: const Color(0xFF1E1E1E),
                     borderRadius: BorderRadius.circular(20),
@@ -963,6 +1239,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                         options: MapOptions(
                           initialCenter: _courierPosition ?? _customerPosition,
                           initialZoom: 16.0,
+                          onPositionChanged: (camera, hasGesture) {
+                            if (hasGesture && _followCourier) {
+                              setState(() => _followCourier = false);
+                            }
+                          },
                         ),
                         children: [
                           TileLayer(
@@ -975,33 +1256,97 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                             maxZoom: 19,
                             errorTileCallback: (tile, error, stackTrace) {},
                           ),
+                          if (_courierPosition != null)
+                            PolylineLayer(
+                              polylines: [
+                                Polyline(
+                                  points: [
+                                    _courierPosition!,
+                                    _customerPosition,
+                                  ],
+                                  color: Colors.amber.withOpacity(0.85),
+                                  strokeWidth: 3.5,
+                                ),
+                              ],
+                            ),
                           MarkerLayer(
                             markers: [
                               Marker(
                                 point: _customerPosition,
-                                width: 45,
-                                height: 45,
-                                child: const Icon(Icons.location_pin,
-                                    color: Colors.redAccent, size: 42),
+                                width: 105,
+                                height: 68,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.redAccent,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: const Text(
+                                        'موقع العميل',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    const Icon(Icons.location_pin,
+                                        color: Colors.redAccent, size: 40),
+                                  ],
+                                ),
                               ),
                               if (_courierPosition != null)
                                 Marker(
                                   point: _courierPosition!,
-                                  width: 50,
-                                  height: 50,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: Colors.amber,
-                                      shape: BoxShape.circle,
-                                      boxShadow: [
-                                        BoxShadow(
-                                            color:
-                                                Colors.black.withOpacity(0.5),
-                                            blurRadius: 8)
-                                      ],
-                                    ),
-                                    child: const Icon(Icons.two_wheeler_rounded,
-                                        color: Colors.black, size: 26),
+                                  width: 110,
+                                  height: 74,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black87,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                              color: Colors.greenAccent),
+                                        ),
+                                        child: Text(
+                                          courierName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.greenAccent,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Container(
+                                        padding: const EdgeInsets.all(7),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber,
+                                          shape: BoxShape.circle,
+                                          boxShadow: [
+                                            BoxShadow(
+                                                color: Colors.black
+                                                    .withOpacity(0.5),
+                                                blurRadius: 8)
+                                          ],
+                                        ),
+                                        child: const Icon(
+                                            Icons.two_wheeler_rounded,
+                                            color: Colors.black,
+                                            size: 24),
+                                      ),
+                                    ],
                                   ),
                                 ),
                             ],
@@ -1011,17 +1356,17 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                       Positioned(
                         top: 10,
                         right: 10,
+                        left: 10,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.black.withOpacity(0.75),
+                            color: Colors.black.withOpacity(0.8),
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                                 color: Colors.amber.withOpacity(0.5)),
                           ),
                           child: Row(
-                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
                                 _courierPosition != null
@@ -1033,17 +1378,72 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                                 size: 15,
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                _courierPosition != null
-                                    ? 'تتبع حي للمندوب ($courierName) •$areaDisplay'
-                                    : 'بانتظار إشارة موقع المندوب ($courierName) •$areaDisplay',
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold),
+                              Expanded(
+                                child: Text(
+                                  _courierPosition != null
+                                      ? (distanceToCourier.isNotEmpty
+                                          ? 'تتبع حي ($courierName) • المسافة: $distanceToCourier'
+                                          : 'تتبع حي للمندوب ($courierName) • $areaDisplay')
+                                      : 'بانتظار إشارة موقع المندوب ($courierName) • $areaDisplay',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold),
+                                ),
                               ),
                             ],
                           ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 10,
+                        left: 10,
+                        right: 10,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            if (_courierPosition != null) ...[
+                              _buildMapOverlayChip(
+                                icon: _followCourier
+                                    ? Icons.my_location
+                                    : Icons.location_searching,
+                                label:
+                                    _followCourier ? 'متابعة حية' : 'تتبع المندوب',
+                                active: _followCourier,
+                                onTap: () {
+                                  setState(() {
+                                    _followCourier = !_followCourier;
+                                  });
+                                  if (_followCourier &&
+                                      _courierPosition != null) {
+                                    safeMoveMapTo(_courierPosition!, 16.8);
+                                  }
+                                },
+                              ),
+                              const SizedBox(width: 6),
+                              _buildMapOverlayChip(
+                                icon: Icons.zoom_out_map_rounded,
+                                label: 'إظهار الطرفين',
+                                active: false,
+                                onTap: () {
+                                  setState(() => _followCourier = false);
+                                  _fitCustomerAndCourierBounds();
+                                },
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            _buildMapOverlayChip(
+                              icon: Icons.person_pin_circle,
+                              label: 'موقع العميل',
+                              active: false,
+                              onTap: () {
+                                setState(() => _followCourier = false);
+                                safeMoveMapTo(_customerPosition, 16.5);
+                              },
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -1329,6 +1729,46 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMapOverlayChip({
+    required IconData icon,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? Colors.amber : Colors.black.withOpacity(0.82),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? Colors.amber : Colors.amber.withOpacity(0.45),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: active ? Colors.black : Colors.amber,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? Colors.black : Colors.white,
+                fontSize: 10.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
         ),
       ),
     );
