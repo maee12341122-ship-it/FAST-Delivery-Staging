@@ -111,6 +111,7 @@ class FcmPushService {
   static bool _openedListenersAttached = false;
   static bool _refreshListenerAttached = false;
   static Future<void>? _initFuture;
+  static Future<String?>? _tokenInFlightFuture;
   static void Function(Map<String, dynamic> payload)? _onTapCallback;
   static void Function(Map<String, dynamic> messageData)? _onForegroundMessage;
   static void Function(String rawPayload)? _onLocalPayloadTap;
@@ -202,6 +203,9 @@ class FcmPushService {
         }
         _firebaseReady = Firebase.apps.isNotEmpty;
       } catch (e) {
+        if (Firebase.apps.isNotEmpty) {
+          _firebaseReady = true;
+        }
         debugPrint('FCM Firebase.initializeApp error: $e');
       } finally {
         _initFuture = null;
@@ -475,30 +479,45 @@ class FcmPushService {
   }
 
   static Future<String?> getTokenSafe({int retries = 3}) async {
-    await _ensureFirebaseInitialized();
-    await requestPermissionSafe();
+    if (_cachedToken != null && _cachedToken!.trim().isNotEmpty) {
+      return _cachedToken;
+    }
+    if (_tokenInFlightFuture != null) {
+      return await _tokenInFlightFuture;
+    }
 
-    for (int attempt = 1; attempt <= retries; attempt++) {
-      try {
-        final token = await FirebaseMessaging.instance.getToken();
-        if (token != null && token.trim().isNotEmpty) {
-          _cachedToken = token.trim();
-          debugPrint('FCM Token obtained (attempt $attempt): $_cachedToken');
-          return _cachedToken;
+    _tokenInFlightFuture = () async {
+      await _ensureFirebaseInitialized();
+      await requestPermissionSafe();
+
+      for (int attempt = 1; attempt <= retries; attempt++) {
+        try {
+          final token = await FirebaseMessaging.instance.getToken();
+          if (token != null && token.trim().isNotEmpty) {
+            _cachedToken = token.trim();
+            debugPrint('FCM Token obtained (attempt $attempt): $_cachedToken');
+            return _cachedToken;
+          }
+          debugPrint('FCM getToken returned null/empty on attempt $attempt');
+        } catch (e) {
+          debugPrint('FCM getToken attempt $attempt failed: $e');
         }
-        debugPrint('FCM getToken returned null/empty on attempt $attempt');
-      } catch (e) {
-        debugPrint('FCM getToken attempt $attempt failed: $e');
+        if (attempt < retries) {
+          await Future.delayed(Duration(seconds: attempt * 2));
+        }
       }
-      if (attempt < retries) {
-        await Future.delayed(Duration(seconds: attempt * 2));
-      }
-    }
 
-    if (_cachedToken == null || _cachedToken!.isEmpty) {
-      debugPrint('FCM final token is still null/empty after $retries attempts');
+      if (_cachedToken == null || _cachedToken!.isEmpty) {
+        debugPrint('FCM final token is still null/empty after $retries attempts');
+      }
+      return _cachedToken;
+    }();
+
+    try {
+      return await _tokenInFlightFuture;
+    } finally {
+      _tokenInFlightFuture = null;
     }
-    return _cachedToken;
   }
 
   static String _normalizePhoneDigits(String phone) {
