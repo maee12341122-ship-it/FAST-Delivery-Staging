@@ -108,14 +108,17 @@ class FcmPushService {
       (_, ts) => now.difference(ts).inSeconds > 45,
     );
 
-    final title =
-        (message.notification?.title ?? message.data['title'] ?? '').toString().trim();
-    final body =
-        (message.notification?.body ?? message.data['body'] ?? '').toString().trim();
-    final orderId = (message.data['order_id'] ?? '').toString().trim();
-    final role = (message.data['recipient_role'] ?? message.data['recipient_type'] ?? '')
+    final title = (message.notification?.title ?? message.data['title'] ?? '')
         .toString()
         .trim();
+    final body = (message.notification?.body ?? message.data['body'] ?? '')
+        .toString()
+        .trim();
+    final orderId = (message.data['order_id'] ?? '').toString().trim();
+    final role =
+        (message.data['recipient_role'] ?? message.data['recipient_type'] ?? '')
+            .toString()
+            .trim();
 
     final contentKey = 'content|$role|$orderId|$title|$body';
     if (contentKey.replaceAll('|', '').isNotEmpty &&
