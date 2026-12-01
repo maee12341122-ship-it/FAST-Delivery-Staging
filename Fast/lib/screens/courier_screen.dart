@@ -26,6 +26,7 @@ class _CourierScreenState extends State<CourierScreen> {
   final Set<String> _pickedUpWassalliOrderIds = {};
   String? _lastSyncedCourierKey;
   bool? _lastSyncedBusyState;
+  bool _availabilitySyncScheduled = false;
 
   @override
   void initState() {
@@ -148,12 +149,18 @@ class _CourierScreenState extends State<CourierScreen> {
 
     const locationSettings = LocationSettings(
       accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 5,
+      distanceFilter: 15,
     );
 
+    DateTime? lastUploadAt;
     _locationSubscription =
         Geolocator.getPositionStream(locationSettings: locationSettings)
             .listen((Position position) async {
+      final now = DateTime.now();
+      if (lastUploadAt != null && now.difference(lastUploadAt!).inSeconds < 6) {
+        return;
+      }
+      lastUploadAt = now;
       try {
         await Supabase.instance.client.from('courier_locations').upsert({
           'courier_id': courierId,
@@ -175,6 +182,27 @@ class _CourierScreenState extends State<CourierScreen> {
           status == 'onTheWay' ||
           status == 'arrivedToCustomer' ||
           status == 'arrived';
+    });
+  }
+
+  void _scheduleAvailabilitySync(
+    AppState appState,
+    Map<String, dynamic> courier,
+    bool isBusy,
+  ) {
+    final courierKey =
+        (courier['id'] ?? courier['name'] ?? '').toString().trim();
+    if (courierKey.isEmpty) return;
+    if (_lastSyncedCourierKey == courierKey && _lastSyncedBusyState == isBusy) {
+      return;
+    }
+    if (_availabilitySyncScheduled) return;
+    _availabilitySyncScheduled = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _availabilitySyncScheduled = false;
+      if (!mounted) return;
+      _syncCourierAvailabilityState(appState, courier, isBusy);
     });
   }
 
@@ -314,13 +342,11 @@ class _CourierScreenState extends State<CourierScreen> {
     }
   }
 
-  /// التحقق مما إذا كان الطلب يحتوي على منتجات غير مسعّرة (سواء كان كلياً أو طلباً مزدوجاً: مطعم + صيدلية/بقالة)
   bool _hasUnpricedItems(AppState appState, Map order) {
     if (_isWassalliServiceOrder(order)) return false;
     return appState.orderHasUnpricedItems(order);
   }
 
-  /// هل الطلب يحتاج إلى إدخال سعر المنتجات غير المسعّرة وإرساله للعميل؟
   bool _needsProductsPricing(
     AppState appState,
     Map order,
@@ -354,7 +380,6 @@ class _CourierScreenState extends State<CourierScreen> {
     return false;
   }
 
-  /// نافذة إدخال/تعديل سعر المنتجات غير المسعّرة وجمعه فوق المنتجات المسعّرة مسبقاً
   Future<void> _showProductsPricingDialog(
     BuildContext context,
     AppState appState,
@@ -1177,11 +1202,7 @@ class _CourierScreenState extends State<CourierScreen> {
     }).toList();
 
     final bool isBusy = _isCourierBusyFromOrders(myOrders);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _syncCourierAvailabilityState(appState, courier, isBusy);
-      }
-    });
+    _scheduleAvailabilitySync(appState, courier, isBusy);
 
     final completedOrders = myOrders.where((o) {
       return o['status']?.toString().trim() == 'delivered';
