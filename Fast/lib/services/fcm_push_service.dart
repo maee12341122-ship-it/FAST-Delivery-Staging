@@ -17,6 +17,15 @@ const AndroidNotificationChannel kFastHighImportanceChannel =
   enableVibration: true,
 );
 
+int _stableNotificationIdFromKey(String key) {
+  var hash = 0x811c9dc5;
+  for (final codeUnit in key.codeUnits) {
+    hash ^= codeUnit;
+    hash = (hash * 0x01000193) & 0x7fffffff;
+  }
+  return hash == 0 ? 1 : hash;
+}
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
@@ -33,6 +42,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       final body = (message.data['body'] ?? message.data['message'] ?? '')
           .toString()
           .trim();
+      final orderId =
+          (message.data['order_id'] ?? message.data['chat_id'] ?? '')
+              .toString()
+              .trim();
+      final eventType =
+          (message.data['event_type'] ?? message.data['type'] ?? '')
+              .toString()
+              .trim();
 
       if (title.isNotEmpty || body.isNotEmpty) {
         final plugin = FlutterLocalNotificationsPlugin();
@@ -46,8 +63,11 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         await androidPlugin
             ?.createNotificationChannel(kFastHighImportanceChannel);
 
+        final dedupeKey = 'bg|$eventType|$orderId|$title|$body';
+        final notifId = _stableNotificationIdFromKey(dedupeKey);
+
         await plugin.show(
-          DateTime.now().microsecondsSinceEpoch % 2147483647,
+          notifId,
           title.isNotEmpty ? title : 'إشعار جديد 🔔',
           body,
           NotificationDetails(
@@ -60,6 +80,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
               priority: Priority.high,
               playSound: true,
               enableVibration: true,
+              tag: dedupeKey,
             ),
           ),
           payload: jsonEncode(message.data),
@@ -95,6 +116,7 @@ class FcmPushService {
   static void Function(String rawPayload)? _onLocalPayloadTap;
   static final Map<String, DateTime> _recentMessageTimestamps =
       <String, DateTime>{};
+  static final Set<String> _handledOpenedMessageKeys = <String>{};
 
   static void setForegroundMessageHandler(
     void Function(Map<String, dynamic> messageData)? handler,
@@ -102,41 +124,67 @@ class FcmPushService {
     _onForegroundMessage = handler;
   }
 
-  static bool _isDuplicateIncomingMessage(RemoteMessage message) {
+  static String _buildMessageDedupeKey(RemoteMessage message) {
+    final title =
+        (message.notification?.title ?? message.data['title'] ?? '')
+            .toString()
+            .trim();
+    final body =
+        (message.notification?.body ??
+                message.data['body'] ??
+                message.data['message'] ??
+                '')
+            .toString()
+            .trim();
+    final orderId =
+        (message.data['order_id'] ?? message.data['chat_id'] ?? '')
+            .toString()
+            .trim();
+    final eventType =
+        (message.data['event_type'] ?? message.data['type'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final role = (message.data['recipient_role'] ??
+            message.data['recipient_type'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    if (eventType.contains('chat') || eventType.contains('message')) {
+      return 'chat|$role|$orderId|$title|$body';
+    }
+    return 'msg|$role|$orderId|$eventType|$title|$body';
+  }
+
+  static bool isDuplicateKey(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return false;
     final now = DateTime.now();
     _recentMessageTimestamps.removeWhere(
       (_, ts) => now.difference(ts).inSeconds > 45,
     );
+    if (_recentMessageTimestamps.containsKey(clean)) {
+      return true;
+    }
+    _recentMessageTimestamps[clean] = now;
+    return false;
+  }
 
-    final title = (message.notification?.title ?? message.data['title'] ?? '')
-        .toString()
-        .trim();
-    final body = (message.notification?.body ?? message.data['body'] ?? '')
-        .toString()
-        .trim();
-    final orderId = (message.data['order_id'] ?? '').toString().trim();
-    final role =
-        (message.data['recipient_role'] ?? message.data['recipient_type'] ?? '')
-            .toString()
-            .trim();
-
-    final contentKey = 'content|$role|$orderId|$title|$body';
+  static bool _isDuplicateIncomingMessage(RemoteMessage message) {
+    final contentKey = _buildMessageDedupeKey(message);
     if (contentKey.replaceAll('|', '').isNotEmpty &&
-        _recentMessageTimestamps.containsKey(contentKey)) {
+        isDuplicateKey(contentKey)) {
       return true;
     }
 
     final msgId = (message.messageId ?? '').trim();
     if (msgId.isNotEmpty) {
       final idKey = 'id|$msgId';
-      if (_recentMessageTimestamps.containsKey(idKey)) {
+      if (isDuplicateKey(idKey)) {
         return true;
       }
-      _recentMessageTimestamps[idKey] = now;
-    }
-
-    if (contentKey.replaceAll('|', '').isNotEmpty) {
-      _recentMessageTimestamps[contentKey] = now;
     }
     return false;
   }
@@ -245,9 +293,9 @@ class FcmPushService {
       try {
         await FirebaseMessaging.instance
             .setForegroundNotificationPresentationOptions(
-          alert: true,
+          alert: false,
           badge: true,
-          sound: true,
+          sound: false,
         );
       } catch (e) {
         debugPrint('FCM foreground options error: $e');
@@ -265,8 +313,11 @@ class FcmPushService {
           if (message.messageId != null) 'message_id': message.messageId,
         };
 
-        final title = combined['title']?.toString() ?? 'إشعار جديد';
-        final body = combined['body']?.toString() ?? '';
+        final title = (combined['title'] ?? '').toString().trim();
+        final body = (combined['body'] ?? combined['message'] ?? '')
+            .toString()
+            .trim();
+        final dedupeKey = _buildMessageDedupeKey(message);
 
         if (_onForegroundMessage != null) {
           try {
@@ -278,9 +329,10 @@ class FcmPushService {
 
         if (title.isNotEmpty || body.isNotEmpty) {
           try {
+            final notifId = _stableNotificationIdFromKey(dedupeKey);
             await localNotificationsPlugin.show(
-              DateTime.now().microsecondsSinceEpoch % 2147483647,
-              title,
+              notifId,
+              title.isNotEmpty ? title : 'إشعار جديد 🔔',
               body,
               NotificationDetails(
                 android: AndroidNotificationDetails(
@@ -292,6 +344,7 @@ class FcmPushService {
                   priority: Priority.high,
                   playSound: true,
                   enableVibration: true,
+                  tag: dedupeKey,
                 ),
               ),
               payload: jsonEncode(combined),
@@ -308,6 +361,11 @@ class FcmPushService {
     if (!_openedListenersAttached && _onTapCallback != null) {
       _openedListenersAttached = true;
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+        final key =
+            (message.messageId ?? _buildMessageDedupeKey(message)).trim();
+        if (key.isNotEmpty && _handledOpenedMessageKeys.contains(key)) return;
+        if (key.isNotEmpty) _handledOpenedMessageKeys.add(key);
+
         final combined = <String, dynamic>{
           ...message.data,
           if (message.notification?.title != null)
@@ -321,14 +379,20 @@ class FcmPushService {
       try {
         final initialMsg = await FirebaseMessaging.instance.getInitialMessage();
         if (initialMsg != null) {
-          final combined = <String, dynamic>{
-            ...initialMsg.data,
-            if (initialMsg.notification?.title != null)
-              'title': initialMsg.notification!.title,
-            if (initialMsg.notification?.body != null)
-              'body': initialMsg.notification!.body,
-          };
-          _onTapCallback?.call(combined);
+          final key =
+              (initialMsg.messageId ?? _buildMessageDedupeKey(initialMsg))
+                  .trim();
+          if (key.isNotEmpty && !_handledOpenedMessageKeys.contains(key)) {
+            _handledOpenedMessageKeys.add(key);
+            final combined = <String, dynamic>{
+              ...initialMsg.data,
+              if (initialMsg.notification?.title != null)
+                'title': initialMsg.notification!.title,
+              if (initialMsg.notification?.body != null)
+                'body': initialMsg.notification!.body,
+            };
+            _onTapCallback?.call(combined);
+          }
         }
       } catch (e) {
         debugPrint('FCM getInitialMessage error: $e');
@@ -470,7 +534,6 @@ class FcmPushService {
     } catch (_) {}
   }
 
-  /// إزالة التوكن من الأدوار/الصفوف الأخرى على نفس الجهاز لمنع وصول الإشعارات لدور غير نشط
   static Future<void> _detachTokenFromOtherRoles(
     String token, {
     required String activeRole,
@@ -550,7 +613,6 @@ class FcmPushService {
         return false;
       }
 
-      // تفريغ التوكن من أي صف آخر في نفس الجدول أو في الجداول الأخرى أولاً
       try {
         await supabase
             .from(table)
