@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../../providers/app_state.dart';
 import 'map_location_screen.dart';
@@ -19,13 +20,17 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
   // حقول الربط الثلاثي (من أين، إلى أين، وصف الغرض والملاحظات)
   final TextEditingController _pickupController = TextEditingController();
   final TextEditingController _dropoffController = TextEditingController();
-  final TextEditingController _itemDescriptionController = TextEditingController();
+  final TextEditingController _itemDescriptionController =
+      TextEditingController();
   final TextEditingController _notesController = TextEditingController();
 
   final FocusNode _pickupFocus = FocusNode();
   final FocusNode _dropoffFocus = FocusNode();
   final FocusNode _itemFocus = FocusNode();
   final FocusNode _notesFocus = FocusNode();
+
+  LatLng? _pickupLatLng;
+  LatLng? _dropoffLatLng;
 
   bool _isLoading = false;
 
@@ -42,8 +47,30 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     super.dispose();
   }
 
+  LatLng? _extractLatLngFromText(String? text) {
+    if (text == null || text.isEmpty) return null;
+    final match = RegExp(
+      r'\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)',
+    ).firstMatch(text);
+    if (match != null) {
+      final lat = double.tryParse(match.group(1) ?? '');
+      final lng = double.tryParse(match.group(2) ?? '');
+      if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
+        return LatLng(lat, lng);
+      }
+    }
+    return null;
+  }
+
+  String _formatCoords(LatLng point) {
+    return '(${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)})';
+  }
+
   // اختيار الموقع إما من الخريطة أو من العناوين المحفوظة بشكل متسلسل
-  Future<void> _pickLocationOptions(TextEditingController targetController) async {
+  Future<void> _pickLocationOptions({
+    required TextEditingController targetController,
+    required bool isPickup,
+  }) async {
     FocusScope.of(context).unfocus();
     HapticFeedback.selectionClick();
 
@@ -103,23 +130,46 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     if (!mounted || chosenAction == null) return;
 
     if (chosenAction == 'map') {
+      final currentPoint = isPickup ? _pickupLatLng : _dropoffLatLng;
+      final currentText = targetController.text.trim();
+
       final result = await Navigator.push(
         context,
-        MaterialPageRoute(builder: (context) => const MapLocationScreen()),
+        MaterialPageRoute(
+          builder: (context) => MapLocationScreen(
+            initialPoint: currentPoint,
+            initialAddress: currentText.isNotEmpty ? currentText : null,
+            showCourierLive: false,
+          ),
+        ),
       );
       if (!mounted || result == null || result is! Map) return;
+
+      final dynamic rawLatLng = result['customerLatLng'] ?? result['latLng'];
+      final LatLng? pickedPoint = rawLatLng is LatLng ? rawLatLng : null;
+
       setState(() {
         targetController.text =
             (result['address'] ?? 'موقع محدد من الخريطة').toString();
+        if (isPickup) {
+          _pickupLatLng = pickedPoint;
+        } else {
+          _dropoffLatLng = pickedPoint;
+        }
       });
     } else if (chosenAction == 'saved') {
-      await _showSavedAddressesDialog(targetController);
+      await _showSavedAddressesDialog(
+        targetController: targetController,
+        isPickup: isPickup,
+      );
     }
   }
 
   // نافذة اختيار العنوان من العناوين المحفوظة للمستخدم
-  Future<void> _showSavedAddressesDialog(
-      TextEditingController targetController) async {
+  Future<void> _showSavedAddressesDialog({
+    required TextEditingController targetController,
+    required bool isPickup,
+  }) async {
     final appState = Provider.of<AppState>(context, listen: false);
 
     if (appState.userAddresses.isEmpty) {
@@ -188,8 +238,18 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     );
 
     if (!mounted || selectedAddressText == null) return;
+    final parsedPoint = _extractLatLngFromText(selectedAddressText);
+    final cleanedText = selectedAddressText
+        .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+        .trim();
+
     setState(() {
-      targetController.text = selectedAddressText;
+      targetController.text = cleanedText;
+      if (isPickup) {
+        _pickupLatLng = parsedPoint;
+      } else {
+        _dropoffLatLng = parsedPoint;
+      }
     });
   }
 
@@ -220,11 +280,22 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
       final itemDesc = _itemDescriptionController.text.trim();
       final notes = _notesController.text.trim();
 
+      final pickupCoordsStr =
+          _pickupLatLng != null ? ' ${_formatCoords(_pickupLatLng!)}' : '';
+      final dropoffCoordsStr =
+          _dropoffLatLng != null ? ' ${_formatCoords(_dropoffLatLng!)}' : '';
+
+      // اعتماد إحداثيات التسليم (أو الاستلام كبديل) بصيغة موحدة لربطها بخريطة التتبع والمندوب
+      final LatLng? primaryCustomerPoint = _dropoffLatLng ?? _pickupLatLng;
+      final primaryCoordsTag = primaryCustomerPoint != null
+          ? ' (الإحداثيات: ${_formatCoords(primaryCustomerPoint)})'
+          : '';
+
       // دمج تفاصيل النقل والمسار في وصف الطلب والعنوان لترسل للإدارة والمندوب بدقة
-      final fullAddress = 'من: $pickup ➡️ إلى: $dropoff';
+      final fullAddress = 'من: $pickup ➡️ إلى: $dropoff$primaryCoordsTag';
       final itemsDesc = '📦 [خدمة وصل لي الخاصة]\n'
-          '📍 مكان الاستلام: $pickup\n'
-          '🎯 مكان التوصيل: $dropoff\n'
+          '📍 مكان الاستلام: $pickup$pickupCoordsStr\n'
+          '🎯 مكان التوصيل: $dropoff$dropoffCoordsStr\n'
           '🏷️ الغرض: $itemDesc${notes.isNotEmpty ? '\n💬 ملاحظات: $notes' : ''}';
 
       // 1) إنشاء الطلب وتسجيله
@@ -240,11 +311,13 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
 
       if (!mounted) return;
 
-      // 2) تفريغ الحقول بشكل تسلسلي بعد نجاح الإرسال
+      // 2) تفريغ الحقول والإحداثيات بشكل تسلسلي بعد نجاح الإرسال
       _pickupController.clear();
       _dropoffController.clear();
       _itemDescriptionController.clear();
       _notesController.clear();
+      _pickupLatLng = null;
+      _dropoffLatLng = null;
 
       // 3) إظهار التنبيه والعودة للشاشة السابقة
       ScaffoldMessenger.of(context).showSnackBar(
@@ -267,6 +340,28 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
         });
       }
     }
+  }
+
+  Widget _buildPinnedCoordsBadge(LatLng point, String label) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, right: 4),
+      child: Row(
+        children: [
+          const Icon(Icons.gps_fixed, color: Colors.greenAccent, size: 14),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '$label مثبتة على الخريطة: ${_formatCoords(point)}',
+              style: const TextStyle(
+                color: Colors.greenAccent,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -334,13 +429,19 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                           tooltip: 'اختر من الخريطة أو العناوين',
                           onPressed: _isLoading
                               ? null
-                              : () => _pickLocationOptions(_pickupController),
+                              : () => _pickLocationOptions(
+                                    targetController: _pickupController,
+                                    isPickup: true,
+                                  ),
                         ),
                       ),
                       validator: (value) => value == null || value.trim().isEmpty
                           ? 'الرجاء تحديد مكان الاستلام'
                           : null,
                     ),
+                    if (_pickupLatLng != null)
+                      _buildPinnedCoordsBadge(
+                          _pickupLatLng!, 'إحداثيات الاستلام'),
                     const SizedBox(height: 14),
 
                     // 2️⃣ حقل التوصيل (إلى أين)
@@ -366,13 +467,19 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                           tooltip: 'اختر من الخريطة أو العناوين',
                           onPressed: _isLoading
                               ? null
-                              : () => _pickLocationOptions(_dropoffController),
+                              : () => _pickLocationOptions(
+                                    targetController: _dropoffController,
+                                    isPickup: false,
+                                  ),
                         ),
                       ),
                       validator: (value) => value == null || value.trim().isEmpty
                           ? 'الرجاء تحديد مكان التوصيل'
                           : null,
                     ),
+                    if (_dropoffLatLng != null)
+                      _buildPinnedCoordsBadge(
+                          _dropoffLatLng!, 'إحداثيات التسليم'),
                     const SizedBox(height: 14),
 
                     // 3️⃣ وصف الغرض أو الشحنة
