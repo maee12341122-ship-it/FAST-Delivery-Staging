@@ -93,6 +93,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     _scrollController.removeListener(_onScrollChanged);
     _msgController.removeListener(_onComposerTextChanged);
+    _decodedImageCache.clear();
     _msgController.dispose();
     _searchController.dispose();
     _msgFocus.dispose();
@@ -220,11 +221,18 @@ class _ChatScreenState extends State<ChatScreen> {
     await _fetchMessagesHttp(showLoader: true);
     _subscribeRealtimeSafely();
 
-    _pollingTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (mounted && (!_realtimeSubscribed || _failedMessageIds.isEmpty)) {
+    _pollingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted && (!_realtimeSubscribed || _failedMessageIds.isNotEmpty)) {
         unawaited(_fetchMessagesHttp(showLoader: false));
       }
     });
+  }
+
+  String _messagesSignature(List<Map<String, dynamic>> list) {
+    return list
+        .map((m) =>
+            '${m['id'] ?? ''}:${m['created_at'] ?? ''}:${(m['message_text'] ?? '').toString().hashCode}')
+        .join('|');
   }
 
   Future<void> _fetchMessagesHttp({required bool showLoader}) async {
@@ -256,6 +264,13 @@ class _ChatScreenState extends State<ChatScreen> {
         ...serverList,
         ...failedLocal,
       ];
+
+      final prevSig = _messagesSignature(_messages);
+      final nextSig = _messagesSignature(merged);
+
+      if (prevSig == nextSig && !_isLoadingInitial && _loadError == null) {
+        return;
+      }
 
       final addedCount =
           merged.length > _lastMessageCount ? merged.length - _lastMessageCount : 0;
@@ -309,14 +324,18 @@ class _ChatScreenState extends State<ChatScreen> {
                   _messages.any((m) => m['id']?.toString() == newId);
               if (!exists) {
                 final senderRole = newMsg['sender_type']?.toString();
+                final newText = newMsg['message_text']?.toString() ?? '';
                 final wasNearBottom = _isNearBottom;
                 setState(() {
                   if (senderRole == _remoteTypingRole) {
                     _remoteTypingRole = null;
                   }
-                  _messages.removeWhere(
-                    (m) => (m['id']?.toString() ?? '').startsWith('temp_'),
-                  );
+                  _messages.removeWhere((m) {
+                    final id = m['id']?.toString() ?? '';
+                    if (!id.startsWith('temp_')) return false;
+                    return (m['sender_type']?.toString() == senderRole) &&
+                        ((m['message_text']?.toString() ?? '') == newText);
+                  });
                   _messages.add(newMsg);
                   if (!wasNearBottom) {
                     _unreadBelowCount += 1;
