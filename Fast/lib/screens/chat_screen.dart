@@ -36,6 +36,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final ImagePicker _imagePicker = ImagePicker();
 
   List<Map<String, dynamic>> _messages = [];
+  final Map<String, Uint8List> _decodedImageCache = {};
   bool _isLoadingInitial = true;
   bool _isSending = false;
   bool _isUploadingImage = false;
@@ -192,31 +193,19 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<String?> _uploadChatImageToStorage(Uint8List bytes) async {
-    final client = Supabase.instance.client;
-    final fileName =
-        'order_${widget.orderId}/${widget.userRole}_${DateTime.now().millisecondsSinceEpoch}.jpg';
-    const buckets = ['chat-images', 'chat_images', 'orders', 'public'];
-
-    for (final bucket in buckets) {
-      try {
-        await client.storage.from(bucket).uploadBinary(
-              fileName,
-              bytes,
-              fileOptions: const FileOptions(
-                contentType: 'image/jpeg',
-                upsert: true,
-              ),
-            );
-        final publicUrl = client.storage.from(bucket).getPublicUrl(fileName);
-        if (publicUrl.trim().isNotEmpty) {
-          return publicUrl.trim();
-        }
-      } catch (e) {
-        debugPrint('⚠️ تعذر الرفع إلى bucket ($bucket): $e');
-      }
+  Uint8List? _decodeBase64Cached(String rawB64) {
+    final cleaned = rawB64.contains(',') ? rawB64.split(',').last.trim() : rawB64.trim();
+    if (cleaned.isEmpty) return null;
+    if (_decodedImageCache.containsKey(cleaned)) {
+      return _decodedImageCache[cleaned];
     }
-    return null;
+    try {
+      final bytes = base64Decode(cleaned);
+      _decodedImageCache[cleaned] = bytes;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _showImageSourceSheet() async {
@@ -301,15 +290,45 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _saveImageMessageToDatabase({
+    required String targetChat,
+    required String encodedPayload,
+    required String dataUri,
+    required String caption,
+  }) async {
+    final client = Supabase.instance.client;
+    try {
+      // الحفظ المباشر داخل جدول messages في قاعدة البيانات (في message_text و image_url معاً)
+      await client.from('messages').insert({
+        'order_id': _parsedOrderId,
+        'sender_type': widget.userRole,
+        'target_chat': targetChat,
+        'message_text': encodedPayload,
+        'image_url': dataUri,
+      });
+      return;
+    } catch (e) {
+      debugPrint('إدراج مع عمود image_url تعذر، التراجع للدالة القياسية: $e');
+    }
+
+    final appState = context.read<AppState>();
+    await appState.sendChatMessage(
+      widget.orderId,
+      widget.userRole,
+      targetChat,
+      encodedPayload,
+    );
+  }
+
   Future<void> _pickAndSendImage(ImageSource source) async {
     if (_isSending || _isUploadingImage) return;
 
     try {
       final XFile? picked = await _imagePicker.pickImage(
         source: source,
-        imageQuality: 70,
-        maxWidth: 1080,
-        maxHeight: 1080,
+        imageQuality: 55,
+        maxWidth: 900,
+        maxHeight: 900,
       );
       if (picked == null) return;
 
@@ -322,29 +341,24 @@ class _ChatScreenState extends State<ChatScreen> {
       final caption = _msgController.text.trim();
       _msgController.clear();
 
-      String encodedPayload;
-      final uploadedUrl = await _uploadChatImageToStorage(bytes);
-      if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
-        encodedPayload = caption.isNotEmpty
-            ? '$_imgPrefix$uploadedUrl
-$caption'
-            : '$_imgPrefix$uploadedUrl';
-      } else {
-        // احتياطي مضمون في حال عدم توفر Storage Bucket العام
-        final b64 = base64Encode(bytes);
-        encodedPayload = caption.isNotEmpty
-            ? '$_imgDataPrefix$b64
-$caption'
-            : '$_imgDataPrefix$b64';
-      }
+      // ضغط وتحويل الصورة إلى Base64 وحفظها مباشرة داخل قاعدة البيانات بدون الحاجة لـ Storage Bucket
+      final b64 = base64Encode(bytes);
+      _decodedImageCache[b64] = bytes;
+      final dataUri = 'data:image/jpeg;base64,$b64';
+      final encodedPayload = caption.isNotEmpty
+          ? '$_imgDataPrefix$b64\n$caption'
+          : '$_imgDataPrefix$b64';
 
+      final targetChat =
+          widget.targetChat.isNotEmpty ? widget.targetChat : 'unified_order_chat';
       final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
       final optimisticMsg = <String, dynamic>{
         'id': tempId,
         'order_id': _parsedOrderId,
         'sender_type': widget.userRole,
-        'target_chat': 'unified_order_chat',
+        'target_chat': targetChat,
         'message_text': encodedPayload,
+        'image_url': dataUri,
         'created_at': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -355,12 +369,11 @@ $caption'
         _scrollToBottomIfNeeded(_messages.length);
       }
 
-      final appState = context.read<AppState>();
-      await appState.sendChatMessage(
-        widget.orderId,
-        widget.userRole,
-        widget.targetChat.isNotEmpty ? widget.targetChat : 'unified_order_chat',
-        encodedPayload,
+      await _saveImageMessageToDatabase(
+        targetChat: targetChat,
+        encodedPayload: encodedPayload,
+        dataUri: dataUri,
+        caption: caption,
       );
 
       if (!mounted) return;
@@ -452,9 +465,9 @@ $caption'
               minScale: 0.8,
               maxScale: 4.0,
               child: Center(
-                child: imageUrl != null
-                    ? Image.network(imageUrl, fit: BoxFit.contain)
-                    : Image.memory(imageBytes!, fit: BoxFit.contain),
+                child: imageBytes != null
+                    ? Image.memory(imageBytes, fit: BoxFit.contain)
+                    : Image.network(imageUrl!, fit: BoxFit.contain),
               ),
             ),
             Positioned(
@@ -471,11 +484,57 @@ $caption'
     );
   }
 
-  Widget _buildMessageContent(String rawText) {
+  Widget _buildMessageContent(Map<String, dynamic> msg) {
+    final rawText = msg['message_text']?.toString() ?? '';
+    final dbImageUrl = msg['image_url']?.toString().trim() ?? '';
+
+    if (rawText.startsWith(_imgDataPrefix)) {
+      final content = rawText.substring(_imgDataPrefix.length);
+      final newlineIdx = content.indexOf('\n');
+      final b64 = (newlineIdx == -1
+              ? content
+              : content.substring(0, newlineIdx))
+          .trim();
+      final caption =
+          newlineIdx == -1 ? '' : content.substring(newlineIdx + 1).trim();
+
+      final bytes = _decodeBase64Cached(b64);
+      if (bytes != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              onTap: () => _openFullImageViewer(imageBytes: bytes),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  bytes,
+                  width: 220,
+                  height: 220,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                ),
+              ),
+            ),
+            if (caption.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                caption,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ],
+          ],
+        );
+      }
+      return const Text(
+        'صورة مرفقة 📷',
+        style: TextStyle(color: Colors.white, fontSize: 13),
+      );
+    }
+
     if (rawText.startsWith(_imgPrefix)) {
       final content = rawText.substring(_imgPrefix.length);
-      final newlineIdx = content.indexOf('
-');
+      final newlineIdx = content.indexOf('\n');
       final url = (newlineIdx == -1
               ? content
               : content.substring(0, newlineIdx))
@@ -526,47 +585,60 @@ $caption'
       );
     }
 
-    if (rawText.startsWith(_imgDataPrefix)) {
-      final content = rawText.substring(_imgDataPrefix.length);
-      final newlineIdx = content.indexOf('
-');
-      final b64 = (newlineIdx == -1
-              ? content
-              : content.substring(0, newlineIdx))
-          .trim();
-      final caption =
-          newlineIdx == -1 ? '' : content.substring(newlineIdx + 1).trim();
-
-      try {
-        final bytes = base64Decode(b64);
+    if (dbImageUrl.isNotEmpty) {
+      if (dbImageUrl.startsWith('data:image')) {
+        final bytes = _decodeBase64Cached(dbImageUrl);
+        if (bytes != null) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              GestureDetector(
+                onTap: () => _openFullImageViewer(imageBytes: bytes),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    bytes,
+                    width: 220,
+                    height: 220,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                  ),
+                ),
+              ),
+              if (rawText.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  rawText,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                ),
+              ],
+            ],
+          );
+        }
+      } else {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             GestureDetector(
-              onTap: () => _openFullImageViewer(imageBytes: bytes),
+              onTap: () => _openFullImageViewer(imageUrl: dbImageUrl),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: Image.memory(
-                  bytes,
+                child: Image.network(
+                  dbImageUrl,
                   width: 220,
                   height: 220,
                   fit: BoxFit.cover,
                 ),
               ),
             ),
-            if (caption.isNotEmpty) ...[
+            if (rawText.trim().isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(
-                caption,
+                rawText,
                 style: const TextStyle(color: Colors.white, fontSize: 13),
               ),
             ],
           ],
-        );
-      } catch (_) {
-        return const Text(
-          'صورة مرفقة 📷',
-          style: TextStyle(color: Colors.white, fontSize: 13),
         );
       }
     }
@@ -715,7 +787,6 @@ $caption'
       itemBuilder: (context, index) {
         final msg = _messages[index];
         final String senderType = msg['sender_type']?.toString() ?? '';
-        final String messageText = msg['message_text']?.toString() ?? '';
         final String timeLabel = _formatTimestamp(msg['created_at']);
         final bool isMe = senderType == widget.userRole;
 
@@ -765,7 +836,7 @@ $caption'
                   ],
                 ),
                 const SizedBox(height: 4),
-                _buildMessageContent(messageText),
+                _buildMessageContent(msg),
               ],
             ),
           ),
