@@ -84,6 +84,7 @@ class NotificationService {
     );
 
     final dedupeKey = '$cleanTitle|$cleanBody|${orderId ?? ''}';
+    if (_isDuplicateEvent(dedupeKey)) return;
 
     final item = <String, dynamic>{
       'title': cleanTitle.isNotEmpty ? cleanTitle : 'إشعار جديد',
