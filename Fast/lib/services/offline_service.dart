@@ -1,3 +1,4 @@
+// ملف: lib/services/offline_service.dart (الخطوة 3 - مزامنة آمنة عند ضعف أو انقطاع الشبكة)
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -5,36 +6,46 @@ class OfflineService {
   static const String _cachedOrdersKey = 'cached_orders_key';
   static const String _cachedCartKey = 'cached_cart_key';
 
-  // حفظ الطلبات محلياً لعرضها عند انقطاع الإنترنت
   static Future<void> cacheOrders(List orders) async {
     final prefs = await SharedPreferences.getInstance();
-    String encodedData = jsonEncode(orders);
+    final encodedData = jsonEncode(orders);
     await prefs.setString(_cachedOrdersKey, encodedData);
   }
 
-  // جلب الطلبات المخزنة محلياً
-  static Future<List> getCachedOrders() async {
-    final prefs = await SharedPreferences.getInstance();
-    String? encodedData = prefs.getString(_cachedOrdersKey);
-    if (encodedData == null) return [];
-    
-    List decodedList = jsonDecode(encodedData);
-    return decodedList.map((item) => Map<String, dynamic>.from(item)).toList();
+  static Future<List<Map<String, dynamic>>> getCachedOrders() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encodedData = prefs.getString(_cachedOrdersKey);
+      if (encodedData == null || encodedData.trim().isEmpty) return [];
+      final decoded = jsonDecode(encodedData);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 
-  // حفظ السلة مؤقتاً في حال انقطاع الشبكة أثناء التسوق
   static Future<void> cacheCart(List cartItems) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_cachedCartKey, jsonEncode(cartItems));
   }
 
-  // استرجاع السلة المخزنة محلياً
-  static Future<List> getCachedCart() async {
-    final prefs = await SharedPreferences.getInstance();
-    String? encodedData = prefs.getString(_cachedCartKey);
-    if (encodedData == null) return [];
-
-    List decodedList = jsonDecode(encodedData);
-    return decodedList.map((item) => Map<String, dynamic>.from(item)).toList();
+  static Future<List<Map<String, dynamic>>> getCachedCart() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encodedData = prefs.getString(_cachedCartKey);
+      if (encodedData == null || encodedData.trim().isEmpty) return [];
+      final decoded = jsonDecode(encodedData);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 }
