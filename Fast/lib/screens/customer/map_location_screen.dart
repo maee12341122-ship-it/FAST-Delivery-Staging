@@ -213,14 +213,43 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _addressFocus = FocusNode();
 
+  /// ضبط الإحداثيات وتصحيح الترتيب في حال كان خط الطول (lng) مسبوقاً على خط العرض (lat)
+  LatLng? _sanitizeLatLng(double? rawA, double? rawB) {
+    if (rawA == null || rawB == null) return null;
+    if (rawA == 0.0 || rawB == 0.0) return null;
+    if (!rawA.isFinite || !rawB.isFinite) return null;
+
+    double lat = rawA;
+    double lng = rawB;
+
+    final bool aLooksLikeLngInYemen = lat >= 41.0 && lat <= 56.0;
+    final bool bLooksLikeLatInYemen = lng >= 11.0 && lng <= 20.0;
+    if (aLooksLikeLngInYemen && bLooksLikeLatInYemen) {
+      lat = rawB;
+      lng = rawA;
+    } else if (lat.abs() > 90 && lng.abs() <= 90) {
+      lat = rawB;
+      lng = rawA;
+    }
+
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    return LatLng(lat, lng);
+  }
+
+  LatLng? _fromLatLngObj(LatLng? point) {
+    if (point == null) return null;
+    return _sanitizeLatLng(point.latitude, point.longitude);
+  }
+
   @override
   void initState() {
     super.initState();
     _customAddressController.addListener(_onAddressTextChanged);
 
     final parsedFromAddress = _extractLatLngFromText(widget.initialAddress);
-    _customerPoint =
-        widget.customerLocation ?? widget.initialPoint ?? parsedFromAddress;
+    _customerPoint = _fromLatLngObj(widget.customerLocation) ??
+        _fromLatLngObj(widget.initialPoint) ??
+        parsedFromAddress;
     _selectedPoint = _customerPoint ?? _taizCenter;
     _resolvedCourierId = widget.courierId;
 
@@ -264,25 +293,20 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         row['courier_lng'] ??
         row['customer_lng'];
 
-    final lat = double.tryParse(rawLat?.toString() ?? '');
-    final lng = double.tryParse(rawLng?.toString() ?? '');
-    if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
-      return LatLng(lat, lng);
-    }
-    return null;
+    final a = double.tryParse(rawLat?.toString() ?? '');
+    final b = double.tryParse(rawLng?.toString() ?? '');
+    return _sanitizeLatLng(a, b);
   }
 
   LatLng? _extractLatLngFromText(String? text) {
-    if (text == null || text.isEmpty) return null;
+    if (text == null || text.trim().isEmpty) return null;
     final match = RegExp(
-      r'\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)',
+      r'([+-]?\d+(?:\.\d+)?)\s*[,،]\s*([+-]?\d+(?:\.\d+)?)',
     ).firstMatch(text);
     if (match != null) {
-      final lat = double.tryParse(match.group(1) ?? '');
-      final lng = double.tryParse(match.group(2) ?? '');
-      if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
-        return LatLng(lat, lng);
-      }
+      final a = double.tryParse(match.group(1) ?? '');
+      final b = double.tryParse(match.group(2) ?? '');
+      return _sanitizeLatLng(a, b);
     }
     return null;
   }
@@ -557,12 +581,13 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
   // حساب أقرب معلم أو حي في تعز بدقة بناءً على المسافة الفعلية بالمتر من السهم
   String getTaizAreaName(LatLng point) {
+    final clean = _fromLatLngObj(point) ?? point;
     const distance = Distance();
     _TaizLandmark? nearest;
     double minMeters = double.infinity;
 
     for (final landmark in _taizLandmarks) {
-      final d = distance.as(LengthUnit.Meter, point, landmark.point);
+      final d = distance.as(LengthUnit.Meter, clean, landmark.point);
       if (d < minMeters) {
         minMeters = d;
         nearest = landmark;
@@ -579,7 +604,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       }
     }
 
-    return 'تعز (${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}) 📍';
+    return 'تعز (${clean.latitude.toStringAsFixed(4)}, ${clean.longitude.toStringAsFixed(4)}) 📍';
   }
 
   _TaizLandmark? _findLocalTaizMatch(String query) {
@@ -669,6 +694,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     LatLng point, {
     bool forceAutoFill = false,
   }) async {
+    final cleanPoint = _fromLatLngObj(point) ?? point;
     final reqId = ++_geocodeRequestSeq;
     if (mounted) {
       setState(() => _isResolvingAddress = true);
@@ -677,7 +703,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     try {
       // المحاولة 1: Nominatim Reverse Geocoding بتفاصيل المبنى والشارع والحي
       final nominatimUri = Uri.parse(
-        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${point.latitude}&lon=${point.longitude}&zoom=18&addressdetails=1&accept-language=ar',
+        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${cleanPoint.latitude}&lon=${cleanPoint.longitude}&zoom=18&addressdetails=1&accept-language=ar',
       );
       final res = await http.get(
         nominatimUri,
@@ -706,7 +732,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
       // المحاولة 2 (بديل احتياطي سريع): BigDataCloud Reverse Geocoding بالعربية
       final bdcUri = Uri.parse(
-        'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${point.latitude}&longitude=${point.longitude}&localityLanguage=ar',
+        'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${cleanPoint.latitude}&longitude=${cleanPoint.longitude}&localityLanguage=ar',
       );
       final bdcRes = await http.get(bdcUri).timeout(const Duration(seconds: 4));
 
@@ -735,7 +761,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     } catch (_) {}
 
     if (!mounted || reqId != _geocodeRequestSeq) return;
-    final localLabel = getTaizAreaName(point);
+    final localLabel = getTaizAreaName(cleanPoint);
     setState(() {
       _detectedAreaLabel = localLabel;
       _isResolvingAddress = false;
@@ -770,8 +796,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
           final first = list.first as Map<String, dynamic>;
           final lat = double.tryParse(first['lat']?.toString() ?? '');
           final lon = double.tryParse(first['lon']?.toString() ?? '');
-          if (lat != null && lon != null) {
-            final target = LatLng(lat, lon);
+          final target = _sanitizeLatLng(lat, lon);
+          if (target != null) {
             final display = _extractDetailedPlaceTitle(first).isNotEmpty
                 ? _extractDetailedPlaceTitle(first)
                 : (first['display_name']?.toString() ?? query)
@@ -897,7 +923,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       return;
     }
 
-    if (_selectedPoint == null) {
+    final cleanSelected = _fromLatLngObj(_selectedPoint);
+    if (cleanSelected == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('يرجى تحديد موقعك على الخريطة أو عبر GPS! 📍'),
@@ -907,11 +934,14 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       return;
     }
 
+    final cleanCustomer = _fromLatLngObj(_customerPoint) ?? cleanSelected;
+    final cleanCourier = _fromLatLngObj(_courierLocation);
+
     Navigator.pop(context, {
       'address': addressText,
-      'latLng': _selectedPoint,
-      'customerLatLng': _customerPoint ?? _selectedPoint,
-      if (_courierLocation != null) 'courierLatLng': _courierLocation,
+      'latLng': cleanSelected,
+      'customerLatLng': cleanCustomer,
+      if (cleanCourier != null) 'courierLatLng': cleanCourier,
     });
   }
 
@@ -991,8 +1021,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         }
       }
 
-      final point = LatLng(position.latitude, position.longitude);
-      if (!mounted) return;
+      final point = _sanitizeLatLng(position.latitude, position.longitude);
+      if (point == null || !mounted) return;
 
       _userEditedAddressManually = false;
       final localArea = getTaizAreaName(point);
@@ -1010,20 +1040,23 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       try {
         final lastKnown = await Geolocator.getLastKnownPosition();
         if (lastKnown != null && mounted) {
-          _userEditedAddressManually = false;
-          final fallbackPoint = LatLng(lastKnown.latitude, lastKnown.longitude);
-          final localArea = getTaizAreaName(fallbackPoint);
-          setState(() {
-            _selectedPoint = fallbackPoint;
-            _customerPoint ??= fallbackPoint;
-            _detectedAreaLabel = localArea;
-            _error =
-                'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
-          });
-          _autoFillAddressFromLabel(localArea, force: true);
-          _mapController.move(fallbackPoint, 17.0);
-          unawaited(_reverseGeocodePoint(fallbackPoint, forceAutoFill: true));
-          return;
+          final fallbackPoint =
+              _sanitizeLatLng(lastKnown.latitude, lastKnown.longitude);
+          if (fallbackPoint != null) {
+            _userEditedAddressManually = false;
+            final localArea = getTaizAreaName(fallbackPoint);
+            setState(() {
+              _selectedPoint = fallbackPoint;
+              _customerPoint ??= fallbackPoint;
+              _detectedAreaLabel = localArea;
+              _error =
+                  'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
+            });
+            _autoFillAddressFromLabel(localArea, force: true);
+            _mapController.move(fallbackPoint, 17.0);
+            unawaited(_reverseGeocodePoint(fallbackPoint, forceAutoFill: true));
+            return;
+          }
         }
       } catch (_) {}
 
@@ -1042,7 +1075,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     if (hasGesture && _followCourier) {
       setState(() => _followCourier = false);
     }
-    final center = camera.center;
+    final center = _fromLatLngObj(camera.center) ?? camera.center;
     final prev = _selectedPoint;
     if (prev == null ||
         (prev.latitude - center.latitude).abs() > 0.00008 ||
@@ -1435,8 +1468,9 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                           key: const ValueKey('fast_map_location_view'),
                           mapController: _mapController,
                           options: MapOptions(
-                            initialCenter:
-                                _customerPoint ?? widget.initialPoint ?? _taizCenter,
+                            initialCenter: _fromLatLngObj(widget.customerLocation) ??
+                                _fromLatLngObj(widget.initialPoint) ??
+                                _taizCenter,
                             initialZoom: 17.0,
                             onPositionChanged: _onMapPositionChanged,
                           ),
