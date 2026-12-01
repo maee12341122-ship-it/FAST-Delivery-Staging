@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
+import '../services/notification_service.dart';
 import 'order_tracking_screen.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -23,13 +27,18 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  static const String _imgPrefix = '[[IMG_URL]]';
+  static const String _imgDataPrefix = '[[IMG_B64]]';
+
   final TextEditingController _msgController = TextEditingController();
   final FocusNode _msgFocus = FocusNode();
   final ScrollController _scrollController = ScrollController();
+  final ImagePicker _imagePicker = ImagePicker();
 
   List<Map<String, dynamic>> _messages = [];
   bool _isLoadingInitial = true;
   bool _isSending = false;
+  bool _isUploadingImage = false;
   String? _loadError;
 
   Timer? _pollingTimer;
@@ -39,11 +48,16 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    NotificationService.activeChatOrderId = widget.orderId;
+    NotificationService.currentUserRole = widget.userRole;
     _initChatSync();
   }
 
   @override
   void dispose() {
+    if (NotificationService.activeChatOrderId == widget.orderId) {
+      NotificationService.activeChatOrderId = null;
+    }
     _pollingTimer?.cancel();
     if (_chatChannel != null) {
       unawaited(Supabase.instance.client.removeChannel(_chatChannel!));
@@ -135,6 +149,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   _messages.any((m) => m['id']?.toString() == newId);
               if (!exists) {
                 setState(() {
+                  _messages.removeWhere(
+                    (m) => (m['id']?.toString() ?? '').startsWith('temp_'),
+                  );
                   _messages.add(newMsg);
                 });
                 _scrollToBottomIfNeeded(_messages.length);
@@ -172,6 +189,198 @@ class _ChatScreenState extends State<ChatScreen> {
         return Colors.lightBlueAccent;
       default:
         return Colors.greenAccent;
+    }
+  }
+
+  Future<String?> _uploadChatImageToStorage(Uint8List bytes) async {
+    final client = Supabase.instance.client;
+    final fileName =
+        'order_${widget.orderId}/${widget.userRole}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    const buckets = ['chat-images', 'chat_images', 'orders', 'public'];
+
+    for (final bucket in buckets) {
+      try {
+        await client.storage.from(bucket).uploadBinary(
+              fileName,
+              bytes,
+              fileOptions: const FileOptions(
+                contentType: 'image/jpeg',
+                upsert: true,
+              ),
+            );
+        final publicUrl = client.storage.from(bucket).getPublicUrl(fileName);
+        if (publicUrl.trim().isNotEmpty) {
+          return publicUrl.trim();
+        }
+      } catch (e) {
+        debugPrint('⚠️ تعذر الرفع إلى bucket ($bucket): $e');
+      }
+    }
+    return null;
+  }
+
+  Future<void> _showImageSourceSheet() async {
+    if (_isSending || _isUploadingImage) return;
+    FocusScope.of(context).unfocus();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade700,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                  const Text(
+                    'إرسال صورة في المحادثة',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    leading: const CircleAvatar(
+                      backgroundColor: Colors.amber,
+                      child: Icon(Icons.camera_alt, color: Colors.black),
+                    ),
+                    title: const Text(
+                      'التقاط صورة بالكاميرا',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'تصوير مباشر وإرسال فوري',
+                      style: TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(_pickAndSendImage(ImageSource.camera));
+                    },
+                  ),
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: Colors.amber.withOpacity(0.2),
+                      child: const Icon(Icons.photo_library, color: Colors.amber),
+                    ),
+                    title: const Text(
+                      'اختيار صورة من المعرض',
+                      style: TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'تحديد صورة محفوظة على الجهاز',
+                      style: TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(_pickAndSendImage(ImageSource.gallery));
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _pickAndSendImage(ImageSource source) async {
+    if (_isSending || _isUploadingImage) return;
+
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 70,
+        maxWidth: 1080,
+        maxHeight: 1080,
+      );
+      if (picked == null) return;
+
+      setState(() {
+        _isUploadingImage = true;
+        _isSending = true;
+      });
+
+      final Uint8List bytes = await picked.readAsBytes();
+      final caption = _msgController.text.trim();
+      _msgController.clear();
+
+      String encodedPayload;
+      final uploadedUrl = await _uploadChatImageToStorage(bytes);
+      if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
+        encodedPayload = caption.isNotEmpty
+            ? '$_imgPrefix$uploadedUrl
+$caption'
+            : '$_imgPrefix$uploadedUrl';
+      } else {
+        // احتياطي مضمون في حال عدم توفر Storage Bucket العام
+        final b64 = base64Encode(bytes);
+        encodedPayload = caption.isNotEmpty
+            ? '$_imgDataPrefix$b64
+$caption'
+            : '$_imgDataPrefix$b64';
+      }
+
+      final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
+      final optimisticMsg = <String, dynamic>{
+        'id': tempId,
+        'order_id': _parsedOrderId,
+        'sender_type': widget.userRole,
+        'target_chat': 'unified_order_chat',
+        'message_text': encodedPayload,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      };
+
+      if (mounted) {
+        setState(() {
+          _messages.add(optimisticMsg);
+        });
+        _scrollToBottomIfNeeded(_messages.length);
+      }
+
+      final appState = context.read<AppState>();
+      await appState.sendChatMessage(
+        widget.orderId,
+        widget.userRole,
+        widget.targetChat.isNotEmpty ? widget.targetChat : 'unified_order_chat',
+        encodedPayload,
+      );
+
+      if (!mounted) return;
+      unawaited(_fetchMessagesHttp(showLoader: false));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تعذر إرسال الصورة، تأكد من صلاحية الكاميرا والإنترنت'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploadingImage = false;
+          _isSending = false;
+        });
+      }
     }
   }
 
@@ -228,6 +437,147 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() => _isSending = false);
       }
     }
+  }
+
+  void _openFullImageViewer({String? imageUrl, Uint8List? imageBytes}) {
+    if (imageUrl == null && imageBytes == null) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 4.0,
+              child: Center(
+                child: imageUrl != null
+                    ? Image.network(imageUrl, fit: BoxFit.contain)
+                    : Image.memory(imageBytes!, fit: BoxFit.contain),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              left: 8,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white, size: 28),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageContent(String rawText) {
+    if (rawText.startsWith(_imgPrefix)) {
+      final content = rawText.substring(_imgPrefix.length);
+      final newlineIdx = content.indexOf('
+');
+      final url = (newlineIdx == -1
+              ? content
+              : content.substring(0, newlineIdx))
+          .trim();
+      final caption =
+          newlineIdx == -1 ? '' : content.substring(newlineIdx + 1).trim();
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => _openFullImageViewer(imageUrl: url),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.network(
+                url,
+                width: 220,
+                height: 220,
+                fit: BoxFit.cover,
+                loadingBuilder: (context, child, progress) {
+                  if (progress == null) return child;
+                  return const SizedBox(
+                    width: 220,
+                    height: 150,
+                    child: Center(
+                      child: CircularProgressIndicator(color: Colors.amber),
+                    ),
+                  );
+                },
+                errorBuilder: (_, __, ___) => const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text(
+                    'تعذر تحميل الصورة 📷',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (caption.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              caption,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ],
+        ],
+      );
+    }
+
+    if (rawText.startsWith(_imgDataPrefix)) {
+      final content = rawText.substring(_imgDataPrefix.length);
+      final newlineIdx = content.indexOf('
+');
+      final b64 = (newlineIdx == -1
+              ? content
+              : content.substring(0, newlineIdx))
+          .trim();
+      final caption =
+          newlineIdx == -1 ? '' : content.substring(newlineIdx + 1).trim();
+
+      try {
+        final bytes = base64Decode(b64);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              onTap: () => _openFullImageViewer(imageBytes: bytes),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  bytes,
+                  width: 220,
+                  height: 220,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+            if (caption.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                caption,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ],
+          ],
+        );
+      } catch (_) {
+        return const Text(
+          'صورة مرفقة 📷',
+          style: TextStyle(color: Colors.white, fontSize: 13),
+        );
+      }
+    }
+
+    return Text(
+      rawText,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 13,
+      ),
+    );
   }
 
   Widget _buildLinkedOrderBanner(BuildContext context, AppState appState) {
@@ -414,14 +764,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     ],
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  messageText,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                  ),
-                ),
+                const SizedBox(height: 4),
+                _buildMessageContent(messageText),
               ],
             ),
           ),
@@ -468,11 +812,43 @@ class _ChatScreenState extends State<ChatScreen> {
             children: [
               _buildLinkedOrderBanner(context, appState),
               Expanded(child: _buildMessagesBody()),
+              if (_isUploadingImage)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  color: const Color(0xFF1E1E1E),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.amber,
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Text(
+                        'جاري تجهيز وإرسال الصورة...',
+                        style: TextStyle(color: Colors.amber, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
               Container(
                 padding: const EdgeInsets.all(8),
                 color: const Color(0xFF1E1E1E),
                 child: Row(
                   children: [
+                    IconButton(
+                      icon: const Icon(Icons.camera_alt_outlined,
+                          color: Colors.amber),
+                      tooltip: 'تصوير أو إرسال صورة',
+                      onPressed: (_isSending || _isUploadingImage)
+                          ? null
+                          : _showImageSourceSheet,
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _msgController,
@@ -482,7 +858,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         onSubmitted: (_) => _sendMessage(),
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
-                          hintText: 'اكتب رسالتك للجميع هنا...',
+                          hintText: 'اكتب رسالتك أو التقط صورة...',
                           hintStyle: TextStyle(color: Colors.grey),
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.symmetric(horizontal: 10),
