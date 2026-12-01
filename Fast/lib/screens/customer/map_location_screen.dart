@@ -53,10 +53,10 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   ];
 
-  // مرجع محلي سريع لمساعدة البحث عند تعذر الاتصال بخدمة البحث الخارجية
+  // مرجع محلي شامل لمناطق وشوارع ومعالم تعز للتحديث الفوري والدقيق عند تحريك السهم
   static const List<_TaizLandmark> _taizLandmarks = [
     _TaizLandmark(
-      name: 'شارع جمال',
+      name: 'شارع جمال - وسط المدينة',
       point: LatLng(13.5795, 44.0209),
       aliases: ['جمال', 'وسط المدينة', 'شارع جمال تعز'],
     ),
@@ -64,6 +64,16 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       name: 'التحرير الأسفل / شارع التحرير',
       point: LatLng(13.5778, 44.0122),
       aliases: ['التحرير', 'التحرير الاسفل', 'التحرير الأعلى', 'شارع التحرير'],
+    ),
+    _TaizLandmark(
+      name: 'باب موسى',
+      point: LatLng(13.5735, 44.0145),
+      aliases: ['باب موسى', 'سوق باب موسى'],
+    ),
+    _TaizLandmark(
+      name: 'الباب الكبير',
+      point: LatLng(13.5720, 44.0205),
+      aliases: ['الباب الكبير', 'باب الكبير'],
     ),
     _TaizLandmark(
       name: 'منطقة دي لوكس',
@@ -115,6 +125,61 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       point: LatLng(13.5665, 44.0055),
       aliases: ['جولة سنان', 'سنان'],
     ),
+    _TaizLandmark(
+      name: 'جولة وادي القاضي',
+      point: LatLng(13.5832, 44.0145),
+      aliases: ['جولة وادي القاضي'],
+    ),
+    _TaizLandmark(
+      name: 'شارع المغتربين',
+      point: LatLng(13.5808, 44.0068),
+      aliases: ['المغتربين', 'شارع المغتربين'],
+    ),
+    _TaizLandmark(
+      name: 'حي الشماسي',
+      point: LatLng(13.5775, 44.0275),
+      aliases: ['الشماسي', 'حي الشماسي'],
+    ),
+    _TaizLandmark(
+      name: 'حي الأشرفية',
+      point: LatLng(13.5688, 44.0102),
+      aliases: ['الأشرفية', 'الاشرفية'],
+    ),
+    _TaizLandmark(
+      name: 'حي صينة',
+      point: LatLng(13.5625, 44.0235),
+      aliases: ['صينة', 'صينه', 'حي صينة'],
+    ),
+    _TaizLandmark(
+      name: 'منطقة الضبوعة',
+      point: LatLng(13.5712, 44.0265),
+      aliases: ['الضبوعة', 'الضبوعه'],
+    ),
+    _TaizLandmark(
+      name: 'حي الثورة',
+      point: LatLng(13.5915, 44.0210),
+      aliases: ['الثورة', 'مستشفى الثورة', 'حي الثورة'],
+    ),
+    _TaizLandmark(
+      name: 'حي الزهراء',
+      point: LatLng(13.5945, 44.0265),
+      aliases: ['الزهراء', 'حي الزهراء'],
+    ),
+    _TaizLandmark(
+      name: 'منطقة كلابة',
+      point: LatLng(13.5975, 44.0365),
+      aliases: ['كلابة', 'كلابه'],
+    ),
+    _TaizLandmark(
+      name: 'الحوبان',
+      point: LatLng(13.6285, 44.0840),
+      aliases: ['الحوبان', 'جولة القصر', 'القصر'],
+    ),
+    _TaizLandmark(
+      name: 'جولة المرور / المرور',
+      point: LatLng(13.5785, 43.9990),
+      aliases: ['المرور', 'جولة المرور'],
+    ),
   ];
 
   int _tileUrlIndex = 0;
@@ -133,11 +198,13 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
   bool _gettingLocation = false;
   bool _searchingPlace = false;
+  bool _isResolvingAddress = false;
   String? _error;
   bool _isServiceDisabled = false;
   bool _isPermissionDeniedForever = false;
   String _detectedAreaLabel = 'موقع محدد على الخريطة 📍';
   Timer? _geocodeDebounce;
+  int _geocodeRequestSeq = 0;
 
   bool _userEditedAddressManually = false;
   bool _isProgrammaticAddressUpdate = false;
@@ -157,6 +224,9 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     _selectedPoint = _customerPoint ?? _taizCenter;
     _resolvedCourierId = widget.courierId;
 
+    final initialArea = getTaizAreaName(_selectedPoint!);
+    _detectedAreaLabel = initialArea;
+
     if (widget.initialAddress != null &&
         widget.initialAddress!.trim().isNotEmpty) {
       final cleanedInitial = widget.initialAddress!
@@ -164,11 +234,15 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
           .trim();
       if (cleanedInitial.isNotEmpty) {
         _autoFillAddressFromLabel(cleanedInitial, force: true);
+        _userEditedAddressManually = false;
+      } else {
+        _autoFillAddressFromLabel(initialArea, force: true);
       }
+    } else {
+      _autoFillAddressFromLabel(initialArea, force: true);
     }
 
-    _detectedAreaLabel = getTaizAreaName(_selectedPoint!);
-    unawaited(_reverseGeocodePoint(_selectedPoint!, forceAutoFill: false));
+    unawaited(_reverseGeocodePoint(_selectedPoint!, forceAutoFill: true));
 
     if (widget.showCourierLive) {
       unawaited(_initLiveTracking());
@@ -291,15 +365,17 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
           _extractLatLng(orderRow) ?? _extractLatLngFromText(addrText);
 
       if (orderLatLng != null) {
+        final areaName = getTaizAreaName(orderLatLng);
         setState(() {
           _customerPoint = orderLatLng;
           if (widget.initialPoint == null && widget.customerLocation == null) {
             _selectedPoint = orderLatLng;
-            _detectedAreaLabel = getTaizAreaName(orderLatLng);
+            _detectedAreaLabel = areaName;
           }
         });
         if (widget.initialPoint == null && widget.customerLocation == null) {
           _mapController.move(orderLatLng, 16.5);
+          unawaited(_reverseGeocodePoint(orderLatLng, forceAutoFill: true));
         }
       }
 
@@ -410,15 +486,18 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     } else {
       _userEditedAddressManually = true;
     }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   String _cleanAreaText(String rawLabel) {
     return rawLabel.replaceAll('📍', '').trim();
   }
 
+  // تحديث حقل العنوان التفصيلي تلقائياً مع حركة السهم (ما لم يكتب المستخدم نصاً مخصصاً بيده)
   void _autoFillAddressFromLabel(String label, {bool force = false}) {
     if (!force && _userEditedAddressManually) return;
-    if (_customAddressController.text.trim().isNotEmpty && !force) return;
     final cleanText = _cleanAreaText(label);
     if (cleanText.isEmpty) return;
 
@@ -476,55 +555,31 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     } catch (_) {}
   }
 
+  // حساب أقرب معلم أو حي في تعز بدقة بناءً على المسافة الفعلية بالمتر من السهم
   String getTaizAreaName(LatLng point) {
-    final double lat = point.latitude;
-    final double lng = point.longitude;
+    const distance = Distance();
+    _TaizLandmark? nearest;
+    double minMeters = double.infinity;
 
-    if (lat >= 13.568 && lat <= 13.577 && lng >= 43.996 && lng <= 44.009) {
-      return 'منطقة دي لوكس 📍';
-    } else if (lat >= 13.577 &&
-        lat <= 13.587 &&
-        lng >= 44.010 &&
-        lng <= 44.024) {
-      return 'شارع جمال / التحرير 📍';
-    } else if (lat >= 13.564 &&
-        lat <= 13.573 &&
-        lng >= 44.012 &&
-        lng <= 44.026) {
-      return 'حي المسبح 📍';
-    } else if (lat >= 13.582 &&
-        lat <= 13.595 &&
-        lng >= 44.022 &&
-        lng <= 44.035) {
-      return 'حي الروضة 📍';
-    } else if (lat >= 13.578 &&
-        lat <= 13.590 &&
-        lng >= 43.978 &&
-        lng <= 43.995) {
-      return 'منطقة الحصب 📍';
-    } else if (lat >= 13.555 &&
-        lat <= 13.567 &&
-        lng >= 44.005 &&
-        lng <= 44.020) {
-      return 'منطقة نقطة الرابع 📍';
-    } else if (lat >= 13.570 &&
-        lat <= 13.582 &&
-        lng >= 43.989 &&
-        lng <= 44.000) {
-      return 'بير باشا 📍';
-    } else if (lat >= 13.568 &&
-        lat <= 13.580 &&
-        lng >= 44.028 &&
-        lng <= 44.042) {
-      return 'الجحملية 📍';
-    } else if (lat >= 13.596 &&
-        lat <= 13.615 &&
-        lng >= 44.010 &&
-        lng <= 44.028) {
-      return 'عصيفرة 📍';
-    } else {
-      return 'موقع محدد على الخريطة 📍';
+    for (final landmark in _taizLandmarks) {
+      final d = distance.as(LengthUnit.Meter, point, landmark.point);
+      if (d < minMeters) {
+        minMeters = d;
+        nearest = landmark;
+      }
     }
+
+    if (nearest != null) {
+      if (minMeters <= 350) {
+        return '${nearest.name} 📍';
+      } else if (minMeters <= 1200) {
+        return 'بالقرب من ${nearest.name} 📍';
+      } else if (minMeters <= 3000) {
+        return 'محيط ${nearest.name} 📍';
+      }
+    }
+
+    return 'تعز (${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}) 📍';
   }
 
   _TaizLandmark? _findLocalTaizMatch(String query) {
@@ -546,77 +601,146 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     return null;
   }
 
+  String _extractDetailedPlaceTitle(Map<String, dynamic> data) {
+    final addr = data['address'];
+    final parts = <String>[];
+
+    if (addr is Map<String, dynamic>) {
+      final amenity = (addr['amenity'] ??
+              addr['shop'] ??
+              addr['building'] ??
+              addr['hospital'] ??
+              addr['school'] ??
+              addr['university'] ??
+              addr['mosque'])
+          ?.toString()
+          .trim();
+      final road = (addr['road'] ??
+              addr['street'] ??
+              addr['pedestrian'] ??
+              addr['residential'])
+          ?.toString()
+          .trim();
+      final area = (addr['suburb'] ??
+              addr['neighbourhood'] ??
+              addr['quarter'] ??
+              addr['city_district'] ??
+              addr['village'] ??
+              addr['hamlet'])
+          ?.toString()
+          .trim();
+      final city = (addr['city'] ?? addr['town'] ?? addr['county'])
+          ?.toString()
+          .trim();
+
+      void addUnique(String? val) {
+        if (val == null || val.isEmpty) return;
+        if (!parts.any((p) => p == val || p.contains(val) || val.contains(p))) {
+          parts.add(val);
+        }
+      }
+
+      addUnique(amenity);
+      addUnique(road);
+      addUnique(area);
+      if (parts.length < 2) {
+        addUnique(city);
+      }
+    }
+
+    if (parts.isNotEmpty) {
+      return parts.take(3).join(' - ');
+    }
+
+    final displayName = data['display_name']?.toString().trim() ?? '';
+    if (displayName.isNotEmpty) {
+      return displayName
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty && e != 'اليمن')
+          .take(2)
+          .join(' - ');
+    }
+
+    return '';
+  }
+
   Future<void> _reverseGeocodePoint(
     LatLng point, {
     bool forceAutoFill = false,
   }) async {
+    final reqId = ++_geocodeRequestSeq;
+    if (mounted) {
+      setState(() => _isResolvingAddress = true);
+    }
+
     try {
-      final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${point.latitude}&lon=${point.longitude}&accept-language=ar',
+      // المحاولة 1: Nominatim Reverse Geocoding بتفاصيل المبنى والشارع والحي
+      final nominatimUri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${point.latitude}&lon=${point.longitude}&zoom=18&addressdetails=1&accept-language=ar',
       );
       final res = await http.get(
-        uri,
+        nominatimUri,
         headers: {
           'User-Agent': 'FastDeliveryTaizApp/1.0 (com.fast.taiz)',
           'Accept': 'application/json',
         },
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(seconds: 5));
 
-      if (!mounted) return;
+      if (!mounted || reqId != _geocodeRequestSeq) return;
+
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data is Map<String, dynamic>) {
-          final addr = data['address'];
-          String placeTitle = '';
-          if (addr is Map<String, dynamic>) {
-            final parts = <String>[
-              if ((addr['suburb'] ?? addr['neighbourhood'] ?? addr['quarter'])
-                      ?.toString()
-                      .trim()
-                      .isNotEmpty ==
-                  true)
-                (addr['suburb'] ?? addr['neighbourhood'] ?? addr['quarter'])
-                    .toString()
-                    .trim(),
-              if ((addr['road'] ?? addr['street'])
-                      ?.toString()
-                      .trim()
-                      .isNotEmpty ==
-                  true)
-                (addr['road'] ?? addr['street']).toString().trim(),
-              if ((addr['city'] ?? addr['town'] ?? addr['county'])
-                      ?.toString()
-                      .trim()
-                      .isNotEmpty ==
-                  true)
-                (addr['city'] ?? addr['town'] ?? addr['county'])
-                    .toString()
-                    .trim(),
-            ];
-            placeTitle = parts.join(' - ');
-          }
-          if (placeTitle.isEmpty && data['display_name'] != null) {
-            final fullName = data['display_name'].toString();
-            placeTitle = fullName.split(',').take(2).join(' - ').trim();
-          }
-
+          final placeTitle = _extractDetailedPlaceTitle(data);
           if (placeTitle.isNotEmpty) {
             setState(() {
               _detectedAreaLabel = '$placeTitle 📍';
+              _isResolvingAddress = false;
             });
             _autoFillAddressFromLabel(placeTitle, force: forceAutoFill);
+            return;
           }
         }
       }
-    } catch (_) {
-      if (mounted) {
-        final localLabel = getTaizAreaName(point);
-        setState(() {
-          _detectedAreaLabel = localLabel;
-        });
-        _autoFillAddressFromLabel(localLabel, force: forceAutoFill);
+
+      // المحاولة 2 (بديل احتياطي سريع): BigDataCloud Reverse Geocoding بالعربية
+      final bdcUri = Uri.parse(
+        'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${point.latitude}&longitude=${point.longitude}&localityLanguage=ar',
+      );
+      final bdcRes = await http.get(bdcUri).timeout(const Duration(seconds: 4));
+
+      if (!mounted || reqId != _geocodeRequestSeq) return;
+
+      if (bdcRes.statusCode == 200) {
+        final bdcData = jsonDecode(bdcRes.body);
+        if (bdcData is Map<String, dynamic>) {
+          final locality = (bdcData['locality'] ?? '').toString().trim();
+          final city = (bdcData['city'] ?? '').toString().trim();
+          final parts = <String>[
+            if (locality.isNotEmpty) locality,
+            if (city.isNotEmpty && city != locality) city,
+          ];
+          final fallbackTitle = parts.join(' - ');
+          if (fallbackTitle.isNotEmpty) {
+            setState(() {
+              _detectedAreaLabel = '$fallbackTitle 📍';
+              _isResolvingAddress = false;
+            });
+            _autoFillAddressFromLabel(fallbackTitle, force: forceAutoFill);
+            return;
+          }
+        }
       }
-    }
+    } catch (_) {}
+
+    if (!mounted || reqId != _geocodeRequestSeq) return;
+    final localLabel = getTaizAreaName(point);
+    setState(() {
+      _detectedAreaLabel = localLabel;
+      _isResolvingAddress = false;
+    });
+    _autoFillAddressFromLabel(localLabel, force: forceAutoFill);
   }
 
   Future<void> _searchPlaceOnMap() async {
@@ -628,7 +752,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
     try {
       final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=ar&q=${Uri.encodeComponent(query)}',
+        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&accept-language=ar&q=${Uri.encodeComponent('$query تعز')}',
       );
 
       final res = await http.get(
@@ -648,17 +772,20 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
           final lon = double.tryParse(first['lon']?.toString() ?? '');
           if (lat != null && lon != null) {
             final target = LatLng(lat, lon);
-            final display = (first['display_name']?.toString() ?? query)
-                .split(',')
-                .first
-                .trim();
+            final display = _extractDetailedPlaceTitle(first).isNotEmpty
+                ? _extractDetailedPlaceTitle(first)
+                : (first['display_name']?.toString() ?? query)
+                    .split(',')
+                    .first
+                    .trim();
+            _userEditedAddressManually = false;
             setState(() {
               _selectedPoint = target;
               _detectedAreaLabel = '$display 📍';
               _searchingPlace = false;
               _followCourier = false;
             });
-            _autoFillAddressFromLabel(display, force: false);
+            _autoFillAddressFromLabel(display, force: true);
             _mapController.move(target, 16.5);
             return;
           }
@@ -670,13 +797,14 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
     final localMatch = _findLocalTaizMatch(query);
     if (localMatch != null) {
+      _userEditedAddressManually = false;
       setState(() {
         _selectedPoint = localMatch.point;
         _detectedAreaLabel = '${localMatch.name} 📍';
         _searchingPlace = false;
         _followCourier = false;
       });
-      _autoFillAddressFromLabel(localMatch.name, force: false);
+      _autoFillAddressFromLabel(localMatch.name, force: true);
       _mapController.move(localMatch.point, 16.5);
       return;
     }
@@ -866,6 +994,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       final point = LatLng(position.latitude, position.longitude);
       if (!mounted) return;
 
+      _userEditedAddressManually = false;
       final localArea = getTaizAreaName(point);
       setState(() {
         _selectedPoint = point;
@@ -873,14 +1002,15 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         _detectedAreaLabel = localArea;
         _error = null;
       });
-      _autoFillAddressFromLabel(localArea, force: false);
+      _autoFillAddressFromLabel(localArea, force: true);
 
       _mapController.move(point, 17.5);
-      unawaited(_reverseGeocodePoint(point, forceAutoFill: false));
+      unawaited(_reverseGeocodePoint(point, forceAutoFill: true));
     } catch (error) {
       try {
         final lastKnown = await Geolocator.getLastKnownPosition();
         if (lastKnown != null && mounted) {
+          _userEditedAddressManually = false;
           final fallbackPoint = LatLng(lastKnown.latitude, lastKnown.longitude);
           final localArea = getTaizAreaName(fallbackPoint);
           setState(() {
@@ -890,8 +1020,9 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
             _error =
                 'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
           });
-          _autoFillAddressFromLabel(localArea, force: false);
+          _autoFillAddressFromLabel(localArea, force: true);
           _mapController.move(fallbackPoint, 17.0);
+          unawaited(_reverseGeocodePoint(fallbackPoint, forceAutoFill: true));
           return;
         }
       } catch (_) {}
@@ -914,8 +1045,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     final center = camera.center;
     final prev = _selectedPoint;
     if (prev == null ||
-        (prev.latitude - center.latitude).abs() > 0.00015 ||
-        (prev.longitude - center.longitude).abs() > 0.00015) {
+        (prev.latitude - center.latitude).abs() > 0.00008 ||
+        (prev.longitude - center.longitude).abs() > 0.00008) {
       final localArea = getTaizAreaName(center);
       setState(() {
         _selectedPoint = center;
@@ -924,7 +1055,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       _autoFillAddressFromLabel(localArea);
 
       _geocodeDebounce?.cancel();
-      _geocodeDebounce = Timer(const Duration(milliseconds: 600), () {
+      _geocodeDebounce = Timer(const Duration(milliseconds: 450), () {
         unawaited(_reverseGeocodePoint(center));
       });
     }
@@ -1063,12 +1194,47 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      const Text(
-                        'أكتب عنوانك التفصيلي بدقة (مطلوب): *',
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'أكتب عنوانك التفصيلي بدقة (مطلوب): *',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13),
+                          ),
+                          if (_userEditedAddressManually &&
+                              _selectedPoint != null)
+                            InkWell(
+                              onTap: () {
+                                _userEditedAddressManually = false;
+                                final currentLabel =
+                                    _cleanAreaText(_detectedAreaLabel);
+                                _autoFillAddressFromLabel(currentLabel,
+                                    force: true);
+                                unawaited(_reverseGeocodePoint(_selectedPoint!,
+                                    forceAutoFill: true));
+                                setState(() {});
+                              },
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.sync_rounded,
+                                      color: AppConstants.gold, size: 14),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'مزامنة مع السهم',
+                                    style: TextStyle(
+                                      color: AppConstants.gold,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       TextField(
@@ -1087,18 +1253,30 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                               borderRadius: BorderRadius.circular(10)),
                           prefixIcon: const Icon(Icons.location_on,
                               color: AppConstants.gold),
-                          suffixIcon: _customAddressController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear,
-                                      color: Colors.grey, size: 18),
-                                  tooltip: 'مسح النص',
-                                  onPressed: () {
-                                    _userEditedAddressManually = false;
-                                    _customAddressController.clear();
-                                    setState(() {});
-                                  },
+                          suffixIcon: _isResolvingAddress
+                              ? const Padding(
+                                  padding: EdgeInsets.all(12),
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: AppConstants.gold,
+                                    ),
+                                  ),
                                 )
-                              : null,
+                              : (_customAddressController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear,
+                                          color: Colors.grey, size: 18),
+                                      tooltip: 'مسح النص',
+                                      onPressed: () {
+                                        _userEditedAddressManually = false;
+                                        _customAddressController.clear();
+                                        setState(() {});
+                                      },
+                                    )
+                                  : null),
                         ),
                       ),
                     ],
