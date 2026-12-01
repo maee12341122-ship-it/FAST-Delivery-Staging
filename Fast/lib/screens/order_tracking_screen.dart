@@ -41,11 +41,18 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   String? _lastObservedStatus;
   String? _lastObservedCourier;
   String? _lastObservedCourierId;
+  String? _activeLocationChannelKey;
 
   late final AnimationController _pulseController;
 
   bool _isPrivilegedUser(AppState appState) {
     return appState.isAdminLoggedIn || appState.currentCourier != null;
+  }
+
+  String _resolveTargetOrderId() {
+    final fromParam = widget.orderIdParam?.trim() ?? '';
+    if (fromParam.isNotEmpty) return fromParam;
+    return widget.orderMap?['id']?.toString().trim() ?? '';
   }
 
   @override
@@ -56,14 +63,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       duration: const Duration(milliseconds: 1600),
     )..repeat(reverse: true);
 
-    final String targetId =
-        widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '';
+    final String targetId = _resolveTargetOrderId();
     if (targetId.isNotEmpty) {
       Map<String, dynamic>? sourceOrder = widget.orderMap;
       if (sourceOrder == null) {
         final appState = context.read<AppState>();
         final found = appState.orders.where(
-          (o) => o['id']?.toString() == targetId,
+          (o) => o['id']?.toString().trim() == targetId,
         );
         if (found.isNotEmpty) {
           sourceOrder = Map<String, dynamic>.from(found.first);
@@ -308,7 +314,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     }
 
     _extractCustomerCoordinates(record);
-    unawaited(context.read<AppState>().fetchOrders());
+    if (statusChanged || courierChanged) {
+      unawaited(context.read<AppState>().fetchOrders());
+    }
     if (nextStatus == 'delivered' && statusChanged) {
       final orderId = record['id']?.toString() ?? '';
       if (orderId.isNotEmpty) {
@@ -470,9 +478,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     String? courierName,
   }) async {
     try {
-      final String targetOrderId =
-          (widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '')
-              .trim();
+      final String targetOrderId = _resolveTargetOrderId();
       final candidateKeys = _buildCourierCandidateKeys(
         courierNameOrId: courierNameOrId,
         courierId: courierId,
@@ -484,53 +490,56 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         candidateKeys: candidateKeys,
       );
 
-      if (_locationChannel != null) {
-        await Supabase.instance.client.removeChannel(_locationChannel!);
-        _locationChannel = null;
-      }
-
       final channelKey = targetOrderId.isNotEmpty
           ? 'order_$targetOrderId'
           : (candidateKeys.isNotEmpty ? candidateKeys.first : 'live');
 
-      _locationChannel = Supabase.instance.client
-          .channel('public:courier_locations:$channelKey')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'courier_locations',
-            callback: (payload) {
-              final newData = payload.newRecord;
-              if (newData.isEmpty || !mounted) return;
+      if (_locationChannel == null || _activeLocationChannelKey != channelKey) {
+        if (_locationChannel != null) {
+          await Supabase.instance.client.removeChannel(_locationChannel!);
+          _locationChannel = null;
+        }
+        _activeLocationChannelKey = channelKey;
 
-              final recOrderId = newData['order_id']?.toString().trim() ?? '';
-              final recCourierId =
-                  newData['courier_id']?.toString().trim() ?? '';
+        _locationChannel = Supabase.instance.client
+            .channel('public:courier_locations:$channelKey')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'courier_locations',
+              callback: (payload) {
+                final newData = payload.newRecord;
+                if (newData.isEmpty || !mounted) return;
 
-              final matchesOrder =
-                  targetOrderId.isNotEmpty && recOrderId == targetOrderId;
-              final matchesCourier = candidateKeys.any(
-                (k) => k.toLowerCase() == recCourierId.toLowerCase(),
-              );
+                final recOrderId = newData['order_id']?.toString().trim() ?? '';
+                final recCourierId =
+                    newData['courier_id']?.toString().trim() ?? '';
 
-              if (matchesOrder || matchesCourier) {
-                final nextPos = _extractCourierLatLngFromRow(newData);
-                if (nextPos != null) {
-                  final isFirstFix = _courierPosition == null;
-                  setState(() {
-                    _courierPosition = nextPos;
-                  });
-                  if (isFirstFix && !_hasFittedInitialBounds) {
-                    _hasFittedInitialBounds = true;
-                    _fitCustomerAndCourierBounds();
-                  } else if (_followCourier) {
-                    safeMoveMapTo(nextPos, 17.0);
+                final matchesOrder =
+                    targetOrderId.isNotEmpty && recOrderId == targetOrderId;
+                final matchesCourier = candidateKeys.any(
+                  (k) => k.toLowerCase() == recCourierId.toLowerCase(),
+                );
+
+                if (matchesOrder || matchesCourier) {
+                  final nextPos = _extractCourierLatLngFromRow(newData);
+                  if (nextPos != null) {
+                    final isFirstFix = _courierPosition == null;
+                    setState(() {
+                      _courierPosition = nextPos;
+                    });
+                    if (isFirstFix && !_hasFittedInitialBounds) {
+                      _hasFittedInitialBounds = true;
+                      _fitCustomerAndCourierBounds();
+                    } else if (_followCourier) {
+                      safeMoveMapTo(nextPos, 17.0);
+                    }
                   }
                 }
-              }
-            },
-          )
-          .subscribe();
+              },
+            )
+            .subscribe();
+      }
 
       _locationPollTimer?.cancel();
       _locationPollTimer = Timer.periodic(
@@ -1286,10 +1295,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
-    final String targetId =
-        widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '';
+    final String targetId = _resolveTargetOrderId();
     final order = appState.orders.firstWhere(
-      (o) => o['id'].toString() == targetId,
+      (o) => o['id'].toString().trim() == targetId,
       orElse: () => _fetchedOrderFallback ?? widget.orderMap ?? {},
     );
 
