@@ -47,23 +47,60 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     super.dispose();
   }
 
+  /// التحقق من صحة الإحداثيات وتصحيح الترتيب إن كان خط الطول (lng) مسبوقاً على خط العرض (lat)
+  LatLng? _sanitizeLatLng(double? rawA, double? rawB) {
+    if (rawA == null || rawB == null) return null;
+    if (rawA == 0.0 || rawB == 0.0) return null;
+    if (!rawA.isFinite || !rawB.isFinite) return null;
+
+    double lat = rawA;
+    double lng = rawB;
+
+    final bool aLooksLikeLngInYemen = lat >= 41.0 && lat <= 56.0;
+    final bool bLooksLikeLatInYemen = lng >= 11.0 && lng <= 20.0;
+    if (aLooksLikeLngInYemen && bLooksLikeLatInYemen) {
+      lat = rawB;
+      lng = rawA;
+    } else if (lat.abs() > 90 && lng.abs() <= 90) {
+      lat = rawB;
+      lng = rawA;
+    }
+
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    return LatLng(lat, lng);
+  }
+
   LatLng? _extractLatLngFromText(String? text) {
-    if (text == null || text.isEmpty) return null;
-    final match = RegExp(
-      r'\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)',
+    if (text == null || text.trim().isEmpty) return null;
+    final pairMatch = RegExp(
+      r'([+-]?\d+(?:\.\d+)?)\s*[,،]\s*([+-]?\d+(?:\.\d+)?)',
     ).firstMatch(text);
-    if (match != null) {
-      final lat = double.tryParse(match.group(1) ?? '');
-      final lng = double.tryParse(match.group(2) ?? '');
-      if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
-        return LatLng(lat, lng);
-      }
+    if (pairMatch != null) {
+      final a = double.tryParse(pairMatch.group(1) ?? '');
+      final b = double.tryParse(pairMatch.group(2) ?? '');
+      final sanitized = _sanitizeLatLng(a, b);
+      if (sanitized != null) return sanitized;
     }
     return null;
   }
 
   String _formatCoords(LatLng point) {
-    return '(${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)})';
+    final clean = _sanitizeLatLng(point.latitude, point.longitude) ?? point;
+    return '(${clean.latitude.toStringAsFixed(5)}, ${clean.longitude.toStringAsFixed(5)})';
+  }
+
+  String _cleanAddressLabel(String rawText) {
+    return rawText
+        .replaceAll(RegExp(r'\(\s*الإحداثيات:.*?\)\s*'), '')
+        .replaceAll(
+            RegExp(r'\(\s*[+-]?\d+(?:\.\d+)?\s*[,،]\s*[+-]?\d+(?:\.\d+)?\s*\)'),
+            '')
+        .replaceAll('⬅️', '')
+        .replaceAll('➡️', '')
+        .replaceAll('من:', '')
+        .replaceAll('إلى:', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 
   // اختيار الموقع إما من الخريطة أو من العناوين المحفوظة بشكل متسلسل
@@ -131,7 +168,7 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
 
     if (chosenAction == 'map') {
       final currentPoint = isPickup ? _pickupLatLng : _dropoffLatLng;
-      final currentText = targetController.text.trim();
+      final currentText = _cleanAddressLabel(targetController.text);
 
       final result = await Navigator.push(
         context,
@@ -146,11 +183,19 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
       if (!mounted || result == null || result is! Map) return;
 
       final dynamic rawLatLng = result['customerLatLng'] ?? result['latLng'];
-      final LatLng? pickedPoint = rawLatLng is LatLng ? rawLatLng : null;
+      LatLng? pickedPoint;
+      if (rawLatLng is LatLng) {
+        pickedPoint = _sanitizeLatLng(rawLatLng.latitude, rawLatLng.longitude);
+      }
+      pickedPoint ??= _extractLatLngFromText(result['address']?.toString());
+
+      final cleanedAddress =
+          _cleanAddressLabel((result['address'] ?? '').toString());
 
       setState(() {
-        targetController.text =
-            (result['address'] ?? 'موقع محدد من الخريطة').toString();
+        targetController.text = cleanedAddress.isNotEmpty
+            ? cleanedAddress
+            : 'موقع محدد من الخريطة';
         if (isPickup) {
           _pickupLatLng = pickedPoint;
         } else {
@@ -239,9 +284,7 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
 
     if (!mounted || selectedAddressText == null) return;
     final parsedPoint = _extractLatLngFromText(selectedAddressText);
-    final cleanedText = selectedAddressText
-        .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
-        .trim();
+    final cleanedText = _cleanAddressLabel(selectedAddressText);
 
     setState(() {
       targetController.text = cleanedText;
@@ -275,18 +318,27 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     try {
       final customerName =
           (appState.userProfile?['name'] ?? 'عميل').toString().trim();
-      final pickup = _pickupController.text.trim();
-      final dropoff = _dropoffController.text.trim();
+      final pickup = _cleanAddressLabel(_pickupController.text);
+      final dropoff = _cleanAddressLabel(_dropoffController.text);
       final itemDesc = _itemDescriptionController.text.trim();
       final notes = _notesController.text.trim();
 
-      final pickupCoordsStr =
-          _pickupLatLng != null ? ' ${_formatCoords(_pickupLatLng!)}' : '';
-      final dropoffCoordsStr =
-          _dropoffLatLng != null ? ' ${_formatCoords(_dropoffLatLng!)}' : '';
+      final LatLng? cleanPickupPoint = _pickupLatLng != null
+          ? _sanitizeLatLng(_pickupLatLng!.latitude, _pickupLatLng!.longitude)
+          : null;
+      final LatLng? cleanDropoffPoint = _dropoffLatLng != null
+          ? _sanitizeLatLng(
+              _dropoffLatLng!.latitude, _dropoffLatLng!.longitude)
+          : null;
 
-      // اعتماد إحداثيات التسليم (أو الاستلام كبديل) بصيغة موحدة لربطها بخريطة التتبع والمندوب
-      final LatLng? primaryCustomerPoint = _dropoffLatLng ?? _pickupLatLng;
+      final pickupCoordsStr =
+          cleanPickupPoint != null ? ' ${_formatCoords(cleanPickupPoint)}' : '';
+      final dropoffCoordsStr = cleanDropoffPoint != null
+          ? ' ${_formatCoords(cleanDropoffPoint)}'
+          : '';
+
+      // اعتماد إحداثيات التسليم (أو الاستلام كبديل) بصيغة موحدة ونظيفة لربطها بخريطة التتبع والمندوب
+      final LatLng? primaryCustomerPoint = cleanDropoffPoint ?? cleanPickupPoint;
       final primaryCoordsTag = primaryCustomerPoint != null
           ? ' (الإحداثيات: ${_formatCoords(primaryCustomerPoint)})'
           : '';
