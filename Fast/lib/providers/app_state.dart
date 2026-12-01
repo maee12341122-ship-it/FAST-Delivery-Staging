@@ -73,10 +73,12 @@ class LocalStorageService {
       final batch = db.batch();
       for (final p in productsList) {
         if (p is! Map) continue;
+        final id = (p['id'] ?? '').toString().trim();
+        if (id.isEmpty) continue;
         batch.insert(
           'local_products',
           {
-            'id': (p['id'] ?? '').toString(),
+            'id': id,
             'name': (p['name'] ?? '').toString(),
             'description': (p['description'] ?? '').toString(),
             'restaurant_name': (p['restaurant_name'] ?? 'متجر عام').toString(),
@@ -215,7 +217,7 @@ class AppState extends ChangeNotifier {
     return activeId.isNotEmpty && activeId == clean;
   }
 
-  String _formatChatNotificationPreview(String rawText, String senderLabel) {
+  String _formatChatNotificationPreview(String rawText) {
     final trimmed = rawText.trim();
     const imagePrefixes = ['[[IMG_URL]]', '[[IMG_B64]]', '[IMG]', '[IMAGE]'];
     for (final prefix in imagePrefixes) {
@@ -2233,8 +2235,7 @@ class AppState extends ChangeNotifier {
               if (isAdminLoggedIn && currentCourier == null) {
                 if (sender != 'admin') {
                   final senderLabel = sender == 'courier' ? 'المندوب' : 'العميل';
-                  final preview =
-                      _formatChatNotificationPreview(rawText, senderLabel);
+                  final preview = _formatChatNotificationPreview(rawText);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
                     preview,
@@ -2255,8 +2256,7 @@ class AppState extends ChangeNotifier {
                         assignedCourierId == myCourierId);
                 if (isMyOrder && sender != 'courier') {
                   final senderLabel = sender == 'admin' ? 'الإدارة' : 'العميل';
-                  final preview =
-                      _formatChatNotificationPreview(rawText, senderLabel);
+                  final preview = _formatChatNotificationPreview(rawText);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
                     preview,
@@ -2270,8 +2270,7 @@ class AppState extends ChangeNotifier {
                   myPhone.isNotEmpty &&
                   orderPhone == myPhone) {
                 final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
-                final preview =
-                    _formatChatNotificationPreview(rawText, senderLabel);
+                final preview = _formatChatNotificationPreview(rawText);
                 addLocalNotification(
                   'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
                   preview,
@@ -2299,7 +2298,7 @@ class AppState extends ChangeNotifier {
 
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final cleanText = messageText.trim();
-    final notifPreview = _formatChatNotificationPreview(cleanText, senderRole);
+    final notifPreview = _formatChatNotificationPreview(cleanText);
     final newMessage = {
       'order_id': parsedId,
       'sender_type': senderRole,
