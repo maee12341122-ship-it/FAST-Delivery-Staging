@@ -165,6 +165,8 @@ class AppState extends ChangeNotifier {
   final List<String> _seenNotificationOrder = <String>[];
   final Set<String> _seenNotificationKeys = <String>{};
   final Map<String, DateTime> _recentDispatchTimestamps = <String, DateTime>{};
+  final Map<String, DateTime> _recentOrderStatusNotifTimestamps =
+      <String, DateTime>{};
 
   List<Map<String, dynamic>> orders = [];
 
@@ -1954,6 +1956,68 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  String _canonicalEventGroup(String eventType) {
+    switch (eventType.trim()) {
+      case 'pricingSentToCustomer':
+      case 'pricing_sent_to_customer':
+      case 'pricing_sent':
+        return 'pricing_sent';
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
+      case 'final_pricing_sent':
+        return 'final_pricing_sent';
+      case 'approvedByCustomer':
+      case 'waitingCourierApproval':
+      case 'waiting_courier_approval':
+      case 'approved_by_customer':
+        return 'approved_by_customer';
+      case 'acceptedByCourier':
+      case 'accepted':
+      case 'assigned':
+      case 'courier_assigned':
+        return 'courier_assigned';
+      case 'onTheWay':
+      case 'on_the_way':
+        return 'on_the_way';
+      case 'arrivedToCustomer':
+      case 'arrived':
+        return 'arrived';
+      case 'delivered':
+        return 'delivered';
+      case 'cancelled':
+      case 'cancelledByCustomer':
+      case 'cancelled_by_customer':
+        return 'cancelled';
+      case 'rejectedByCourier':
+      case 'rejected':
+        return 'rejected';
+      case 'new_order':
+      case 'admin_new_order':
+      case 'waitingForPricing':
+        return 'new_order';
+      default:
+        return eventType.trim();
+    }
+  }
+
+  bool _isRecentOrderEventNotified(
+    String role,
+    String orderId,
+    String eventGroup,
+  ) {
+    if (orderId.isEmpty || eventGroup.isEmpty) return false;
+    final now = DateTime.now();
+    _recentOrderStatusNotifTimestamps.removeWhere(
+      (_, ts) => now.difference(ts).inSeconds > 20,
+    );
+    final sig = '$role|$orderId|$eventGroup';
+    if (_recentOrderStatusNotifTimestamps.containsKey(sig)) {
+      return true;
+    }
+    _recentOrderStatusNotifTimestamps[sig] = now;
+    return false;
+  }
+
   /// إرسال موحد عبر إدراج صف واحد في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
@@ -1990,8 +2054,10 @@ class AppState extends ChangeNotifier {
     final chatIdStr =
         (chatId != null && chatId.trim().isNotEmpty) ? chatId.trim() : '';
 
-    final dispatchKey =
-        '$cleanRole|$canonicalRecipientId|$orderIdStr|$chatIdStr|$cleanTitle|$cleanBody';
+    final eventGroup = _canonicalEventGroup(cleanEvent);
+    final dispatchKey = orderIdStr.isNotEmpty && chatIdStr.isEmpty
+        ? '$cleanRole|$canonicalRecipientId|$orderIdStr|$eventGroup'
+        : '$cleanRole|$canonicalRecipientId|$orderIdStr|$chatIdStr|$cleanTitle|$cleanBody';
     if (_isRecentDispatch(dispatchKey)) {
       return;
     }
@@ -2145,7 +2211,7 @@ class AppState extends ChangeNotifier {
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
-                    showSystemLocal: true,
+                    showSystemLocal: false,
                   );
                 }
               } else if (currentCourier != null) {
@@ -2165,7 +2231,7 @@ class AppState extends ChangeNotifier {
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
-                    showSystemLocal: true,
+                    showSystemLocal: false,
                   );
                 }
               } else if (sender != 'customer' &&
@@ -2178,7 +2244,7 @@ class AppState extends ChangeNotifier {
                   type: 'chat_message',
                   orderId: orderId,
                   persistToDb: false,
-                  showSystemLocal: true,
+                  showSystemLocal: false,
                 );
               }
             },
@@ -3935,9 +4001,19 @@ class AppState extends ChangeNotifier {
     if (existing.isNotEmpty) return existing;
     final role = (notif['recipient_role'] ?? _currentRecipientRole()).toString();
     final recId = (notif['recipient_id'] ?? _currentRecipientId()).toString();
+    final orderId = (notif['order_id'] ?? '').toString().trim();
+    final eventType =
+        (notif['event_type'] ?? notif['type'] ?? '').toString().trim();
+    final eventGroup = _canonicalEventGroup(eventType);
+    if (orderId.isNotEmpty &&
+        eventGroup.isNotEmpty &&
+        eventGroup != 'chat_message' &&
+        eventGroup != 'general' &&
+        eventGroup != 'push') {
+      return '$role|$recId|$orderId|$eventGroup';
+    }
     final title = (notif['title'] ?? '').toString().trim();
     final body = (notif['body'] ?? '').toString().trim();
-    final orderId = (notif['order_id'] ?? '').toString().trim();
     return '$role|$recId|$orderId||$title|$body';
   }
 
@@ -4159,7 +4235,17 @@ class AppState extends ChangeNotifier {
               if (!matchesRecipient) return;
 
               final normalized = _normalizeNotificationItem(row);
+              final orderIdStr =
+                  (normalized['order_id'] ?? '').toString().trim();
+              final eventGroup = _canonicalEventGroup(
+                (normalized['event_type'] ?? '').toString(),
+              );
+
               if (_isDuplicateNotification(normalized)) return;
+              if (_isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
+                _registerSeenNotificationKey(normalized);
+                return;
+              }
 
               _registerSeenNotificationKey(normalized);
               notifications.insert(0, normalized);
@@ -4168,11 +4254,15 @@ class AppState extends ChangeNotifier {
               final notifTitle = (normalized['title'] ?? '').toString().trim();
               final notifBody = (normalized['body'] ?? '').toString().trim();
               if (notifTitle.isNotEmpty || notifBody.isNotEmpty) {
+                final systemDedupeKey =
+                    orderIdStr.isNotEmpty && eventGroup.isNotEmpty
+                        ? 'order_event|$role|$orderIdStr|$eventGroup'
+                        : _buildNotificationDedupeKey(normalized);
                 unawaited(NotificationService.showLocalNotification(
                   notifTitle.isNotEmpty ? notifTitle : 'إشعار جديد 🔔',
                   notifBody,
-                  payload: normalized['order_id']?.toString(),
-                  dedupeKey: _buildNotificationDedupeKey(normalized),
+                  payload: orderIdStr.isNotEmpty ? orderIdStr : null,
+                  dedupeKey: systemDedupeKey,
                 ));
               }
 
@@ -4322,6 +4412,10 @@ class AppState extends ChangeNotifier {
   }) {
     final now = DateTime.now();
     final currentRole = _currentRecipientRole();
+    final cleanOrderId = orderId?.trim() ?? '';
+    final cleanType = (type ?? 'general').trim();
+    final eventGroup = _canonicalEventGroup(cleanType);
+
     final item = _normalizeNotificationItem({
       'recipient_role': currentRole,
       'recipient_id': _currentRecipientId(),
@@ -4329,14 +4423,22 @@ class AppState extends ChangeNotifier {
       'body': body.trim(),
       'time': now,
       'created_at': now.toIso8601String(),
-      'type': type ?? 'general',
-      'event_type': type ?? 'general',
+      'type': cleanType,
+      'event_type': cleanType,
       'is_read': false,
-      if (orderId != null && orderId.trim().isNotEmpty)
-        'order_id': orderId.trim(),
+      if (cleanOrderId.isNotEmpty) 'order_id': cleanOrderId,
     });
 
     if (_isDuplicateNotification(item)) return;
+    if (cleanOrderId.isNotEmpty &&
+        eventGroup.isNotEmpty &&
+        eventGroup != 'chat_message' &&
+        eventGroup != 'general' &&
+        _isRecentOrderEventNotified(currentRole, cleanOrderId, eventGroup)) {
+      _registerSeenNotificationKey(item);
+      return;
+    }
+
     _registerSeenNotificationKey(item);
     notifications.insert(0, item);
     unawaited(_persistNotificationsForCurrentRole());
@@ -4347,17 +4449,21 @@ class AppState extends ChangeNotifier {
         recipientId: _currentRecipientId(),
         title: title.trim(),
         body: body.trim(),
-        eventType: type ?? 'general',
-        orderId: orderId,
+        eventType: cleanType,
+        orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
       ));
     }
 
     if (showSystemLocal) {
+      final systemDedupeKey =
+          cleanOrderId.isNotEmpty && eventGroup.isNotEmpty
+              ? 'order_event|$currentRole|$cleanOrderId|$eventGroup'
+              : _buildNotificationDedupeKey(item);
       unawaited(NotificationService.showLocalNotification(
         title.trim(),
         body.trim(),
-        payload: orderId,
-        dedupeKey: _buildNotificationDedupeKey(item),
+        payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
+        dedupeKey: systemDedupeKey,
       ));
     }
     _safeNotifyListeners();
@@ -4427,102 +4533,10 @@ class AppState extends ChangeNotifier {
               if (_isDisposed) return;
               if (payload.eventType == PostgresChangeEvent.insert) {
                 final newRow = payload.newRecord;
-                final alreadyExists = orders.any(
-                    (o) => o['id'].toString() == newRow['id'].toString());
                 _upsertOrderInList(newRow);
-                if (!alreadyExists && isAdminLoggedIn && currentCourier == null) {
-                  addLocalNotification(
-                    'طلب جديد #${newRow['id']}',
-                    'تم إضافة طلب جديد من العميل ${newRow['customer_name'] ?? ''}',
-                    type: 'admin_new_order',
-                    orderId: newRow['id']?.toString(),
-                    persistToDb: false,
-                    showSystemLocal: true,
-                  );
-                }
               } else if (payload.eventType == PostgresChangeEvent.update) {
                 final newRow = _normalizeOrderFinancials(payload.newRecord);
-                final oldRow = payload.oldRecord;
                 _upsertOrderInList(newRow);
-
-                final rawNewStatus =
-                    (newRow['status'] ?? '').toString().trim();
-                final rawOldStatus =
-                    (oldRow['status'] ?? '').toString().trim();
-                final newStatusAr = getArabicStatus(rawNewStatus);
-                final assignedCourier =
-                    (newRow['assigned_courier'] ?? '').toString().trim();
-                final hasUnpriced = orderHasUnpricedItems(newRow);
-
-                final orderPhone =
-                    _normalizePhone(newRow['phone']?.toString() ?? '');
-                final myPhone =
-                    _normalizePhone(userProfile?['phone']?.toString() ?? '');
-
-                final statusChanged =
-                    rawOldStatus.isEmpty || rawOldStatus != rawNewStatus;
-
-                if (!statusChanged) {
-                  unawaited(fetchPopularStats());
-                  unawaited(fetchAdminFinancialReports());
-                  _safeNotifyListeners();
-                  return;
-                }
-
-                if (isAdminLoggedIn && currentCourier == null) {
-                  addLocalNotification(
-                    'تحديث الطلب #${newRow['id']}',
-                    'الحالة الجديدة: $newStatusAr',
-                    type: 'admin_order_update',
-                    orderId: newRow['id']?.toString(),
-                    persistToDb: false,
-                    showSystemLocal: true,
-                  );
-                } else if (currentCourier != null) {
-                  if (assignedCourier ==
-                      (currentCourier!['name'] ?? '').toString().trim()) {
-                    addLocalNotification(
-                      'تحديث الطلب #${newRow['id']}',
-                      'الحالة الجديدة: $newStatusAr',
-                      type: 'courier_order_update',
-                      orderId: newRow['id']?.toString(),
-                      persistToDb: false,
-                      showSystemLocal: true,
-                    );
-                  }
-                } else if (myPhone.isNotEmpty &&
-                    orderPhone.isNotEmpty &&
-                    orderPhone == myPhone) {
-                  String bodyText;
-                  if (rawNewStatus == 'pricingSentToCustomer' ||
-                      rawNewStatus == 'pricing_sent_to_customer') {
-                    final feeVal = getOrderDeliveryFee(newRow).toStringAsFixed(0);
-                    bodyText = hasUnpriced
-                        ? 'تم تحديد رسوم التوصيل ($feeVal ر.ي) للطلب #${newRow['id']} (ملاحظة: المندوب سيُحدد سعر المنتجات غير المسعّرة من المحل ويرسله لك).'
-                        : 'تم تحديد رسوم التوصيل ($feeVal ر.ي) للطلب #${newRow['id']}، يرجى التأكيد.';
-                  } else if (rawNewStatus == 'finalPricingSentToCustomer' ||
-                      rawNewStatus == 'final_pricing_sent_to_customer') {
-                    final prodVal =
-                        getOrderProductsTotal(newRow).toStringAsFixed(0);
-                    final feeVal =
-                        getOrderDeliveryFee(newRow).toStringAsFixed(0);
-                    final grandVal =
-                        getOrderGrandTotal(newRow).toStringAsFixed(0);
-                    bodyText =
-                        'حدد المندوب سعر المنتجات ($prodVal ر.ي) + التوصيل ($feeVal ر.ي) = الإجمالي ($grandVal ر.ي) للطلب #${newRow['id']}، يرجى الموافقة النهائية.';
-                  } else {
-                    bodyText =
-                        'تم تحديث حالة الطلب #${newRow['id']} إلى: $newStatusAr';
-                  }
-                  addLocalNotification(
-                    'تحديث طلبك #${newRow['id']}',
-                    bodyText,
-                    type: 'customer_order_update',
-                    orderId: newRow['id']?.toString(),
-                    persistToDb: false,
-                    showSystemLocal: true,
-                  );
-                }
               } else if (payload.eventType == PostgresChangeEvent.delete) {
                 orders.removeWhere((o) =>
                     o['id'].toString() == payload.oldRecord['id'].toString());
@@ -4696,6 +4710,7 @@ class AppState extends ChangeNotifier {
         hasUnpriced
             ? 'طلبك بانتظار تحديد رسوم التوصيل من المشرف، وسيقوم المندوب بتحديد سعر المنتجات غير المسعّرة عند المحل.'
             : 'طلبك بانتظار مراجعة المشرف وتأكيد رسوم التوصيل',
+        type: 'new_order',
         orderId: orderId?.toString(),
         showSystemLocal: true,
         persistToDb: false,
@@ -4974,6 +4989,7 @@ class AppState extends ChangeNotifier {
     addLocalNotification(
       'تأكيد الطلب',
       'تم تأكيد السعر وإرسال الطلب للمندوب',
+      type: 'approved_by_customer',
       orderId: orderId?.toString(),
       showSystemLocal: false,
       persistToDb: false,
@@ -4989,6 +5005,7 @@ class AppState extends ChangeNotifier {
     addLocalNotification(
       'إلغاء الطلب',
       'تم إلغاء الطلب بناءً على طلبك',
+      type: 'cancelled_by_customer',
       orderId: orderId?.toString(),
       showSystemLocal: false,
       persistToDb: false,
@@ -5180,6 +5197,7 @@ class AppState extends ChangeNotifier {
     addLocalNotification(
       'تم تسليم الطلب',
       'تم تأكيد استلام المبلغ النقدي عند التسليم',
+      type: 'delivered',
       orderId: orderId?.toString(),
       showSystemLocal: false,
       persistToDb: false,
