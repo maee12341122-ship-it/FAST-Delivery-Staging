@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../utils/constants.dart';
 
 class _TaizLandmark {
@@ -21,7 +22,21 @@ class _TaizLandmark {
 
 class MapLocationScreen extends StatefulWidget {
   final LatLng? initialPoint;
-  const MapLocationScreen({super.key, this.initialPoint});
+  final LatLng? customerLocation;
+  final String? orderId;
+  final String? courierId;
+  final String? initialAddress;
+  final bool showCourierLive;
+
+  const MapLocationScreen({
+    super.key,
+    this.initialPoint,
+    this.customerLocation,
+    this.orderId,
+    this.courierId,
+    this.initialAddress,
+    this.showCourierLive = true,
+  });
 
   @override
   State<MapLocationScreen> createState() => _MapLocationScreenState();
@@ -107,6 +122,15 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   Key _tileLayerKey = const ValueKey('tile_layer_0');
 
   LatLng? _selectedPoint;
+  LatLng? _customerPoint;
+  LatLng? _courierLocation;
+  String? _resolvedCourierId;
+  DateTime? _courierLastUpdated;
+  bool _followCourier = false;
+
+  RealtimeChannel? _courierChannel;
+  Timer? _courierPollTimer;
+
   bool _gettingLocation = false;
   bool _searchingPlace = false;
   String? _error;
@@ -126,12 +150,257 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   void initState() {
     super.initState();
     _customAddressController.addListener(_onAddressTextChanged);
-    _selectedPoint = widget.initialPoint ?? _taizCenter;
+
+    final parsedFromAddress = _extractLatLngFromText(widget.initialAddress);
+    _customerPoint =
+        widget.customerLocation ?? widget.initialPoint ?? parsedFromAddress;
+    _selectedPoint = _customerPoint ?? _taizCenter;
+    _resolvedCourierId = widget.courierId;
+
+    if (widget.initialAddress != null &&
+        widget.initialAddress!.trim().isNotEmpty) {
+      final cleanedInitial = widget.initialAddress!
+          .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+          .trim();
+      if (cleanedInitial.isNotEmpty) {
+        _autoFillAddressFromLabel(cleanedInitial, force: true);
+      }
+    }
+
     _detectedAreaLabel = getTaizAreaName(_selectedPoint!);
     unawaited(_reverseGeocodePoint(_selectedPoint!, forceAutoFill: false));
+
+    if (widget.showCourierLive) {
+      unawaited(_initLiveTracking());
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkInitialLocationStatus();
     });
+  }
+
+  LatLng? _extractLatLng(Map<String, dynamic> row) {
+    final rawLat = row['lat'] ??
+        row['latitude'] ??
+        row['courier_lat'] ??
+        row['customer_lat'];
+    final rawLng = row['lng'] ??
+        row['lon'] ??
+        row['longitude'] ??
+        row['courier_lng'] ??
+        row['customer_lng'];
+
+    final lat = double.tryParse(rawLat?.toString() ?? '');
+    final lng = double.tryParse(rawLng?.toString() ?? '');
+    if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
+      return LatLng(lat, lng);
+    }
+    return null;
+  }
+
+  LatLng? _extractLatLngFromText(String? text) {
+    if (text == null || text.isEmpty) return null;
+    final match = RegExp(
+      r'\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)',
+    ).firstMatch(text);
+    if (match != null) {
+      final lat = double.tryParse(match.group(1) ?? '');
+      final lng = double.tryParse(match.group(2) ?? '');
+      if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
+        return LatLng(lat, lng);
+      }
+    }
+    return null;
+  }
+
+  Future<void> _initLiveTracking() async {
+    final orderId = widget.orderId?.trim();
+    if (orderId != null && orderId.isNotEmpty) {
+      await _syncOrderDetailsFromSupabase(orderId);
+    }
+
+    await _fetchLiveCourierLocation();
+
+    final hasFilter = (orderId != null && orderId.isNotEmpty) ||
+        (_resolvedCourierId != null && _resolvedCourierId!.trim().isNotEmpty);
+    if (!hasFilter) return;
+
+    final channelName =
+        'map_courier_live_${orderId ?? _resolvedCourierId ?? 'default'}';
+    _courierChannel = Supabase.instance.client
+        .channel(channelName)
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'courier_locations',
+          callback: (payload) {
+            final record = payload.newRecord;
+            if (record.isEmpty) return;
+
+            final recOrderId = record['order_id']?.toString().trim();
+            final recCourierId = record['courier_id']?.toString().trim();
+
+            final matchesOrder =
+                orderId != null && orderId.isNotEmpty && recOrderId == orderId;
+            final matchesCourier = _resolvedCourierId != null &&
+                _resolvedCourierId!.trim().isNotEmpty &&
+                recCourierId == _resolvedCourierId!.trim();
+
+            if (matchesOrder || matchesCourier) {
+              final point = _extractLatLng(record);
+              if (point != null && mounted) {
+                setState(() {
+                  _courierLocation = point;
+                  _courierLastUpdated = DateTime.now();
+                });
+                if (_followCourier) {
+                  _mapController.move(point, _mapController.camera.zoom);
+                }
+              }
+            }
+          },
+        )
+        .subscribe();
+
+    _courierPollTimer?.cancel();
+    _courierPollTimer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => unawaited(_fetchLiveCourierLocation()),
+    );
+  }
+
+  Future<void> _syncOrderDetailsFromSupabase(String orderId) async {
+    try {
+      final orderRow = await Supabase.instance.client
+          .from('orders')
+          .select()
+          .eq('id', orderId)
+          .maybeSingle();
+
+      if (orderRow == null || !mounted) return;
+
+      final orderCourierId = orderRow['courier_id']?.toString().trim();
+      if ((_resolvedCourierId == null || _resolvedCourierId!.isEmpty) &&
+          orderCourierId != null &&
+          orderCourierId.isNotEmpty) {
+        _resolvedCourierId = orderCourierId;
+      }
+
+      final addrText = orderRow['address']?.toString();
+      final orderLatLng =
+          _extractLatLng(orderRow) ?? _extractLatLngFromText(addrText);
+
+      if (orderLatLng != null) {
+        setState(() {
+          _customerPoint = orderLatLng;
+          if (widget.initialPoint == null && widget.customerLocation == null) {
+            _selectedPoint = orderLatLng;
+            _detectedAreaLabel = getTaizAreaName(orderLatLng);
+          }
+        });
+        if (widget.initialPoint == null && widget.customerLocation == null) {
+          _mapController.move(orderLatLng, 16.5);
+        }
+      }
+
+      if (_customAddressController.text.trim().isEmpty &&
+          addrText != null &&
+          addrText.trim().isNotEmpty) {
+        final cleanAddr = addrText
+            .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+            .trim();
+        if (cleanAddr.isNotEmpty) {
+          _autoFillAddressFromLabel(cleanAddr, force: true);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _fetchLiveCourierLocation() async {
+    final orderId = widget.orderId?.trim();
+    final courierId = _resolvedCourierId?.trim();
+
+    if ((orderId == null || orderId.isEmpty) &&
+        (courierId == null || courierId.isEmpty)) {
+      return;
+    }
+
+    try {
+      List<dynamic> rows;
+      try {
+        var query = Supabase.instance.client.from('courier_locations').select();
+        if (orderId != null && orderId.isNotEmpty) {
+          query = query.eq('order_id', orderId);
+        } else if (courierId != null && courierId.isNotEmpty) {
+          query = query.eq('courier_id', courierId);
+        }
+        rows = await query.order('updated_at', ascending: false).limit(1);
+      } catch (_) {
+        var fallbackQuery =
+            Supabase.instance.client.from('courier_locations').select();
+        if (orderId != null && orderId.isNotEmpty) {
+          fallbackQuery = fallbackQuery.eq('order_id', orderId);
+        } else if (courierId != null && courierId.isNotEmpty) {
+          fallbackQuery = fallbackQuery.eq('courier_id', courierId);
+        }
+        rows = await fallbackQuery.limit(1);
+      }
+
+      if (rows.isNotEmpty && mounted) {
+        final first = Map<String, dynamic>.from(rows.first as Map);
+        final point = _extractLatLng(first);
+        if (point != null) {
+          setState(() {
+            _courierLocation = point;
+            _courierLastUpdated = DateTime.now();
+          });
+          if (_followCourier) {
+            _mapController.move(point, _mapController.camera.zoom);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  String _formatDistanceToCourier() {
+    if (_courierLocation == null) return '';
+    final targetCustomer = _customerPoint ?? _selectedPoint;
+    if (targetCustomer == null) return '';
+
+    final meters = const Distance().as(
+      LengthUnit.Meter,
+      _courierLocation!,
+      targetCustomer,
+    );
+
+    if (meters < 1000) {
+      return '${meters.round()} م';
+    }
+    return '${(meters / 1000).toStringAsFixed(1)} كم';
+  }
+
+  void _focusBetweenCustomerAndCourier() {
+    final targetCustomer = _customerPoint ?? _selectedPoint;
+    if (_courierLocation == null && targetCustomer != null) {
+      _mapController.move(targetCustomer, 17.0);
+      return;
+    }
+    if (_courierLocation != null && targetCustomer == null) {
+      _mapController.move(_courierLocation!, 17.0);
+      return;
+    }
+    if (_courierLocation != null && targetCustomer != null) {
+      final bounds = LatLngBounds.fromPoints([
+        _courierLocation!,
+        targetCustomer,
+      ]);
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.all(65),
+        ),
+      );
+    }
   }
 
   void _onAddressTextChanged() {
@@ -387,6 +656,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
               _selectedPoint = target;
               _detectedAreaLabel = '$display 📍';
               _searchingPlace = false;
+              _followCourier = false;
             });
             _autoFillAddressFromLabel(display, force: false);
             _mapController.move(target, 16.5);
@@ -404,6 +674,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         _selectedPoint = localMatch.point;
         _detectedAreaLabel = '${localMatch.name} 📍';
         _searchingPlace = false;
+        _followCourier = false;
       });
       _autoFillAddressFromLabel(localMatch.name, force: false);
       _mapController.move(localMatch.point, 16.5);
@@ -511,6 +782,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     Navigator.pop(context, {
       'address': addressText,
       'latLng': _selectedPoint,
+      'customerLatLng': _customerPoint ?? _selectedPoint,
+      if (_courierLocation != null) 'courierLatLng': _courierLocation,
     });
   }
 
@@ -520,6 +793,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       _error = null;
       _isServiceDisabled = false;
       _isPermissionDeniedForever = false;
+      _followCourier = false;
     });
 
     try {
@@ -595,6 +869,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       final localArea = getTaizAreaName(point);
       setState(() {
         _selectedPoint = point;
+        _customerPoint ??= point;
         _detectedAreaLabel = localArea;
         _error = null;
       });
@@ -610,6 +885,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
           final localArea = getTaizAreaName(fallbackPoint);
           setState(() {
             _selectedPoint = fallbackPoint;
+            _customerPoint ??= fallbackPoint;
             _detectedAreaLabel = localArea;
             _error =
                 'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
@@ -632,6 +908,9 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   }
 
   void _onMapPositionChanged(MapCamera camera, bool hasGesture) {
+    if (hasGesture && _followCourier) {
+      setState(() => _followCourier = false);
+    }
     final center = camera.center;
     final prev = _selectedPoint;
     if (prev == null ||
@@ -654,6 +933,10 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   @override
   void dispose() {
     _geocodeDebounce?.cancel();
+    _courierPollTimer?.cancel();
+    if (_courierChannel != null) {
+      unawaited(Supabase.instance.client.removeChannel(_courierChannel!));
+    }
     _customAddressController.removeListener(_onAddressTextChanged);
     _customAddressController.dispose();
     _searchController.dispose();
@@ -669,6 +952,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     final nextTileUrl = _tileUrlIndex + 1 < _tileUrls.length
         ? _tileUrls[_tileUrlIndex + 1]
         : null;
+    final activeCustomerPoint = _customerPoint ?? _selectedPoint;
+    final distanceLabel = _formatDistanceToCourier();
 
     return GestureDetector(
       onTap: () => FocusScope.of(context).unfocus(),
@@ -687,9 +972,23 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
             ),
             leading: IconButton(
               icon: const Icon(Icons.arrow_forward, color: AppConstants.gold),
-              onPressed: _saveAndReturn,
+              onPressed: () {
+                if (_customAddressController.text.trim().isNotEmpty &&
+                    _selectedPoint != null) {
+                  _saveAndReturn();
+                } else {
+                  Navigator.maybePop(context);
+                }
+              },
             ),
             actions: [
+              if (_courierLocation != null)
+                IconButton(
+                  icon: const Icon(Icons.zoom_out_map_rounded,
+                      color: AppConstants.gold),
+                  tooltip: 'إظهار العميل والمندوب معاً',
+                  onPressed: _focusBetweenCustomerAndCourier,
+                ),
               IconButton(
                 icon: const Icon(Icons.layers_outlined, color: AppConstants.gold),
                 tooltip: 'تبديل مصدر الخريطة',
@@ -835,6 +1134,63 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                   ],
                 ),
               ),
+              if (_courierLocation != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12.0, vertical: 6.0),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: Colors.greenAccent.withOpacity(0.45)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.delivery_dining_rounded,
+                            color: Colors.greenAccent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            distanceLabel.isNotEmpty
+                                ? 'المندوب متصل مباشرة • المسافة للعميل: $distanceLabel'
+                                : 'المندوب متصل مباشرة على الخريطة',
+                            style: const TextStyle(
+                              color: Colors.greenAccent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              _followCourier = !_followCourier;
+                            });
+                            if (_followCourier && _courierLocation != null) {
+                              _mapController.move(_courierLocation!, 17.0);
+                            }
+                          },
+                          child: Text(
+                            _followCourier ? 'إيقاف التتبع' : 'تتبع المندوب',
+                            style: const TextStyle(
+                              color: AppConstants.gold,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -901,7 +1257,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                           key: const ValueKey('fast_map_location_view'),
                           mapController: _mapController,
                           options: MapOptions(
-                            initialCenter: widget.initialPoint ?? _taizCenter,
+                            initialCenter:
+                                _customerPoint ?? widget.initialPoint ?? _taizCenter,
                             initialZoom: 17.0,
                             onPositionChanged: _onMapPositionChanged,
                           ),
@@ -914,6 +1271,100 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                               tileProvider: NetworkTileProvider(),
                               maxZoom: 19,
                               errorTileCallback: _handleTileError,
+                            ),
+                            if (_courierLocation != null &&
+                                activeCustomerPoint != null)
+                              PolylineLayer(
+                                polylines: [
+                                  Polyline(
+                                    points: [
+                                      _courierLocation!,
+                                      activeCustomerPoint,
+                                    ],
+                                    color: AppConstants.gold.withOpacity(0.85),
+                                    strokeWidth: 3.5,
+                                  ),
+                                ],
+                              ),
+                            MarkerLayer(
+                              markers: [
+                                if (_customerPoint != null)
+                                  Marker(
+                                    point: _customerPoint!,
+                                    width: 110,
+                                    height: 68,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.blueAccent,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: const Text(
+                                            'موقع العميل',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.person_pin_circle,
+                                          color: Colors.blueAccent,
+                                          size: 36,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (_courierLocation != null)
+                                  Marker(
+                                    point: _courierLocation!,
+                                    width: 110,
+                                    height: 72,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black87,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                                color: Colors.greenAccent),
+                                          ),
+                                          child: const Text(
+                                            'المندوب 🛵',
+                                            style: TextStyle(
+                                              color: Colors.greenAccent,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Container(
+                                          padding: const EdgeInsets.all(6),
+                                          decoration: const BoxDecoration(
+                                            color: Colors.green,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.delivery_dining_rounded,
+                                            color: Colors.white,
+                                            size: 24,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
