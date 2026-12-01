@@ -17,7 +17,8 @@ class OrderTrackingScreen extends StatefulWidget {
   State<OrderTrackingScreen> createState() => _OrderTrackingScreenState();
 }
 
-class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
+class _OrderTrackingScreenState extends State<OrderTrackingScreen>
+    with SingleTickerProviderStateMixin {
   final MapController _mapController = MapController();
   LatLng? _courierPosition;
   LatLng _customerPosition =
@@ -41,9 +42,20 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   String? _lastObservedCourier;
   String? _lastObservedCourierId;
 
+  late final AnimationController _pulseController;
+
+  bool _isPrivilegedUser(AppState appState) {
+    return appState.isAdminLoggedIn || appState.currentCourier != null;
+  }
+
   @override
   void initState() {
     super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    )..repeat(reverse: true);
+
     final String targetId =
         widget.orderIdParam ?? widget.orderMap?['id']?.toString() ?? '';
     if (targetId.isNotEmpty) {
@@ -77,14 +89,12 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     _extractCustomerCoordinates(sourceOrder);
 
     final appState = context.read<AppState>();
-    final isAdminOrCourier =
-        appState.isAdminLoggedIn || appState.currentCourier != null;
-    final initStatus = _lastObservedStatus ?? '';
-    final isActivePhase = _isDeliveryTrackingStatus(initStatus);
+    // إتاحة تتبع الموقع الحي للمشرف والمندوب فقط
+    final isAdminOrCourier = _isPrivilegedUser(appState);
     final initialCourier = _lastObservedCourier ?? '';
     final initialCourierId = _lastObservedCourierId ?? '';
 
-    if ((isAdminOrCourier || isActivePhase) &&
+    if (isAdminOrCourier &&
         (initialCourier.isNotEmpty || initialCourierId.isNotEmpty)) {
       unawaited(_fetchAndListenCourierLocation(
         courierNameOrId:
@@ -93,13 +103,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         courierName: initialCourier,
       ));
     }
-  }
-
-  bool _isDeliveryTrackingStatus(String status) {
-    return status == 'onTheWay' ||
-        status == 'on_the_way' ||
-        status == 'arrivedToCustomer' ||
-        status == 'arrived';
   }
 
   Future<void> _fetchOrderFromSupabase(String orderId) async {
@@ -215,7 +218,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     ).allMatches(text).toList();
     if (matches.isEmpty) return null;
 
-    // استخدام آخر زوج إحداثيات صالح (يمثل موقع التسليم في طلبات "وصل لي" أو الإحداثيات المعتمدة)
     for (final match in matches.reversed) {
       final lat = double.tryParse(match.group(1) ?? '');
       final lng = double.tryParse(match.group(2) ?? '');
@@ -315,13 +317,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
 
     final appState = context.read<AppState>();
-    final isAdminOrCourier =
-        appState.isAdminLoggedIn || appState.currentCourier != null;
-    final isActivePhase = _isDeliveryTrackingStatus(nextStatus ?? '');
+    final isAdminOrCourier = _isPrivilegedUser(appState);
     final effectiveCourier =
         nextCourierId.isNotEmpty ? nextCourierId : nextCourier;
 
-    if ((isAdminOrCourier || isActivePhase) &&
+    if (isAdminOrCourier &&
         effectiveCourier.isNotEmpty &&
         (_locationChannel == null || courierChanged)) {
       unawaited(_fetchAndListenCourierLocation(
@@ -415,7 +415,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   }) async {
     Map<String, dynamic>? foundRow;
 
-    // 1) البحث أولاً برقم الطلب في جدول courier_locations إن وجد
     if (orderId.isNotEmpty) {
       try {
         final byOrder = await Supabase.instance.client
@@ -429,7 +428,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
       } catch (_) {}
     }
 
-    // 2) البحث بمعرف المندوب أو اسمه في جدول courier_locations
     if (foundRow == null) {
       for (final key in candidateKeys) {
         try {
@@ -586,8 +584,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           SnackBar(
             content: Text(approve
                 ? (isFinalVariablePricing
-                    ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
-                    : 'تم تأكيد السعر وإرسال الطلب للمندوب')
+                    ? 'تمت الموافقة على السعر النهائي، جاري متابعة طلبك!'
+                    : 'تم تأكيد السعر وإرسال الطلب للتنفيذ')
                 : 'تم إلغاء الطلب بنجاح'),
             backgroundColor: approve ? Colors.green[700] : Colors.red[700],
           ),
@@ -859,113 +857,349 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     });
   }
 
-  Widget _buildCustomerIllustrationCard(
+  String _cleanAddressForCustomer(Map order) {
+    final rawAddr = order['address']?.toString().trim() ?? '';
+    if (rawAddr.isEmpty) return 'تعز';
+    final cleaned = rawAddr
+        .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+        .replaceAll(RegExp(r'\(\s*[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?\s*\)'), '')
+        .replaceAll(RegExp(r'\s+-\s*$'), '')
+        .trim();
+    return cleaned.isNotEmpty ? cleaned : 'تعز';
+  }
+
+  String _stageNarrative(String rawStatus, int currentStep) {
+    switch (rawStatus.trim()) {
+      case 'waitingForPricing':
+      case 'waiting_for_pricing':
+        return 'طلبك قيد المراجعة والتجهيز الأولي بكل عناية.';
+      case 'pricingSentToCustomer':
+      case 'pricing_sent_to_customer':
+        return 'تم إعداد تسعيرة الطلب، يرجى مراجعة التفاصيل أدناه.';
+      case 'waitingCourierApproval':
+      case 'waiting_courier_approval':
+      case 'approvedByCustomer':
+        return 'تم اعتماد طلبك وجارٍ تنسيق تجهيزه وإرساله.';
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
+        return 'تم احتساب التسعيرة النهائية، بانتظار اعتمادك للمتابعة.';
+      case 'acceptedByCourier':
+      case 'accepted':
+      case 'assigned':
+        return 'تم تأكيد الطلب وبدأت مرحلة التجهيز والانطلاق.';
+      case 'onTheWay':
+      case 'on_the_way':
+        return 'طلبك الآن في طريقه إليك وفق خط سير التوصيل.';
+      case 'arrivedToCustomer':
+      case 'arrived':
+        return 'وصل الطلب إلى وجهتك، يرجى الاستلام.';
+      case 'delivered':
+        return 'اكتمل تسليم طلبك بنجاح، نسعد بخدمتك دائماً.';
+      default:
+        return currentStep >= 4
+            ? 'اكتمل تسليم طلبك بنجاح.'
+            : 'طلبك قيد المتابعة المستمرة.';
+    }
+  }
+
+  /// شاشة كلاسيكية إبداعية مخصصة للعميل فقط (بدون موقع حي أو خريطة)
+  Widget _buildCustomerClassicAtelierCard(
     BuildContext context,
     AppState appState,
     String rawStatus,
     int currentStep,
     Map order,
+    String orderId,
   ) {
     final progressRatio = (currentStep / 4).clamp(0.0, 1.0);
     final bool isFinalPricingPending =
         rawStatus == 'finalPricingSentToCustomer' ||
             rawStatus == 'final_pricing_sent_to_customer';
+    final bool isDelivered = rawStatus == 'delivered';
     final String statusLabel = isFinalPricingPending
-        ? 'تم تحديد سعر المنتجات - بانتظار موافقتك النهائية'
+        ? 'بانتظار موافقتك النهائية على التسعير'
         : appState.getArabicStatus(rawStatus);
+    final String cleanAddress = _cleanAddressForCustomer(order);
+    final String narrativeText = _stageNarrative(rawStatus, currentStep);
+
+    final milestones = [
+      ('استلام وتأسيس الطلب', 'تم تسجيل طلبك وحفظ بياناته', currentStep >= 0),
+      ('مراجعة التسعيرة', 'تحديد وتأكيد تكلفة المنتجات', currentStep >= 1),
+      ('تجهيز وانطلاق الطلب', 'إعداد الطلب وبدء مسار التوصيل', currentStep >= 2),
+      ('الوصول إلى العنوان', 'بلوغ نقطة التسليم المتفق عليها', currentStep >= 3),
+      ('إتمام التسليم', 'استلام الطلب بنجاح واكتمال الخدمة', currentStep >= 4),
+    ];
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.amber.withOpacity(0.4), width: 1.5),
-      ),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                  isFinalPricingPending
-                      ? Icons.price_check_rounded
-                      : Icons.check_circle,
-                  color: isFinalPricingPending
-                      ? Colors.amber
-                      : Colors.greenAccent,
-                  size: 20),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  statusLabel,
-                  style: const TextStyle(
-                      color: Colors.amber,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ],
+        gradient: const LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [
+            Color(0xFF231F18),
+            Color(0xFF191919),
+            Color(0xFF141414),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.amber.withOpacity(0.45), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
           ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.storefront,
-                    color: Colors.amber, size: 22),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: LinearProgressIndicator(
-                      value: progressRatio,
-                      minHeight: 6,
-                      backgroundColor: Colors.white12,
-                      valueColor:
-                          const AlwaysStoppedAnimation<Color>(Colors.amber),
-                    ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // شارة كلاسيكية عليا
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.amber.withOpacity(0.4)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.auto_awesome,
+                          color: Colors.amber, size: 13),
+                      const SizedBox(width: 5),
+                      Text(
+                        'بطاقة متابعة الطلب #${orderId.isNotEmpty ? orderId : ''}',
+                        style: const TextStyle(
+                          color: Colors.amber,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+                Text(
+                  '${(progressRatio * 100).round()}%',
+                  style: const TextStyle(
+                    color: Colors.amber,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+
+            // أيقونة كلاسيكية مزخرفة بالحالة الحالية
+            Center(
+              child: AnimatedBuilder(
+                animation: _pulseController,
+                builder: (context, child) {
+                  final scale = isDelivered
+                      ? 1.0
+                      : 1.0 + (_pulseController.value * 0.05);
+                  return Transform.scale(
+                    scale: scale,
+                    child: Container(
+                      width: 78,
+                      height: 78,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            Colors.amber.withOpacity(0.28),
+                            Colors.amber.withOpacity(0.05),
+                          ],
+                        ),
+                        border: Border.all(
+                          color: isDelivered
+                              ? Colors.greenAccent.withOpacity(0.7)
+                              : Colors.amber.withOpacity(0.75),
+                          width: 1.6,
+                        ),
+                      ),
+                      child: Icon(
+                        isDelivered
+                            ? Icons.workspace_premium_rounded
+                            : (isFinalPricingPending
+                                ? Icons.receipt_long_rounded
+                                : Icons.local_mall_rounded),
+                        color: isDelivered ? Colors.greenAccent : Colors.amber,
+                        size: 36,
+                      ),
+                    ),
+                  );
+                },
               ),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
+            ),
+            const SizedBox(height: 14),
+
+            Center(
+              child: Text(
+                statusLabel,
+                style: const TextStyle(
                   color: Colors.amber,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.amber.withOpacity(0.35),
-                      blurRadius: 10,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.2,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Center(
+              child: Text(
+                narrativeText,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 12.5,
+                  height: 1.5,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+
+            const SizedBox(height: 18),
+
+            // شريط تقدم كلاسيكي أنيق
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: LinearProgressIndicator(
+                value: progressRatio,
+                minHeight: 7,
+                backgroundColor: Colors.white10,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  isDelivered ? Colors.greenAccent : Colors.amber,
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 18),
+            const Divider(color: Colors.white12, height: 1),
+            const SizedBox(height: 14),
+
+            // سجل المراحل الكلاسيكي للعميل
+            ...List.generate(milestones.length, (idx) {
+              final title = milestones[idx].$1;
+              final subtitle = milestones[idx].$2;
+              final done = milestones[idx].$3;
+              final isActiveStage = idx == currentStep;
+              final isLast = idx == milestones.length - 1;
+
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 26,
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 16,
+                            height: 16,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: done
+                                  ? (isActiveStage
+                                      ? Colors.amber
+                                      : Colors.amber.withOpacity(0.75))
+                                  : Colors.transparent,
+                              border: Border.all(
+                                color: done ? Colors.amber : Colors.white24,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: done
+                                ? const Icon(Icons.check,
+                                    size: 10, color: Colors.black)
+                                : null,
+                          ),
+                          if (!isLast)
+                            Expanded(
+                              child: Container(
+                                width: 1.5,
+                                margin: const EdgeInsets.symmetric(vertical: 3),
+                                color: done
+                                    ? Colors.amber.withOpacity(0.45)
+                                    : Colors.white12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(bottom: isLast ? 2 : 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: TextStyle(
+                                color: isActiveStage
+                                    ? Colors.amber
+                                    : (done ? Colors.white : Colors.white38),
+                                fontSize: 12.5,
+                                fontWeight: isActiveStage
+                                    ? FontWeight.bold
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              style: TextStyle(
+                                color:
+                                    done ? Colors.white54 : Colors.white24,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
-                child: Icon(
-                  rawStatus == 'delivered' ? Icons.verified : Icons.home_rounded,
-                  color: Colors.black,
-                  size: 24,
-                ),
+              );
+            }),
+
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: Colors.black.withOpacity(0.35),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.amber.withOpacity(0.18)),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            rawStatus == 'delivered'
-                ? 'تم تسليم طلبك بنجاح، شكراً لتعاملكم معنا'
-                : (isFinalPricingPending
-                    ? 'قام المندوب بتسعير المنتجات المتغيرة، يرجى مراجعة السعر أدناه والموافقة للمتابعة'
-                    : 'موقع التوصيل المحدد: ${order['address'] ?? 'تعز'}'),
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
-            textAlign: TextAlign.center,
-          ),
-        ],
+              child: Row(
+                children: [
+                  const Icon(Icons.location_city_rounded,
+                      color: Colors.amber, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'وجهة الطلب: $cleanAddress',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1037,6 +1271,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
 
   @override
   void dispose() {
+    _pulseController.dispose();
     _locationPollTimer?.cancel();
     if (_orderChannel != null) {
       unawaited(Supabase.instance.client.removeChannel(_orderChannel!));
@@ -1111,22 +1346,17 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         _computeGrandTotal(order, finalProductsPrice, deliveryFee);
     final String courierName =
         order['assigned_courier']?.toString() ?? 'مندوب عام';
-    final bool isManagerOrCourier =
-        appState.isAdminLoggedIn || appState.currentCourier != null;
-    final bool isActiveDeliveryPhase = _isDeliveryTrackingStatus(rawStatus);
-    final bool canShowLiveMap = isManagerOrCourier || isActiveDeliveryPhase;
+
+    // الموقع الحي للمشرف والمندوب فقط؛ العميل يحصل على شاشة كلاسيكية إبداعية
+    final bool isManagerOrCourier = _isPrivilegedUser(appState);
+    final bool canShowLiveMap = isManagerOrCourier;
+
     final bool isAdminInitialPricing = rawStatus == 'pricingSentToCustomer' ||
         rawStatus == 'pricing_sent_to_customer';
     final bool isFinalVariablePricing =
         rawStatus == 'finalPricingSentToCustomer' ||
             rawStatus == 'final_pricing_sent_to_customer';
-    final String areaDisplay =
-        (order['address']?.toString().trim().isNotEmpty == true)
-            ? order['address']
-                .toString()
-                .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
-                .trim()
-            : 'تعز';
+    final String areaDisplay = _cleanAddressForCustomer(order);
     final String formattedItems = _formatItemsDescription(order);
     final String distanceToCourier = _formatDistanceToCourier();
     final double? restaurantRatingVal = _restaurantRatingData != null
@@ -1451,12 +1681,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 ),
                 const SizedBox(height: 16),
               ] else ...[
-                _buildCustomerIllustrationCard(
+                _buildCustomerClassicAtelierCard(
                   context,
                   appState,
                   rawStatus,
                   currentStep,
                   order,
+                  targetId,
                 ),
                 const SizedBox(height: 16),
               ],
@@ -1532,7 +1763,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Text(
-                            'قام المندوب بتسعير المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي) لمتابعة التوصيل؟',
+                            'تم تسعير المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي) لمتابعة الطلب؟',
                             style: const TextStyle(
                                 color: Colors.amber,
                                 fontSize: 12,
@@ -1572,7 +1803,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                                 _isSubmittingOrderAction
                                     ? 'جاري التأكيد...'
                                     : (isFinalVariablePricing
-                                        ? 'موافقة ومتابعة التوصيل'
+                                        ? 'موافقة ومتابعة الطلب'
                                         : 'تأكيد السعر والموافقة'),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 12),
