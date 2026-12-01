@@ -120,15 +120,26 @@ class _HomeScreenState extends State<HomeScreen>
     return RegExp(r'^(77|73|71|70)\d{7}$').hasMatch(digits);
   }
 
+  bool _isWasalliRouteText(String value) {
+    final trimmed = value.trim();
+    return trimmed.contains('⬅️') ||
+        trimmed.contains('➡️') ||
+        trimmed.contains('من:') ||
+        trimmed.contains('إلى:') ||
+        trimmed.contains('الإحداثيات:') ||
+        trimmed.contains('وصل لي');
+  }
+
   void _syncLockedProfileControllers(AppState appState) {
     final profile = appState.userProfile;
     if (profile != null) {
       _nameController.text = (profile['name'] ?? '').toString().trim();
       _phoneController.text = (profile['phone'] ?? '').toString().trim();
+      final rawAddr = (profile['address'] ?? '').toString().trim();
       if (_addressDescriptionController.text.trim().isEmpty &&
-          profile['address'] != null) {
-        _addressDescriptionController.text =
-            profile['address'].toString().trim();
+          rawAddr.isNotEmpty &&
+          !_isWasalliRouteText(rawAddr)) {
+        _addressDescriptionController.text = rawAddr;
       }
     }
   }
@@ -169,11 +180,15 @@ class _HomeScreenState extends State<HomeScreen>
     return '${normalized - 12}:00 م';
   }
 
-  String formatLocationAddress(String? rawAddress) {
+  String formatLocationAddress(String? rawAddress, {bool forProfile = false}) {
     if (rawAddress == null || rawAddress.trim().isEmpty) {
       return 'تعز - مركز المدينة';
     }
-    return rawAddress.trim();
+    final trimmed = rawAddress.trim();
+    if (forProfile && _isWasalliRouteText(trimmed)) {
+      return 'تعز - مركز المدينة';
+    }
+    return trimmed;
   }
 
   bool _isPharmacyCategory(String? categoryName) {
@@ -633,8 +648,7 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildIntegratedSearchBar(
       AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
-    final query = _debouncedSearchQuery;
-    final matchingStores = _findMatchingStores(appState, query);
+    final matchingStores = _findMatchingStores(appState, _debouncedSearchQuery);
     final searchScopes = [
       {'key': 'all', 'label': 'الكل', 'icon': Icons.all_inclusive},
       {'key': 'products', 'label': 'المنتجات', 'icon': Icons.fastfood},
@@ -1854,8 +1868,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// واجهة الإدخال التسلسلي للأصناف حبة بحبة مع وصف اختياري لكل صنف
-  /// وتدعم الخضروات، الصيدلية، البقالات، والهدايا والإكسسوارات
   Widget _buildGiftOrPharmacyOrderForm(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
@@ -2091,7 +2103,6 @@ class _HomeScreenState extends State<HomeScreen>
                     borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: () {
-                // تجميع الأصناف حسب ترتيب إدخالها من 1 إلى N مع رقم تسلسلي صريح
                 final List<Map<String, dynamic>> orderedItems = [];
                 for (int i = 0; i < _multiItemEntries.length; i++) {
                   final entry = _multiItemEntries[i];
@@ -2114,7 +2125,6 @@ class _HomeScreenState extends State<HomeScreen>
                     ? '[$selectedRestaurantName - $sectionLabel] '
                     : '[$sectionLabel] ';
 
-                // إضافة كل صنف إلى السلة بنفس الترتيب التسلسلي المدخل
                 for (final item in orderedItems) {
                   final int seq = item['seq'] as int;
                   final String itemName = item['name'] as String;
@@ -2573,7 +2583,7 @@ class _HomeScreenState extends State<HomeScreen>
                 const Divider(color: Colors.white12, height: 16),
                 _buildInstructionStep(
                   '4. تعيين المندوب والتوصيل الفوري',
-                  'بعد موافقتك، سيتم تعيين مندوب لتوصيل طلبك. يمكنك تتبعه خطوة بخطوة ومراسلته حتى يصل باب منزلك',
+                  'بعد موافقتك، سيتم تعيين مندوب لتوصيل طلبك. يمكنك متابعة توضيحات حالة الطلب خطوة بخطوة حتى يصل باب منزلك.',
                   textColor,
                   accent,
                 ),
@@ -3230,7 +3240,6 @@ class _HomeScreenState extends State<HomeScreen>
                                 mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // الاسم الكامل مجمّد من بيانات الحساب المسجل
                                   TextFormField(
                                     controller: _nameController,
                                     readOnly: true,
@@ -3264,7 +3273,6 @@ class _HomeScreenState extends State<HomeScreen>
                                     ),
                                   ),
                                   const SizedBox(height: 12),
-                                  // رقم الهاتف مجمّد من بيانات الحساب المسجل
                                   TextFormField(
                                     controller: _phoneController,
                                     readOnly: true,
@@ -5664,6 +5672,155 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  String _getCustomerStatusExplanation(String status) {
+    switch (status) {
+      case 'waitingForPricing':
+        return 'تم استلام طلبك بنجاح وهو الآن قيد المراجعة وتحديد رسوم التوصيل من قِبل الإدارة.';
+      case 'pricingSentToCustomer':
+      case 'pricing_sent_to_customer':
+        return 'تم إرسال التسعيرة الخاصة بطلبك، يرجى تأكيد الموافقة أو الإلغاء لمتابعة التنفيذ.';
+      case 'waitingCourierApproval':
+      case 'approvedByCustomer':
+        return 'تم تأكيد طلبك وجارٍ إسناده إلى أقرب مندوب متاح لتجهيز التوصيل.';
+      case 'acceptedByCourier':
+        return 'تم قبول طلبك من المندوب وجارٍ تجهيز أو استلام الأغراض.';
+      case 'finalPricingSentToCustomer':
+      case 'final_pricing_sent_to_customer':
+        return 'تم تحديد سعر الأصناف التي تسعّر لاحقاً من المندوب، يرجى اعتماد الإجمالي النهائي.';
+      case 'onTheWay':
+        return 'طلبك قيد التوصيل الآن في طريقه إلى موقعك، يرجى إبقاء هاتفك متاحاً.';
+      case 'arrivedToCustomer':
+      case 'arrived':
+        return 'أفاد المندوب بوصوله إلى موقع التسليم، يرجى التوجه للاستلام.';
+      case 'delivered':
+        return 'تم تسليم الطلب وإتمام العملية بنجاح. نسعد بتقييمك للخدمة.';
+      case 'cancelled':
+      case 'cancelledByCustomer':
+        return 'تم إلغاء هذا الطلب ولا توجد أي إجراءات توصيل جارية عليه.';
+      default:
+        return 'طلبك قيد المتابعة والمعالجة من قِبل فريق FAST.';
+    }
+  }
+
+  void _showCustomerStatusDetailsSheet(
+      BuildContext context,
+      AppState appState,
+      Map<dynamic, dynamic> order,
+      Color cardBg,
+      Color textColor) {
+    final accent = _accent(appState);
+    final status = order['status']?.toString() ?? '';
+    final arabicStatus = _getArabicStatus(status);
+    final explanation = _getCustomerStatusExplanation(status);
+    final formattedAddress = formatLocationAddress(order['address']);
+    final itemsText =
+        (order['items_desc'] ?? order['items_description'] ?? '').toString();
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+            border: Border.all(color: accent.withOpacity(0.45)),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded, color: accent),
+                        const SizedBox(width: 8),
+                        Text(
+                          'توضيحات حالة الطلب #${order['id']}',
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(sheetCtx),
+                      icon: const Icon(Icons.close, color: Colors.grey),
+                    ),
+                  ],
+                ),
+                const Divider(height: 16),
+                Text(
+                  'الحالة الحالية: $arabicStatus',
+                  style: const TextStyle(
+                    color: Colors.green,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: appState.isDarkMode
+                        ? const Color(0xFF121212)
+                        : Colors.grey[100],
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: accent.withOpacity(0.25)),
+                  ),
+                  child: Text(
+                    explanation,
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'العنوان: $formattedAddress',
+                  style: TextStyle(color: textColor, fontSize: 12.5),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'المنتجات / التفاصيل: $itemsText',
+                  style: TextStyle(
+                      color: textColor.withOpacity(0.85), fontSize: 12.5),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor:
+                          appState.isDarkMode ? Colors.black : Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(sheetCtx),
+                    child: const Text('حسناً',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildOrdersTab(AppState appState, Color cardBg, Color textColor) {
     final customerOrders = appState.customerOrders;
     final accent = _accent(appState);
@@ -5753,6 +5910,7 @@ class _HomeScreenState extends State<HomeScreen>
                     final order = customerOrders[index];
                     final status = order['status']?.toString() ?? '';
                     final arabicStatus = _getArabicStatus(status);
+                    final explanation = _getCustomerStatusExplanation(status);
                     final String assignedCourierName =
                         order['assigned_courier'] ?? 'المندوب';
                     final restaurantInfo =
@@ -5805,21 +5963,8 @@ class _HomeScreenState extends State<HomeScreen>
                       ),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(16),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            PageRouteBuilder(
-                              pageBuilder:
-                                  (context, animation, secondaryAnimation) =>
-                                      OrderTrackingScreen(orderMap: order),
-                              transitionsBuilder: (context, animation,
-                                  secondaryAnimation, child) {
-                                return FadeTransition(
-                                    opacity: animation, child: child);
-                              },
-                            ),
-                          );
-                        },
+                        onTap: () => _showCustomerStatusDetailsSheet(
+                            context, appState, order, cardBg, textColor),
                         child: Padding(
                           padding: const EdgeInsets.all(16.0),
                           child: Column(
@@ -5837,8 +5982,8 @@ class _HomeScreenState extends State<HomeScreen>
                                               fontWeight: FontWeight.bold,
                                               fontSize: 16)),
                                       const SizedBox(width: 8),
-                                      Icon(Icons.touch_app,
-                                          color: accent, size: 16),
+                                      Icon(Icons.info_outline,
+                                          color: accent, size: 17),
                                     ],
                                   ),
                                   Row(
@@ -5995,6 +6140,12 @@ class _HomeScreenState extends State<HomeScreen>
                                       color: Colors.green,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13)),
+                              const SizedBox(height: 4),
+                              Text('توضيح: $explanation',
+                                  style: TextStyle(
+                                      color: textColor.withOpacity(0.82),
+                                      fontSize: 12,
+                                      height: 1.4)),
                               const SizedBox(height: 6),
                               Text('العنوان: $formattedAddress',
                                   style: TextStyle(
@@ -6250,7 +6401,9 @@ class _HomeScreenState extends State<HomeScreen>
                             Padding(
                               padding: const EdgeInsets.only(top: 4),
                               child: Text(
-                                'العنوان: ${formatLocationAddress(profile['address']?.toString())}',
+                                'العنوان: ${formatLocationAddress(profile['address']?.toString(), forProfile: true)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: accent,
                                   fontSize: 12,
