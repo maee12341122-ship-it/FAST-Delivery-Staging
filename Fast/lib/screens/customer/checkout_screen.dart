@@ -4,7 +4,6 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../providers/app_state.dart';
-import '../../models/address_model.dart';
 import '../home_screen.dart';
 
 class CheckoutScreen extends StatefulWidget {
@@ -19,8 +18,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   final _phoneController = TextEditingController();
   final _addressDescriptionController = TextEditingController();
 
-  final FocusNode _addressFocus = FocusNode();
-
   String _selectedPaymentMethod = 'cash';
 
   LatLng _selectedLocation = const LatLng(13.5779, 44.0219);
@@ -32,16 +29,36 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   void initState() {
     super.initState();
     final appState = Provider.of<AppState>(context, listen: false);
+    _syncProfileData(appState);
+
+    Future<void>.microtask(() async {
+      await appState.fetchUserAddressesFromSupabase();
+      if (mounted) {
+        setState(() {
+          _syncProfileData(appState);
+        });
+      }
+      await _determinePosition();
+    });
+  }
+
+  void _syncProfileData(AppState appState) {
     if (appState.userProfile != null) {
       _nameController.text = appState.userProfile!['name']?.toString() ?? '';
       _phoneController.text = appState.userProfile!['phone']?.toString() ?? '';
       _addressDescriptionController.text =
           appState.userProfile!['address']?.toString() ?? '';
     }
-    Future<void>.microtask(() async {
-      await appState.fetchUserAddressesFromSupabase();
-      await _determinePosition();
-    });
+
+    // في حال لم يكن هناك عنوان في الملف الشخصي، يتم جلب العنوان المحفوظ تلقائياً للعرض فقط
+    if (_addressDescriptionController.text.trim().isEmpty &&
+        appState.userAddresses.isNotEmpty) {
+      final firstAddr = appState.userAddresses.first;
+      final subtitleText = firstAddr.details.isNotEmpty
+          ? '${firstAddr.area} - ${firstAddr.details}'
+          : firstAddr.area;
+      _addressDescriptionController.text = '${firstAddr.title}: $subtitleText';
+    }
   }
 
   @override
@@ -49,7 +66,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     _nameController.dispose();
     _phoneController.dispose();
     _addressDescriptionController.dispose();
-    _addressFocus.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -116,222 +132,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
   }
 
-  void _showAddressBookBottomSheet(
-    BuildContext context,
-    AppState appState,
-    Color cardBg,
-    Color textColor,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: cardBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'عناويني المحفوظة 📍',
-                      style: TextStyle(
-                        color: Colors.amber,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(foregroundColor: Colors.amber),
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('إضافة عنوان جديد'),
-                      onPressed: () {
-                        Navigator.pop(sheetContext);
-                        _showAddNewAddressDialog(context, appState);
-                      },
-                    ),
-                  ],
-                ),
-                const Divider(color: Colors.white24),
-                SizedBox(
-                  height: 250,
-                  child: Consumer<AppState>(
-                    builder: (context, state, _) {
-                      final addresses = state.userAddresses;
-                      if (addresses.isEmpty) {
-                        return const Center(
-                          child: Text(
-                            'لا توجد عناوين محفوظة. أضف عنوانك الأول!',
-                            style: TextStyle(color: Colors.grey),
-                          ),
-                        );
-                      }
-
-                      return ListView.builder(
-                        itemCount: addresses.length,
-                        itemBuilder: (context, index) {
-                          final AddressModel addr = addresses[index];
-                          final subtitleText = addr.details.isNotEmpty
-                              ? '${addr.area} - ${addr.details}'
-                              : addr.area;
-                          return Card(
-                            color: const Color(0xFF2A2A2A),
-                            margin: const EdgeInsets.symmetric(vertical: 6),
-                            child: ListTile(
-                              leading: const Icon(
-                                Icons.location_on,
-                                color: Colors.amber,
-                              ),
-                              title: Text(
-                                addr.title,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              subtitle: Text(
-                                subtitleText,
-                                style: const TextStyle(
-                                  color: Colors.grey,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              trailing: const Icon(
-                                Icons.check_circle_outline,
-                                color: Colors.amber,
-                              ),
-                              onTap: () {
-                                setState(() {
-                                  _addressDescriptionController.text =
-                                      '${addr.title}: $subtitleText';
-                                });
-                                Navigator.pop(sheetContext);
-                              },
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  void _showAddNewAddressDialog(BuildContext context, AppState appState) {
-    final titleController = TextEditingController();
-    final areaController = TextEditingController();
-    final textController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            backgroundColor: const Color(0xFF1E1E1E),
-            title: const Text(
-              'إضافة عنوان توصيل جديد 🏠',
-              style: TextStyle(color: Colors.amber, fontSize: 16),
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: titleController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      labelText: 'تسمية العنوان',
-                      labelStyle: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: areaController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      labelText: 'المنطقة أو الحي*',
-                      labelStyle: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: textController,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      labelText: 'تفاصيل العنوان (الشارع، المعلم القريب)*',
-                      labelStyle: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('إلغاء', style: TextStyle(color: Colors.grey)),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.amber),
-                onPressed: () async {
-                  final rawTitle = titleController.text.trim();
-                  final area = areaController.text.trim();
-                  final details = textController.text.trim();
-                  if (area.isNotEmpty || details.isNotEmpty) {
-                    final resolvedTitle =
-                        rawTitle.isNotEmpty ? rawTitle : 'عنوان التوصيل';
-                    final resolvedArea = area.isNotEmpty ? area : details;
-                    final resolvedDetails = details.isNotEmpty ? details : area;
-                    final newAddress = AddressModel(
-                      id: DateTime.now().millisecondsSinceEpoch.toString(),
-                      title: resolvedTitle,
-                      area: resolvedArea,
-                      details: resolvedDetails,
-                      instructions: '',
-                    );
-                    await appState.addUserAddress(newAddress);
-                    if (context.mounted) {
-                      Navigator.pop(dialogContext);
-                      setState(() {
-                        _addressDescriptionController.text =
-                            '$resolvedTitle: $resolvedArea - $resolvedDetails';
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('تمت إضافة وحفظ العنوان بنجاح ✅'),
-                        ),
-                      );
-                    }
-                  }
-                },
-                child: const Text(
-                  'حفظ واختيار',
-                  style: TextStyle(color: Colors.black),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    ).whenComplete(() {
-      titleController.dispose();
-      areaController.dispose();
-      textController.dispose();
-    });
-  }
-
   bool _isUnpricedCartItem(dynamic item) {
     final price = double.tryParse(item.price?.toString() ?? '0') ?? 0.0;
     final name = item.name?.toString() ?? '';
@@ -350,14 +150,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final verifiedName = (appState.userProfile?['name'] ?? _nameController.text)
         .toString()
         .trim();
+    final verifiedAddress =
+        (appState.userProfile?['address'] ?? _addressDescriptionController.text)
+            .toString()
+            .trim();
 
     if (verifiedName.isEmpty ||
         verifiedPhone.isEmpty ||
-        _addressDescriptionController.text.trim().isEmpty) {
+        verifiedAddress.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'الرجاء التأكد من توفر بيانات الحساب وتفاصيل العنوان',
+            'بيانات الحساب أو العنوان غير مكتملة، يرجى التأكد من بيانات حسابك أولاً.',
           ),
         ),
       );
@@ -382,8 +186,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final formattedCoords =
         '(${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
 
-    final fullAddress =
-        '${_addressDescriptionController.text.trim()} (الإحداثيات: $formattedCoords)';
+    final fullAddress = '$verifiedAddress (الإحداثيات: $formattedCoords)';
 
     final bool hasUnpricedItems =
         appState.cartItems.any((item) => _isUnpricedCartItem(item));
@@ -439,6 +242,48 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
   }
 
+  Widget _buildLockedField({
+    required TextEditingController controller,
+    required String label,
+    required Color textColor,
+    required bool isDark,
+    int maxLines = 1,
+  }) {
+    return IgnorePointer(
+      child: TextField(
+        controller: controller,
+        readOnly: true,
+        enabled: false,
+        enableInteractiveSelection: false,
+        maxLines: maxLines,
+        style: TextStyle(
+          color: textColor,
+          fontWeight: FontWeight.w500,
+        ),
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: const TextStyle(color: Colors.grey),
+          prefixIcon: const Icon(
+            Icons.lock_outline,
+            color: Colors.amber,
+            size: 18,
+          ),
+          filled: true,
+          fillColor: isDark ? const Color(0xFF161616) : Colors.grey[200],
+          disabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(
+              color: isDark ? Colors.white24 : Colors.grey.shade400,
+            ),
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCustomerDataSummaryCard(
     AppState appState,
     Color cardBg,
@@ -470,12 +315,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             children: [
               Icon(Icons.verified_user, color: Colors.amber, size: 18),
               SizedBox(width: 6),
-              Text(
-                'بياناتك المعتمدة للطلب (ثابتة وغير قابلة للتغيير)',
-                style: TextStyle(
-                  color: Colors.amber,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13.5,
+              Expanded(
+                child: Text(
+                  'بياناتك المعتمدة للطلب (ثابتة وغير قابلة للتغيير)',
+                  style: TextStyle(
+                    color: Colors.amber,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
                 ),
               ),
             ],
@@ -499,7 +346,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             label: 'العنوان:',
             value: displayAddress.isNotEmpty
                 ? displayAddress
-                : 'يرجى إدخال تفاصيل العنوان أعلاه',
+                : 'غير محدد في الحساب',
             textColor: textColor,
             isDark: isDark,
           ),
@@ -649,102 +496,51 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    const Row(
                       children: [
-                        const Text(
-                          'بيانات المستلم (معتمدة من الحساب)',
-                          style: TextStyle(
-                            color: Colors.amber,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                              foregroundColor: Colors.amber),
-                          icon: const Icon(Icons.bookmarks, size: 16),
-                          label: const Text(
-                            'عناويني المحفوظة',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          onPressed: () => _showAddressBookBottomSheet(
-                            context,
-                            appState,
-                            cardBg,
-                            textColor,
+                        Icon(Icons.lock, color: Colors.amber, size: 18),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'بيانات المستلم والعنوان (للعرض فقط)',
+                            style: TextStyle(
+                              color: Colors.amber,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
                           ),
                         ),
                       ],
                     ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'هذه البيانات مقيدة ومعتمدة من حسابك ولا يمكن تعديلها أو إضافة بيانات جديدة.',
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontSize: 11.5,
+                      ),
+                    ),
                     const SizedBox(height: 12),
-                    TextField(
+                    _buildLockedField(
                       controller: _nameController,
-                      readOnly: true,
-                      enableInteractiveSelection: false,
-                      style: TextStyle(color: textColor),
-                      decoration: InputDecoration(
-                        labelText:
-                            'الاسم الكامل (غير قابل للتعديل أثناء الطلب)',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        prefixIcon: const Icon(
-                          Icons.lock_outline,
-                          color: Colors.amber,
-                          size: 18,
-                        ),
-                        filled: true,
-                        fillColor: isDark
-                            ? const Color(0xFF161616)
-                            : Colors.grey[200],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
+                      label: 'الاسم الكامل (مقيد)',
+                      textColor: textColor,
+                      isDark: isDark,
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    _buildLockedField(
                       controller: _phoneController,
-                      readOnly: true,
-                      enableInteractiveSelection: false,
-                      keyboardType: TextInputType.phone,
-                      style: TextStyle(color: textColor),
-                      decoration: InputDecoration(
-                        labelText:
-                            'رقم الهاتف (غير قابل للتعديل أثناء الطلب)',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        prefixIcon: const Icon(
-                          Icons.lock_outline,
-                          color: Colors.amber,
-                          size: 18,
-                        ),
-                        filled: true,
-                        fillColor: isDark
-                            ? const Color(0xFF161616)
-                            : Colors.grey[200],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
+                      label: 'رقم الهاتف (مقيد)',
+                      textColor: textColor,
+                      isDark: isDark,
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    _buildLockedField(
                       controller: _addressDescriptionController,
-                      focusNode: _addressFocus,
-                      textInputAction: TextInputAction.done,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) => _submitOrder(appState),
-                      style: TextStyle(color: textColor),
-                      decoration: InputDecoration(
-                        labelText: 'تفاصيل العنوان (شارع، معلم قريب...)',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: isDark
-                            ? const Color(0xFF121212)
-                            : Colors.grey[100],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
+                      label: 'العنوان المعتمد (مقيد)',
+                      textColor: textColor,
+                      isDark: isDark,
+                      maxLines: 2,
                     ),
                   ],
                 ),
