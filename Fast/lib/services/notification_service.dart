@@ -13,12 +13,19 @@ import 'fcm_push_service.dart';
 class NotificationService {
   static bool _isInitialized = false;
   static final Map<String, DateTime> _recentEventTimes = <String, DateTime>{};
+  static String? activeChatOrderId;
+  static String? currentUserRole;
 
   static void Function(Map<String, dynamic> notificationItem)?
       onNotificationReceived;
 
-  static int _nextNotificationId() {
-    return DateTime.now().microsecondsSinceEpoch % 2147483647;
+  static int _stableNotificationId(String key) {
+    var hash = 0x811c9dc5;
+    for (final codeUnit in key.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash == 0 ? 1 : hash;
   }
 
   static String _normalizePhone(String phone) {
@@ -47,9 +54,12 @@ class NotificationService {
   static bool _isDuplicateEvent(String key) {
     final clean = key.trim();
     if (clean.isEmpty) return false;
+    if (FcmPushService.isDuplicateKey(clean)) {
+      return true;
+    }
     final now = DateTime.now();
     _recentEventTimes.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 30,
+      (_, ts) => now.difference(ts).inSeconds > 45,
     );
     if (_recentEventTimes.containsKey(clean)) {
       return true;
@@ -167,13 +177,17 @@ class NotificationService {
             (chatId != null && chatId.isNotEmpty)) &&
         ((orderId != null && orderId.isNotEmpty) ||
             (chatId != null && chatId.isNotEmpty))) {
+      final targetOrderId =
+          (orderId != null && orderId.isNotEmpty) ? orderId : chatId!;
+      if (activeChatOrderId == targetOrderId) return;
+
       if (navigatorKey.currentState != null) {
         navigatorKey.currentState!.push(
           MaterialPageRoute(
             builder: (_) => ChatScreen(
-              orderId:
-                  (orderId != null && orderId.isNotEmpty) ? orderId : chatId!,
-              userRole: (data['recipient_type'] ??
+              orderId: targetOrderId,
+              userRole: (currentUserRole ??
+                      data['recipient_type'] ??
                       data['recipient_role'] ??
                       data['user_role'] ??
                       'customer')
@@ -233,6 +247,7 @@ class NotificationService {
       final cleanId = userId.trim();
 
       if (cleanTable == 'admins') {
+        currentUserRole = 'admin';
         final intAdminId = int.tryParse(cleanId);
         if (intAdminId != null) {
           await FcmPushService.syncTokenForCurrentUser(
@@ -259,6 +274,7 @@ class NotificationService {
           }
         }
       } else if (cleanTable == 'couriers') {
+        currentUserRole = 'courier';
         final authUser = client.auth.currentUser;
         if (authUser != null && cleanId == authUser.id) {
           final rows = await client
@@ -283,6 +299,7 @@ class NotificationService {
           );
         }
       } else if (cleanTable == 'customers') {
+        currentUserRole = 'customer';
         final normalizedPhone = _normalizePhone(cleanId);
         if (normalizedPhone.isNotEmpty) {
           await FcmPushService.syncTokenForCurrentUser(
@@ -308,6 +325,7 @@ class NotificationService {
     dynamic rowId,
     String? phone,
   }) async {
+    currentUserRole = null;
     await FcmPushService.clearTokenForCurrentUser(
       role: role,
       rowId: rowId,
@@ -361,9 +379,24 @@ class NotificationService {
     String? payload,
     String? dedupeKey,
   }) async {
+    final cleanTitle = title.trim();
+    final cleanBody = body.trim();
+    final extractedOrderId =
+        payload?.trim().isNotEmpty == true
+            ? payload!.trim()
+            : _extractOrderIdFromText('$cleanTitle $cleanBody');
+
+    final isChat = cleanTitle.contains('رسالة') ||
+        (dedupeKey?.toLowerCase().contains('chat') ?? false);
+    if (isChat &&
+        extractedOrderId != null &&
+        activeChatOrderId == extractedOrderId) {
+      return;
+    }
+
     final key = (dedupeKey != null && dedupeKey.trim().isNotEmpty)
         ? dedupeKey.trim()
-        : '${title.trim()}|${body.trim()}|${payload ?? ''}';
+        : '$cleanTitle|$cleanBody|${extractedOrderId ?? ''}';
     if (_isDuplicateEvent(key)) return;
 
     try {
@@ -383,6 +416,7 @@ class NotificationService {
         priority: Priority.high,
         playSound: true,
         enableVibration: true,
+        tag: key,
       );
 
       const DarwinNotificationDetails iOSPlatformChannelSpecifics =
@@ -397,15 +431,20 @@ class NotificationService {
         iOS: iOSPlatformChannelSpecifics,
       );
 
-      final String? orderIdPayload =
-          payload ?? _extractOrderIdFromText('$title $body');
+      final String? payloadJson = extractedOrderId != null
+          ? jsonEncode({
+              'order_id': extractedOrderId,
+              if (isChat) 'type': 'chat_message',
+              if (isChat) 'chat_id': extractedOrderId,
+            })
+          : null;
 
       await FcmPushService.localNotificationsPlugin.show(
-        _nextNotificationId(),
-        title,
-        body,
+        _stableNotificationId(key),
+        cleanTitle,
+        cleanBody,
         platformChannelSpecifics,
-        payload: orderIdPayload,
+        payload: payloadJson,
       );
     } catch (e) {
       debugPrint('❌ خطأ في إظهار الإشعار المحلي: $e');
@@ -425,8 +464,9 @@ class NotificationService {
       orderId: orderId,
       eventType: 'chat_message',
       additionalData: {
-        'type': 'chat',
+        'type': 'chat_message',
         if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
+        if (orderId != null && orderId.isNotEmpty) 'chat_id': orderId,
       },
     );
   }
