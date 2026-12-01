@@ -154,6 +154,7 @@ class AppState extends ChangeNotifier {
 
   static const String _supportLocalPhone = '780000000';
   static const String _supportInternationalPhone = '967780000000';
+  static const String _favoritesStorageKey = 'fast_favorite_product_ids';
 
   bool _isDisposed = false;
   bool _isCreatingOrder = false;
@@ -206,7 +207,88 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  // ==================== دوال مساعدة موحدة لحساب الأسعار والأصناف غير المسعرة ====================
+  bool _isChatCurrentlyOpen(String orderId) {
+    final clean = orderId.trim();
+    if (clean.isEmpty) return false;
+    final activeId =
+        NotificationService.activeChatOrderId?.toString().trim() ?? '';
+    return activeId.isNotEmpty && activeId == clean;
+  }
+
+  String _formatChatNotificationPreview(String rawText, String senderLabel) {
+    final trimmed = rawText.trim();
+    const imagePrefixes = ['[[IMG_URL]]', '[[IMG_B64]]', '[IMG]', '[IMAGE]'];
+    for (final prefix in imagePrefixes) {
+      if (trimmed.startsWith(prefix)) {
+        final rest = trimmed.substring(prefix.length);
+        final nl = rest.indexOf('\n');
+        final caption = nl == -1 ? '' : rest.substring(nl + 1).trim();
+        return caption.isNotEmpty
+            ? '📷 أرسل صورة: $caption'
+            : '📷 أرسل صورة في المحادثة';
+      }
+    }
+
+    if (trimmed.startsWith('data:image/')) {
+      return '📷 أرسل صورة في المحادثة';
+    }
+
+    final lines = trimmed.split('\n');
+    final firstLine = lines.first.trim();
+    final lowerFirst = firstLine.toLowerCase();
+    final looksLikeImageUrl = (lowerFirst.startsWith('http://') ||
+            lowerFirst.startsWith('https://')) &&
+        (lowerFirst.contains('/storage/v1/object/public/') ||
+            lowerFirst.endsWith('.jpg') ||
+            lowerFirst.endsWith('.jpeg') ||
+            lowerFirst.endsWith('.png') ||
+            lowerFirst.endsWith('.webp') ||
+            lowerFirst.contains('.jpg?') ||
+            lowerFirst.contains('.jpeg?') ||
+            lowerFirst.contains('.png?') ||
+            lowerFirst.contains('.webp?'));
+
+    if (looksLikeImageUrl) {
+      final caption = lines.length > 1 ? lines.sublist(1).join(' ').trim() : '';
+      return caption.isNotEmpty
+          ? '📷 أرسل صورة: $caption'
+          : '📷 أرسل صورة في المحادثة';
+    }
+
+    return trimmed;
+  }
+
+  Map<String, double>? extractCoordinatesFromAddress(String? address) {
+    if (address == null || address.trim().isEmpty) return null;
+    final text = address.trim();
+
+    final patterns = <RegExp>[
+      RegExp(
+        r'(?:q=|@|ll=|center=|destination=)([-+]?\d{1,2}\.\d+)\s*,\s*([-+]?\d{1,3}\.\d+)',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'([-+]?\d{1,2}\.\d{4,})\s*,\s*([-+]?\d{1,3}\.\d{4,})',
+      ),
+    ];
+
+    for (final regex in patterns) {
+      final match = regex.firstMatch(text);
+      if (match != null && match.groupCount >= 2) {
+        final lat = double.tryParse(match.group(1) ?? '');
+        final lng = double.tryParse(match.group(2) ?? '');
+        if (lat != null &&
+            lng != null &&
+            lat >= -90 &&
+            lat <= 90 &&
+            lng >= -180 &&
+            lng <= 180) {
+          return {'latitude': lat, 'longitude': lng};
+        }
+      }
+    }
+    return null;
+  }
 
   double _parseNum(dynamic val) {
     if (val == null) return 0.0;
@@ -219,7 +301,6 @@ class AppState extends ChangeNotifier {
     return double.tryParse(cleaned) ?? 0.0;
   }
 
-  /// التحقق مما إذا كان الطلب يحتوي على أصناف غير مسعّرة (مثل الصيدلية، البقالة، الخضار، الهدايا)
   bool orderHasUnpricedItems(Map order) {
     final desc =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
@@ -262,7 +343,6 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// استخراج سعر المنتجات الصحيح للطلب بدون خلطه مع رسوم التوصيل
   double getOrderProductsTotal(Map order) {
     final deliveryFee = _parseNum(order['delivery_fee']);
     final explicitProd = _parseNum(
@@ -295,12 +375,10 @@ class AppState extends ChangeNotifier {
     return 0.0;
   }
 
-  /// استخراج رسوم التوصيل للطلب
   double getOrderDeliveryFee(Map order) {
     return _parseNum(order['delivery_fee']);
   }
 
-  /// حساب الإجمالي الكلي الصحيح دائماً = سعر المنتجات + رسوم التوصيل
   double getOrderGrandTotal(Map order) {
     final prodTotal = getOrderProductsTotal(order);
     final deliveryFee = getOrderDeliveryFee(order);
@@ -599,6 +677,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _initializeApplicationState() async {
     await checkPrivacyPolicyStatus();
+    await _loadFavoritesFromPrefs();
     await _loadUserSession();
     await _checkInitialSessions();
     await _loadSavedNotificationsForCurrentRole();
@@ -728,6 +807,7 @@ class AppState extends ChangeNotifier {
       final orderItemsRows = await supabase
           .from('order_items')
           .select('order_id, product_name, quantity')
+          .limit(500)
           .timeout(_fastNetworkTimeout);
 
       final Set<String> ordersWithItems = {};
@@ -1200,6 +1280,11 @@ class AppState extends ChangeNotifier {
   }
 
   double totalRevenue = 0.0;
+  double totalDeliveryFeesRevenue = 0.0;
+  double totalGrandRevenue = 0.0;
+  double todayRevenue = 0.0;
+  double unsettledCourierFees = 0.0;
+  int todayOrdersCount = 0;
   int completedOrdersCount = 0;
   int pendingOrdersCount = 0;
   int cancelledOrdersCount = 0;
@@ -1216,17 +1301,49 @@ class AppState extends ChangeNotifier {
           .timeout(_fastNetworkTimeout);
 
       var revenue = 0.0;
+      var deliveryRevenue = 0.0;
+      var todayRev = 0.0;
+      var unsettledFees = 0.0;
+      var todayCount = 0;
       var completed = 0;
       var pending = 0;
       var cancelled = 0;
 
+      final adenNow = DateTime.now().toUtc().add(const Duration(hours: 3));
+
       for (final order in response) {
         final status = order['status']?.toString().trim();
         final price = _extractOrderProductsTotal(order);
+        final fee = getOrderDeliveryFee(order);
+        final isSettled = order['is_settled'] == true;
+
+        final createdRaw = order['created_at']?.toString() ?? '';
+        final createdUtc = DateTime.tryParse(createdRaw);
+        final isToday = createdUtc != null &&
+            (() {
+              final createdAden =
+                  createdUtc.toUtc().add(const Duration(hours: 3));
+              return createdAden.year == adenNow.year &&
+                  createdAden.month == adenNow.month &&
+                  createdAden.day == adenNow.day;
+            })();
+
+        if (isToday &&
+            status != 'cancelled' &&
+            status != 'cancelledByCustomer') {
+          todayCount++;
+        }
 
         if (status == 'delivered') {
           revenue += price;
+          deliveryRevenue += fee;
           completed++;
+          if (isToday) {
+            todayRev += (price + fee);
+          }
+          if (!isSettled) {
+            unsettledFees += fee;
+          }
         } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
           cancelled++;
         } else {
@@ -1235,6 +1352,11 @@ class AppState extends ChangeNotifier {
       }
 
       totalRevenue = revenue;
+      totalDeliveryFeesRevenue = deliveryRevenue;
+      totalGrandRevenue = revenue + deliveryRevenue;
+      todayRevenue = todayRev;
+      todayOrdersCount = todayCount;
+      unsettledCourierFees = unsettledFees;
       completedOrdersCount = completed;
       pendingOrdersCount = pending;
       cancelledOrdersCount = cancelled;
@@ -1448,6 +1570,30 @@ class AppState extends ChangeNotifier {
   final List<String> _favoriteProductIds = [];
   List<String> get favoriteProductIds => List.unmodifiable(_favoriteProductIds);
 
+  Future<void> _loadFavoritesFromPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_favoritesStorageKey);
+      if (saved != null) {
+        _favoriteProductIds
+          ..clear()
+          ..addAll(saved.where((id) => id.trim().isNotEmpty));
+        _safeNotifyListeners();
+      }
+    } catch (e) {
+      debugPrint('تعذر تحميل المفضلة: $e');
+    }
+  }
+
+  Future<void> _persistFavoritesToPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_favoritesStorageKey, _favoriteProductIds);
+    } catch (e) {
+      debugPrint('تعذر حفظ المفضلة: $e');
+    }
+  }
+
   bool isProductFavorite(String productId) {
     return _favoriteProductIds.contains(productId);
   }
@@ -1458,6 +1604,7 @@ class AppState extends ChangeNotifier {
     } else {
       _favoriteProductIds.add(productId);
     }
+    unawaited(_persistFavoritesToPrefs());
     _safeNotifyListeners();
   }
 
@@ -1806,129 +1953,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<List<String>> getAllAdminFcmTokens() async {
-    try {
-      final response = await supabase
-          .from('admins')
-          .select('fcm_token')
-          .not('fcm_token', 'is', null)
-          .neq('fcm_token', '')
-          .timeout(_fastNetworkTimeout);
-
-      return response
-          .map((e) => e['fcm_token']?.toString().trim() ?? '')
-          .where((id) => id.isNotEmpty)
-          .toSet()
-          .toList();
-    } catch (e) {
-      debugPrint('خطأ في جلب توكنات المشرفين: $e');
-      return [];
-    }
-  }
-
-  Future<String?> getCourierFcmTokenByName(String courierName) async {
-    try {
-      final cleanName = courierName.trim();
-      if (cleanName.isEmpty) return null;
-      final response = await supabase
-          .from('couriers')
-          .select('fcm_token')
-          .ilike('name', cleanName)
-          .not('fcm_token', 'is', null)
-          .neq('fcm_token', '')
-          .limit(3)
-          .timeout(_fastNetworkTimeout);
-
-      for (final row in response) {
-        final tok = row['fcm_token']?.toString().trim() ?? '';
-        if (tok.isNotEmpty) return tok;
-      }
-    } catch (e) {
-      debugPrint('خطأ في جلب توكن المندوب ($courierName): $e');
-    }
-    return null;
-  }
-
-  Future<String?> getCustomerFcmTokenByPhone(String phone) async {
-    try {
-      final cleanPhone = _normalizePhone(phone);
-      if (cleanPhone.isEmpty) return null;
-      final formattedPhone = '+967$cleanPhone';
-      final zeroPhone = '0$cleanPhone';
-      final rows = await supabase
-          .from('customers')
-          .select('fcm_token')
-          .or('phone.eq.$cleanPhone,phone.eq.$formattedPhone,phone.eq.$zeroPhone')
-          .not('fcm_token', 'is', null)
-          .neq('fcm_token', '')
-          .limit(5)
-          .timeout(_fastNetworkTimeout);
-      for (final row in rows) {
-        final tok = row['fcm_token']?.toString().trim() ?? '';
-        if (tok.isNotEmpty) return tok;
-      }
-    } catch (e) {
-      debugPrint('خطأ في جلب توكن العميل ($phone): $e');
-    }
-    return null;
-  }
-
-  Future<String?> getReceiverFcmTokenForChat({
-    dynamic orderId,
-    String? targetChat,
-    String? senderRole,
-  }) async {
-    try {
-      final oid = orderId?.toString().trim() ?? '';
-      if (oid.isEmpty) return null;
-
-      final orderRow = await supabase
-          .from('orders')
-          .select('phone, assigned_courier, driver_name, courier_id')
-          .eq('id', int.tryParse(oid) ?? oid)
-          .maybeSingle()
-          .timeout(_fastNetworkTimeout);
-
-      if (senderRole == 'customer') {
-        final adminTokens = await getAllAdminFcmTokens();
-        return adminTokens.isNotEmpty ? adminTokens.first : null;
-      }
-
-      if (targetChat == 'admin_courier') {
-        final courierId = orderRow?['courier_id']?.toString().trim() ?? '';
-        if (courierId.isNotEmpty) {
-          try {
-            final filterId = int.tryParse(courierId) ?? courierId;
-            final byId = await supabase
-                .from('couriers')
-                .select('fcm_token')
-                .eq('id', filterId)
-                .maybeSingle()
-                .timeout(_fastNetworkTimeout);
-            final tok = byId?['fcm_token']?.toString().trim() ?? '';
-            if (tok.isNotEmpty) return tok;
-          } catch (_) {}
-        }
-        final courierName = (orderRow?['assigned_courier'] ??
-                orderRow?['driver_name'] ??
-                '')
-            .toString()
-            .trim();
-        if (courierName.isNotEmpty && courierName != 'لم يتم التعيين') {
-          return await getCourierFcmTokenByName(courierName);
-        }
-      } else {
-        final custPhone = _normalizePhone(orderRow?['phone']?.toString() ?? '');
-        if (custPhone.isNotEmpty) {
-          return await getCustomerFcmTokenByPhone(custPhone);
-        }
-      }
-    } catch (e) {
-      debugPrint('تعذر تحديد معرف المستلم للشات: $e');
-    }
-    return null;
-  }
-
   String _resolveCanonicalCourierId(String idOrName) {
     final clean = idOrName.trim();
     if (clean.isEmpty) return clean;
@@ -2053,7 +2077,9 @@ class AppState extends ChangeNotifier {
         (chatId != null && chatId.trim().isNotEmpty) ? chatId.trim() : '';
 
     final eventGroup = _canonicalEventGroup(cleanEvent);
-    final dispatchKey = orderIdStr.isNotEmpty && chatIdStr.isEmpty
+    final dispatchKey = orderIdStr.isNotEmpty &&
+            chatIdStr.isEmpty &&
+            eventGroup != 'chat_message'
         ? '$cleanRole|$canonicalRecipientId|$orderIdStr|$eventGroup'
         : '$cleanRole|$canonicalRecipientId|$orderIdStr|$chatIdStr|$cleanTitle|$cleanBody';
     if (_isRecentDispatch(dispatchKey)) {
@@ -2183,9 +2209,13 @@ class AppState extends ChangeNotifier {
               if (_isDisposed) return;
               final msg = payload.newRecord;
               final sender = (msg['sender_type'] ?? '').toString().trim();
-              final text = (msg['message_text'] ?? '').toString().trim();
-              final orderId = msg['order_id']?.toString() ?? '';
-              if (text.isEmpty) return;
+              final rawText = (msg['message_text'] ?? '').toString().trim();
+              final orderId = msg['order_id']?.toString().trim() ?? '';
+              if (rawText.isEmpty) return;
+
+              if (_isChatCurrentlyOpen(orderId)) {
+                return;
+              }
 
               final myPhone =
                   _normalizePhone(userProfile?['phone']?.toString() ?? '');
@@ -2203,9 +2233,11 @@ class AppState extends ChangeNotifier {
               if (isAdminLoggedIn && currentCourier == null) {
                 if (sender != 'admin') {
                   final senderLabel = sender == 'courier' ? 'المندوب' : 'العميل';
+                  final preview =
+                      _formatChatNotificationPreview(rawText, senderLabel);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
-                    text,
+                    preview,
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
@@ -2223,9 +2255,11 @@ class AppState extends ChangeNotifier {
                         assignedCourierId == myCourierId);
                 if (isMyOrder && sender != 'courier') {
                   final senderLabel = sender == 'admin' ? 'الإدارة' : 'العميل';
+                  final preview =
+                      _formatChatNotificationPreview(rawText, senderLabel);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
-                    text,
+                    preview,
                     type: 'chat_message',
                     orderId: orderId,
                     persistToDb: false,
@@ -2236,9 +2270,11 @@ class AppState extends ChangeNotifier {
                   myPhone.isNotEmpty &&
                   orderPhone == myPhone) {
                 final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
+                final preview =
+                    _formatChatNotificationPreview(rawText, senderLabel);
                 addLocalNotification(
                   'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
-                  text,
+                  preview,
                   type: 'chat_message',
                   orderId: orderId,
                   persistToDb: false,
@@ -2263,6 +2299,7 @@ class AppState extends ChangeNotifier {
 
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final cleanText = messageText.trim();
+    final notifPreview = _formatChatNotificationPreview(cleanText, senderRole);
     final newMessage = {
       'order_id': parsedId,
       'sender_type': senderRole,
@@ -2301,7 +2338,7 @@ class AppState extends ChangeNotifier {
             recipientType: 'admin',
             recipientId: 'all',
             title: 'رسالة من العميل على الطلب #$parsedId 💬',
-            body: cleanText,
+            body: notifPreview,
             eventType: 'chat_message',
             orderId: parsedId,
             chatId: parsedId.toString(),
@@ -2311,7 +2348,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'courier',
               recipientId: courierId,
               title: 'رسالة من العميل على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2325,7 +2362,7 @@ class AppState extends ChangeNotifier {
             recipientType: 'admin',
             recipientId: 'all',
             title: 'رسالة من المندوب على الطلب #$parsedId 💬',
-            body: cleanText,
+            body: notifPreview,
             eventType: 'chat_message',
             orderId: parsedId,
             chatId: parsedId.toString(),
@@ -2335,7 +2372,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'customer',
               recipientId: custPhone,
               title: 'رسالة من المندوب على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2350,7 +2387,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'courier',
               recipientId: courierId,
               title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2362,7 +2399,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'customer',
               recipientId: custPhone,
               title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2374,7 +2411,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'customer',
               recipientId: custPhone,
               title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2385,7 +2422,7 @@ class AppState extends ChangeNotifier {
               recipientType: 'courier',
               recipientId: courierId,
               title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
-              body: cleanText,
+              body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
               chatId: parsedId.toString(),
@@ -2396,6 +2433,137 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       debugPrint('خطأ في إرسال الرسالة: $e');
     }
+  }
+
+  Future<void> updateCourierLiveLocation({
+    required double latitude,
+    required double longitude,
+    dynamic orderId,
+  }) async {
+    if (currentCourier == null) return;
+    final courierId = (currentCourier?['id'] ?? '').toString().trim();
+    final courierName = (currentCourier?['name'] ?? '').toString().trim();
+    if (courierId.isEmpty && courierName.isEmpty) return;
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final payload = <String, dynamic>{
+      if (courierId.isNotEmpty) 'courier_id': courierId,
+      if (courierName.isNotEmpty) 'courier_name': courierName,
+      'latitude': latitude,
+      'longitude': longitude,
+      if (orderId != null && orderId.toString().trim().isNotEmpty)
+        'order_id': int.tryParse(orderId.toString()) ?? orderId,
+      'updated_at': nowIso,
+    };
+
+    try {
+      if (courierId.isNotEmpty) {
+        await supabase
+            .from('courier_locations')
+            .upsert(payload, onConflict: 'courier_id')
+            .timeout(_fastNetworkTimeout);
+      } else {
+        await supabase
+            .from('courier_locations')
+            .insert(payload)
+            .timeout(_fastNetworkTimeout);
+      }
+    } catch (_) {
+      try {
+        final fallbackPayload = <String, dynamic>{
+          if (courierId.isNotEmpty) 'courier_id': courierId,
+          if (courierName.isNotEmpty) 'courier_name': courierName,
+          'latitude': latitude,
+          'longitude': longitude,
+          'updated_at': nowIso,
+        };
+        if (courierId.isNotEmpty) {
+          await supabase
+              .from('courier_locations')
+              .upsert(fallbackPayload, onConflict: 'courier_id')
+              .timeout(_fastNetworkTimeout);
+        } else {
+          await supabase
+              .from('courier_locations')
+              .insert(fallbackPayload)
+              .timeout(_fastNetworkTimeout);
+        }
+      } catch (e) {
+        debugPrint('خطأ في تحديث موقع المندوب اللحظي: $e');
+      }
+    }
+  }
+
+  Future<JsonMapNullable> fetchCourierLiveLocation({
+    String? courierId,
+    String? courierName,
+  }) async {
+    final cleanId = (courierId ?? '').trim();
+    final cleanName = (courierName ?? '').trim();
+    if (cleanId.isEmpty && cleanName.isEmpty) return null;
+
+    try {
+      if (cleanId.isNotEmpty) {
+        final byId = await supabase
+            .from('courier_locations')
+            .select()
+            .eq('courier_id', cleanId)
+            .order('updated_at', ascending: false)
+            .limit(1)
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        if (byId != null) return Map<String, dynamic>.from(byId);
+      }
+      if (cleanName.isNotEmpty) {
+        final byName = await supabase
+            .from('courier_locations')
+            .select()
+            .ilike('courier_name', cleanName)
+            .order('updated_at', ascending: false)
+            .limit(1)
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        if (byName != null) return Map<String, dynamic>.from(byName);
+      }
+    } catch (e) {
+      debugPrint('خطأ في جلب موقع المندوب: $e');
+    }
+    return null;
+  }
+
+  Stream<JsonMapNullable> watchCourierLocation({
+    String? courierId,
+    String? courierName,
+  }) {
+    final cleanId = (courierId ?? '').trim();
+    final cleanName = (courierName ?? '').trim();
+
+    if (cleanId.isNotEmpty) {
+      return supabase
+          .from('courier_locations')
+          .stream(primaryKey: ['courier_id'])
+          .eq('courier_id', cleanId)
+          .map((rows) {
+            if (rows.isEmpty) return null;
+            return Map<String, dynamic>.from(rows.first);
+          });
+    }
+
+    return supabase
+        .from('courier_locations')
+        .stream(primaryKey: ['courier_id']).map((rows) {
+      if (rows.isEmpty) return null;
+      if (cleanName.isEmpty) {
+        return Map<String, dynamic>.from(rows.first);
+      }
+      for (final r in rows) {
+        final name = (r['courier_name'] ?? '').toString().trim().toLowerCase();
+        if (name == cleanName.toLowerCase()) {
+          return Map<String, dynamic>.from(r);
+        }
+      }
+      return null;
+    });
   }
 
   Future<void> openFastWhatsApp({
@@ -4238,9 +4406,17 @@ class AppState extends ChangeNotifier {
               final eventGroup = _canonicalEventGroup(
                 (normalized['event_type'] ?? '').toString(),
               );
+              final isChatEvent = eventGroup == 'chat_message';
+              final isOpenChat =
+                  isChatEvent && _isChatCurrentlyOpen(orderIdStr);
+
+              if (isOpenChat) {
+                normalized['is_read'] = true;
+              }
 
               if (_isDuplicateNotification(normalized)) return;
-              if (_isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
+              if (!isChatEvent &&
+                  _isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
                 _registerSeenNotificationKey(normalized);
                 return;
               }
@@ -4249,13 +4425,25 @@ class AppState extends ChangeNotifier {
               notifications.insert(0, normalized);
               unawaited(_persistNotificationsForCurrentRole());
 
+              if (isOpenChat) {
+                final notifId = normalized['id']?.toString().trim() ?? '';
+                if (notifId.isNotEmpty) {
+                  unawaited(markNotificationAsRead(normalized));
+                }
+                _safeNotifyListeners();
+                return;
+              }
+
               final notifTitle = (normalized['title'] ?? '').toString().trim();
               final notifBody = (normalized['body'] ?? '').toString().trim();
               if (notifTitle.isNotEmpty || notifBody.isNotEmpty) {
-                final systemDedupeKey =
-                    orderIdStr.isNotEmpty && eventGroup.isNotEmpty
-                        ? 'order_event|$role|$orderIdStr|$eventGroup'
-                        : _buildNotificationDedupeKey(normalized);
+                final systemDedupeKey = !isChatEvent &&
+                        orderIdStr.isNotEmpty &&
+                        eventGroup.isNotEmpty &&
+                        eventGroup != 'general' &&
+                        eventGroup != 'push'
+                    ? 'order_event|$role|$orderIdStr|$eventGroup'
+                    : 'chat_or_general|$role|$orderIdStr|${notifTitle.hashCode}|${notifBody.hashCode}';
                 unawaited(NotificationService.showLocalNotification(
                   notifTitle.isNotEmpty ? notifTitle : 'إشعار جديد 🔔',
                   notifBody,
@@ -4344,6 +4532,9 @@ class AppState extends ChangeNotifier {
             .trim();
     final eventType =
         (data?['type'] ?? data?['event_type'] ?? 'push').toString();
+    final isOpenChat = _canonicalEventGroup(eventType) == 'chat_message' &&
+        orderId != null &&
+        _isChatCurrentlyOpen(orderId);
 
     final item = _normalizeNotificationItem({
       'recipient_role': currentRole,
@@ -4354,7 +4545,7 @@ class AppState extends ChangeNotifier {
       'created_at': DateTime.now().toIso8601String(),
       'type': eventType,
       'event_type': eventType,
-      'is_read': false,
+      'is_read': isOpenChat,
       if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
       if (data != null && data.isNotEmpty) 'additionalData': data,
     });
@@ -4413,6 +4604,8 @@ class AppState extends ChangeNotifier {
     final cleanOrderId = orderId?.trim() ?? '';
     final cleanType = (type ?? 'general').trim();
     final eventGroup = _canonicalEventGroup(cleanType);
+    final isChatEvent = eventGroup == 'chat_message';
+    final isOpenChat = isChatEvent && _isChatCurrentlyOpen(cleanOrderId);
 
     final item = _normalizeNotificationItem({
       'recipient_role': currentRole,
@@ -4423,14 +4616,14 @@ class AppState extends ChangeNotifier {
       'created_at': now.toIso8601String(),
       'type': cleanType,
       'event_type': cleanType,
-      'is_read': false,
+      'is_read': isOpenChat,
       if (cleanOrderId.isNotEmpty) 'order_id': cleanOrderId,
     });
 
     if (_isDuplicateNotification(item)) return;
-    if (cleanOrderId.isNotEmpty &&
+    if (!isChatEvent &&
+        cleanOrderId.isNotEmpty &&
         eventGroup.isNotEmpty &&
-        eventGroup != 'chat_message' &&
         eventGroup != 'general' &&
         _isRecentOrderEventNotified(currentRole, cleanOrderId, eventGroup)) {
       _registerSeenNotificationKey(item);
@@ -4452,11 +4645,13 @@ class AppState extends ChangeNotifier {
       ));
     }
 
-    if (showSystemLocal) {
-      final systemDedupeKey =
-          cleanOrderId.isNotEmpty && eventGroup.isNotEmpty
-              ? 'order_event|$currentRole|$cleanOrderId|$eventGroup'
-              : _buildNotificationDedupeKey(item);
+    if (showSystemLocal && !isOpenChat) {
+      final systemDedupeKey = !isChatEvent &&
+              cleanOrderId.isNotEmpty &&
+              eventGroup.isNotEmpty &&
+              eventGroup != 'general'
+          ? 'order_event|$currentRole|$cleanOrderId|$eventGroup'
+          : 'chat_or_general|$currentRole|$cleanOrderId|${title.trim().hashCode}|${body.trim().hashCode}';
       unawaited(NotificationService.showLocalNotification(
         title.trim(),
         body.trim(),
@@ -4569,6 +4764,9 @@ class AppState extends ChangeNotifier {
     required double productsTotal,
     required String paymentMethod,
     required String paymentAccount,
+    double? latitude,
+    double? longitude,
+    String? notes,
   }) async {
     if (_isCreatingOrder) return;
     _isCreatingOrder = true;
@@ -4580,9 +4778,17 @@ class AppState extends ChangeNotifier {
       }
 
       final normalizedPhone = _normalizePhone(phone);
+      final cleanName = customerName.trim().isNotEmpty
+          ? customerName.trim()
+          : (userProfile?['name']?.toString().trim() ?? 'عميل');
+      final cleanAddress = address.trim();
+      final extractedCoords = extractCoordinatesFromAddress(cleanAddress);
+      final resolvedLat = latitude ?? extractedCoords?['latitude'];
+      final resolvedLng = longitude ?? extractedCoords?['longitude'];
+
       final now = DateTime.now();
       final fingerprint =
-          '$normalizedPhone|${address.trim()}|${itemsDesc.trim()}|${productsTotal.toStringAsFixed(0)}';
+          '$normalizedPhone|$cleanAddress|${itemsDesc.trim()}|${productsTotal.toStringAsFixed(0)}';
       if (_lastOrderFingerprint == fingerprint &&
           _lastOrderSentAt != null &&
           now.difference(_lastOrderSentAt!).inSeconds < 20) {
@@ -4613,9 +4819,9 @@ class AppState extends ChangeNotifier {
         try {
           final responseData = await ApiService.createOrder(
             items: itemsPayload,
-            address: address.trim(),
-            notes: itemsDesc.trim(),
-            customerName: customerName.trim(),
+            address: cleanAddress,
+            notes: (notes ?? itemsDesc).trim(),
+            customerName: cleanName,
             phone: normalizedPhone,
             couponCode: activeCouponCode,
             paymentMethod: paymentMethod,
@@ -4638,27 +4844,52 @@ class AppState extends ChangeNotifier {
         final netProductsTotal =
             (productsTotal - couponDiscountAmount).clamp(0.0, double.infinity);
 
-        final inserted = await supabase
-            .from('orders')
-            .insert({
-              'customer_name': customerName.trim(),
-              'phone': normalizedPhone,
-              'address': address.trim(),
-              'items_description': itemsDesc.trim(),
-              'items_desc': itemsDesc.trim(),
-              'products_total': netProductsTotal,
-              'total_price': netProductsTotal,
-              'total_amount': netProductsTotal,
-              'delivery_fee': 0,
-              'status': 'waitingForPricing',
-              'payment_method': paymentMethod.trim(),
-              'payment_account': paymentAccount.trim(),
-              'tracking_code': trackingCode,
-              'notes': itemsDesc.trim(),
-            })
-            .select()
-            .single()
-            .timeout(_fastNetworkTimeout);
+        final baseInsertPayload = <String, dynamic>{
+          'customer_name': cleanName,
+          'phone': normalizedPhone,
+          'address': cleanAddress,
+          'items_description': itemsDesc.trim(),
+          'items_desc': itemsDesc.trim(),
+          'products_total': netProductsTotal,
+          'total_price': netProductsTotal,
+          'total_amount': netProductsTotal,
+          'delivery_fee': 0,
+          'status': 'waitingForPricing',
+          'payment_method': paymentMethod.trim(),
+          'payment_account': paymentAccount.trim(),
+          'tracking_code': trackingCode,
+          'notes': (notes ?? itemsDesc).trim(),
+        };
+
+        Map<String, dynamic> inserted;
+        if (resolvedLat != null && resolvedLng != null) {
+          try {
+            inserted = await supabase
+                .from('orders')
+                .insert({
+                  ...baseInsertPayload,
+                  'latitude': resolvedLat,
+                  'longitude': resolvedLng,
+                })
+                .select()
+                .single()
+                .timeout(_fastNetworkTimeout);
+          } catch (_) {
+            inserted = await supabase
+                .from('orders')
+                .insert(baseInsertPayload)
+                .select()
+                .single()
+                .timeout(_fastNetworkTimeout);
+          }
+        } else {
+          inserted = await supabase
+              .from('orders')
+              .insert(baseInsertPayload)
+              .select()
+              .single()
+              .timeout(_fastNetworkTimeout);
+        }
 
         order = Map<String, dynamic>.from(inserted);
 
@@ -4690,10 +4921,11 @@ class AppState extends ChangeNotifier {
 
       lastOrderTrackingCode = trackingCode.isNotEmpty ? trackingCode : null;
       userProfile = {
+        ...?_userProfileData,
         'phone': normalizedPhone,
-        'name': customerName,
+        'name': cleanName,
         'city': currentCity,
-        'address': address,
+        'address': cleanAddress,
       };
 
       if (order.isNotEmpty) {
@@ -4734,7 +4966,7 @@ class AppState extends ChangeNotifier {
           recipientType: 'admin',
           recipientId: 'all',
           title: 'طلب جديد #${orderId ?? ''}',
-          body: 'طلب من $customerName ($normalizedPhone) بانتظار التسعير.',
+          body: 'طلب من $cleanName ($normalizedPhone) بانتظار التسعير.',
           eventType: 'new_order',
           orderId: orderId,
         );
@@ -4747,9 +4979,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// تحديد رسوم التوصيل وتعيين المندوب من قِبل المشرف:
-  /// - إذا كان الطلب يحتوي على منتجات غير مسعّرة: يذهب مباشرة للمندوب (waitingCourierApproval) دون إشعار العميل في هذه الخطوة.
-  /// - إذا كانت المنتجات مسعّرة مسبقاً: يذهب للعميل (pricingSentToCustomer) للموافقة على رسوم التوصيل ثم للمندوب.
   Future<void> setOrderDeliveryFee(
     dynamic orderId,
     double fee,
@@ -5141,7 +5370,6 @@ class AppState extends ChangeNotifier {
     await _submitCourierOrderAction(orderId, 'arrived');
   }
 
-  /// إدخال سعر المنتجات من قِبل المندوب وإرسال رسالة واحدة للعميل بسعر المنتجات + التوصيل معاً
   Future<void> courierSubmitProductsPrice(
     dynamic orderId,
     double variableProductsPrice, {
