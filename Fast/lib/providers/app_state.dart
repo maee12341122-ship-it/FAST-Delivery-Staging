@@ -521,7 +521,6 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// عزل هوية المشرف/المندوب عن هوية العميل لمنع تداخل الصلاحيات والإشعارات
   Future<void> _syncAdminProfileFromAuth(
     User? user, {
     JsonMap? verifiedAdminRow,
@@ -1779,7 +1778,7 @@ class AppState extends ChangeNotifier {
         return 'تم تحديد رسوم التوصيل، بانتظار موافقتك';
       case 'finalPricingSentToCustomer':
       case 'final_pricing_sent_to_customer':
-        return 'تم تحديد سعر المنتجات، بانتظار موافقتك النهائية';
+        return 'تم تحديد سعر المنتجات والتوصيل، بانتظار موافقتك';
       case 'approvedByCustomer':
       case 'waitingCourierApproval':
       case 'waiting_courier_approval':
@@ -2018,7 +2017,6 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// إرسال موحد عبر إدراج صف واحد في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
     required String recipientId,
@@ -4708,8 +4706,8 @@ class AppState extends ChangeNotifier {
       addLocalNotification(
         'تم استلام الطلب #${orderId ?? ''}',
         hasUnpriced
-            ? 'طلبك بانتظار تحديد رسوم التوصيل من المشرف، وسيقوم المندوب بتحديد سعر المنتجات غير المسعّرة عند المحل.'
-            : 'طلبك بانتظار مراجعة المشرف وتأكيد رسوم التوصيل',
+            ? 'طلبك بانتظار تحديد رسوم التوصيل من المشرف، ثم سيقوم المندوب بتسعير المنتجات وإرسال إجمالي الطلب إليك.'
+            : 'طلبك بانتظار مراجعة المشرف وتحديد رسوم التوصيل.',
         type: 'new_order',
         orderId: orderId?.toString(),
         showSystemLocal: true,
@@ -4749,6 +4747,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// تحديد رسوم التوصيل وتعيين المندوب من قِبل المشرف:
+  /// - إذا كان الطلب يحتوي على منتجات غير مسعّرة: يذهب مباشرة للمندوب (waitingCourierApproval) دون إشعار العميل في هذه الخطوة.
+  /// - إذا كانت المنتجات مسعّرة مسبقاً: يذهب للعميل (pricingSentToCustomer) للموافقة على رسوم التوصيل ثم للمندوب.
   Future<void> setOrderDeliveryFee(
     dynamic orderId,
     double fee,
@@ -4796,9 +4797,15 @@ class AppState extends ChangeNotifier {
       final double prodTotal = getOrderProductsTotal(existing);
       final double grandTotal = prodTotal + cleanFee;
 
+      final String targetStatus =
+          hasUnpriced ? 'waitingCourierApproval' : 'pricingSentToCustomer';
+      final String adminMsg = hasUnpriced
+          ? 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي) وإرسال الطلب مباشرة للمندوب لتسعير المنتجات.'
+          : 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي)، بانتظار موافقتك.';
+
       JsonMap updatedOrder = {};
 
-      if (_hasConfiguredBackend) {
+      if (_hasConfiguredBackend && !hasUnpriced) {
         try {
           final responseData = await ApiService.adminPricingOrder(
             _accessToken ?? '',
@@ -4815,18 +4822,14 @@ class AppState extends ChangeNotifier {
       }
 
       if (updatedOrder.isEmpty) {
-        final adminMsg = hasUnpriced
-            ? 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي) — باقي تسعير المنتجات غير المسعّرة عبر المندوب عند المحل.'
-            : 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي)، بانتظار موافقتك.';
-
         final updateData = <String, dynamic>{
           'delivery_fee': cleanFee,
           'assigned_courier': cleanCourierName,
           'driver_name': cleanCourierName,
           if (matchedCourierId != null && matchedCourierId.isNotEmpty)
             'courier_id': matchedCourierId,
-          'status': 'pricingSentToCustomer',
-          'is_fee_sent': true,
+          'status': targetStatus,
+          'is_fee_sent': !hasUnpriced,
           'products_total': prodTotal,
           'total_price': grandTotal,
           'total_amount': grandTotal,
@@ -4855,21 +4858,38 @@ class AppState extends ChangeNotifier {
       _safeNotifyListeners();
 
       unawaited(() async {
-        final custPhone = _normalizePhone(
-          (updatedOrder['phone'] ?? existing['phone'] ?? '').toString(),
-        );
-        if (custPhone.isNotEmpty) {
-          final bodyMsg = hasUnpriced
-              ? 'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي (تنبيه: باقي المندوب سيُحدد سعر المنتجات غير المسعّرة من المحل ويرسله لك). يرجى التأكيد.'
-              : 'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب لمتابعة التوصيل.';
-          await _dispatchUnifiedPushEvent(
-            recipientType: 'customer',
-            recipientId: custPhone,
-            title: 'تم تحديد سعر التوصيل للطلب #$intOrderId',
-            body: bodyMsg,
-            eventType: 'pricing_sent',
-            orderId: intOrderId,
+        final courierRecipient =
+            (matchedCourierId != null && matchedCourierId.isNotEmpty)
+                ? matchedCourierId
+                : cleanCourierName;
+
+        if (hasUnpriced) {
+          if (courierRecipient.isNotEmpty && courierRecipient != 'مندوب عام') {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'courier',
+              recipientId: courierRecipient,
+              title: 'طلب جديد لتسعير المنتجات #$intOrderId 🛒',
+              body:
+                  'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي). يرجى إدخال سعر المنتجات وإرساله للعميل.',
+              eventType: 'courier_assigned',
+              orderId: intOrderId,
+            );
+          }
+        } else {
+          final custPhone = _normalizePhone(
+            (updatedOrder['phone'] ?? existing['phone'] ?? '').toString(),
           );
+          if (custPhone.isNotEmpty) {
+            await _dispatchUnifiedPushEvent(
+              recipientType: 'customer',
+              recipientId: custPhone,
+              title: 'تم تحديد سعر التوصيل للطلب #$intOrderId',
+              body:
+                  'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.',
+              eventType: 'pricing_sent',
+              orderId: intOrderId,
+            );
+          }
         }
       }());
     } catch (e) {
@@ -4899,8 +4919,8 @@ class AppState extends ChangeNotifier {
         : 'cancelledByCustomer';
     final statusMessage = action == 'approve'
         ? (isApprovingFinalPrice
-            ? 'وافق العميل على السعر النهائي، المندوب في طريقه للتسليم'
-            : 'وافق العميل على رسوم التوصيل وجاري تجهيز/متابعة الطلب')
+            ? 'وافق العميل على السعر النهائي (المنتجات + التوصيل)، المندوب في طريقه للتسليم'
+            : 'وافق العميل على رسوم التوصيل، الطلب بانتظار المندوب')
         : 'ألغى العميل الطلب';
 
     JsonMap updatedMap = {};
@@ -4962,7 +4982,7 @@ class AppState extends ChangeNotifier {
           recipientId: courierTarget,
           title: isApprovingFinalPrice
               ? 'وافق العميل على السعر النهائي للطلب #$intOrderId ✅'
-              : 'وافق العميل على الطلب #$intOrderId',
+              : 'وافق العميل على رسوم التوصيل للطلب #$intOrderId',
           body: isApprovingFinalPrice
               ? 'الطلب #$intOrderId جاهز للتسليم مباشرة.'
               : 'الطلب #$intOrderId جاهز لقبولك وتوصيله.',
@@ -5121,6 +5141,7 @@ class AppState extends ChangeNotifier {
     await _submitCourierOrderAction(orderId, 'arrived');
   }
 
+  /// إدخال سعر المنتجات من قِبل المندوب وإرسال رسالة واحدة للعميل بسعر المنتجات + التوصيل معاً
   Future<void> courierSubmitProductsPrice(
     dynamic orderId,
     double variableProductsPrice, {
@@ -5157,7 +5178,7 @@ class AppState extends ChangeNotifier {
       'total_amount': grandTotal,
       'status': 'finalPricingSentToCustomer',
       'admin_message':
-          'تم تحديد سعر المنتجات (${totalProducts.toStringAsFixed(0)} ر.ي) مع التوصيل (${deliveryFee.toStringAsFixed(0)} ر.ي) — الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي، بانتظار موافقتك.',
+          'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي + رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي = الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي (بانتظار موافقتك).',
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     };
 
@@ -5182,9 +5203,9 @@ class AppState extends ChangeNotifier {
         await _dispatchUnifiedPushEvent(
           recipientType: 'customer',
           recipientId: custPhone,
-          title: 'تم تحديد سعر المنتجات للطلب #$intOrderId 💰',
+          title: 'تفاصيل سعر الطلب #$intOrderId 💰',
           body:
-              'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي | التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى الموافقة.',
+              'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي | رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى الموافقة.',
           eventType: 'final_pricing_sent',
           orderId: intOrderId,
         );
