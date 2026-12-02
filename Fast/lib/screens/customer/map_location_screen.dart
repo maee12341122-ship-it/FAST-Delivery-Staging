@@ -44,7 +44,6 @@ class MapLocationScreen extends StatefulWidget {
 
 class _MapLocationScreenState extends State<MapLocationScreen> {
   static const LatLng _taizCenter = LatLng(13.5795, 44.0209);
-  // حدود تعز الكبرى (غرب، جنوب، شرق، شمال) لتقييد البحث والنتائج داخل تعز
   static const double _taizMinLat = 13.42;
   static const double _taizMaxLat = 13.76;
   static const double _taizMinLng = 43.82;
@@ -194,7 +193,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   LatLng? _customerPoint;
   LatLng? _courierLocation;
   String? _resolvedCourierId;
-  DateTime? _courierLastUpdated;
   bool _followCourier = false;
 
   RealtimeChannel? _courierChannel;
@@ -224,7 +222,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         point.longitude <= _taizMaxLng;
   }
 
-  /// ضبط الإحداثيات وتصحيح الترتيب في حال كان خط الطول (lng) مسبوقاً على خط العرض (lat)
   LatLng? _sanitizeLatLng(double? rawA, double? rawB) {
     if (rawA == null || rawB == null) return null;
     if (rawA == 0.0 || rawB == 0.0) return null;
@@ -360,7 +357,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
               if (point != null && mounted) {
                 setState(() {
                   _courierLocation = point;
-                  _courierLastUpdated = DateTime.now();
                 });
                 if (_followCourier) {
                   _mapController.move(point, _mapController.camera.zoom);
@@ -463,7 +459,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         if (point != null) {
           setState(() {
             _courierLocation = point;
-            _courierLastUpdated = DateTime.now();
           });
           if (_followCourier) {
             _mapController.move(point, _mapController.camera.zoom);
@@ -556,7 +551,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
   void _handleTileError(TileImage tile, Object error, StackTrace? stackTrace) {
     _tileErrorStreak++;
-    if (_tileErrorStreak >= 4 && _tileUrlIndex + 1 < _tileUrls.length) {
+    if (_tileErrorStreak >= 3 && _tileUrlIndex + 1 < _tileUrls.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _switchToNextTileSource();
       });
@@ -791,7 +786,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     FocusScope.of(context).unfocus();
     setState(() => _searchingPlace = true);
 
-    // 1. الأولوية للمرجع المحلي الدقيق لمعالم وأحياء تعز لتفادي أي تطابق خارج تعز
     final localMatch = _findLocalTaizMatch(query);
     if (localMatch != null) {
       _userEditedAddressManually = false;
@@ -806,7 +800,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       return;
     }
 
-    // 2. البحث في Nominatim مقيّد بدولة اليمن (ye) وضمن حدود تعز الجغرافية
     try {
       final viewbox =
           '$_taizMinLng,$_taizMaxLat,$_taizMaxLng,$_taizMinLat';
@@ -972,6 +965,40 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     });
   }
 
+  /// التقاط موقع GPS بدقة عالية مع فلترة القراءات الضعيفة عند توفر قراءة أدق
+  Future<Position?> _captureAccuratePosition() async {
+    Position? bestPos;
+    try {
+      final first = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.bestForNavigation,
+        timeLimit: const Duration(seconds: 12),
+      );
+      bestPos = first;
+      if (first.accuracy > 0 && first.accuracy <= 25) {
+        return first;
+      }
+    } catch (_) {}
+
+    try {
+      final second = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 8),
+      );
+      if (bestPos == null ||
+          (second.accuracy > 0 && second.accuracy < bestPos.accuracy)) {
+        bestPos = second;
+      }
+    } catch (_) {}
+
+    if (bestPos != null) return bestPos;
+
+    try {
+      return await Geolocator.getLastKnownPosition();
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _useGps() async {
     setState(() {
       _gettingLocation = true;
@@ -1030,22 +1057,14 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         return;
       }
 
-      Position? position;
-      try {
-        position = await Geolocator.getCurrentPosition(
-          desiredAccuracy: LocationAccuracy.high,
-          timeLimit: const Duration(seconds: 18),
-        );
-      } on TimeoutException {
-        position = await Geolocator.getLastKnownPosition();
-        if (position == null) {
-          if (!mounted) return;
-          setState(() {
-            _error =
-                'تأخر التقاط إشارة الـ GPS؛ يمكنك سحب الدبوس على موقعك مباشرة أو المحاولة مجدداً.';
-          });
-          return;
-        }
+      final position = await _captureAccuratePosition();
+      if (position == null) {
+        if (!mounted) return;
+        setState(() {
+          _error =
+              'تأخر التقاط إشارة الـ GPS؛ يمكنك سحب الدبوس على موقعك مباشرة أو المحاولة مجدداً.';
+        });
+        return;
       }
 
       final point = _sanitizeLatLng(position.latitude, position.longitude);
@@ -1053,40 +1072,21 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
       _userEditedAddressManually = false;
       final localArea = getTaizAreaName(point);
+      final accNote = position.accuracy > 0 && position.accuracy > 35
+          ? ' (دقة GPS ~${position.accuracy.round()}م؛ يمكنك تحريك السهم لضبط الشارع بدقة)'
+          : null;
+
       setState(() {
         _selectedPoint = point;
         _customerPoint ??= point;
         _detectedAreaLabel = localArea;
-        _error = null;
+        _error = accNote;
       });
       _autoFillAddressFromLabel(localArea, force: true);
 
       _mapController.move(point, 17.5);
       unawaited(_reverseGeocodePoint(point, forceAutoFill: true));
-    } catch (error) {
-      try {
-        final lastKnown = await Geolocator.getLastKnownPosition();
-        if (lastKnown != null && mounted) {
-          final fallbackPoint =
-              _sanitizeLatLng(lastKnown.latitude, lastKnown.longitude);
-          if (fallbackPoint != null) {
-            _userEditedAddressManually = false;
-            final localArea = getTaizAreaName(fallbackPoint);
-            setState(() {
-              _selectedPoint = fallbackPoint;
-              _customerPoint ??= fallbackPoint;
-              _detectedAreaLabel = localArea;
-              _error =
-                  'تم جلب آخر موقع معروف؛ يمكنك تحريك الدبوس لتعديل الموضع بدقة.';
-            });
-            _autoFillAddressFromLabel(localArea, force: true);
-            _mapController.move(fallbackPoint, 17.0);
-            unawaited(_reverseGeocodePoint(fallbackPoint, forceAutoFill: true));
-            return;
-          }
-        }
-      } catch (_) {}
-
+    } catch (_) {
       if (mounted) {
         setState(() {
           _error =
@@ -1499,6 +1499,8 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                                 _fromLatLngObj(widget.initialPoint) ??
                                 _taizCenter,
                             initialZoom: 17.0,
+                            minZoom: 5.0,
+                            maxZoom: 19.0,
                             onPositionChanged: _onMapPositionChanged,
                           ),
                           children: [
@@ -1508,7 +1510,10 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                               fallbackUrl: nextTileUrl,
                               userAgentPackageName: 'com.fast.taiz',
                               tileProvider: NetworkTileProvider(),
+                              minZoom: 5,
                               maxZoom: 19,
+                              maxNativeZoom: 18,
+                              keepBuffer: 4,
                               errorTileCallback: _handleTileError,
                             ),
                             if (_courierLocation != null &&
