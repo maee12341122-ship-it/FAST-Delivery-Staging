@@ -153,19 +153,247 @@ class _HomeScreenState extends State<HomeScreen>
     return null;
   }
 
-  void _syncLockedProfileControllers(AppState appState) {
+  /// استخراج الإحداثيات من خريطة بيانات العميل أو العنوان المحفوظ
+  LatLng? _extractSavedCustomerLatLng(AppState appState) {
+    final profile = appState.userProfile;
+    if (profile != null) {
+      final double? lat = double.tryParse(
+          (profile['latitude'] ?? profile['lat'] ?? '').toString());
+      final double? lng = double.tryParse(
+          (profile['longitude'] ?? profile['lng'] ?? profile['lon'] ?? '')
+              .toString());
+      if (lat != null &&
+          lng != null &&
+          lat.isFinite &&
+          lng.isFinite &&
+          lat.abs() <= 90 &&
+          lng.abs() <= 180 &&
+          (lat != 0.0 || lng != 0.0)) {
+        return LatLng(lat, lng);
+      }
+
+      final fromProfileAddr =
+          _parseLatLngFromText((profile['address'] ?? '').toString());
+      if (fromProfileAddr != null) return fromProfileAddr;
+    }
+
+    // البحث في قائمة العناوين المحفوظة داخل AppState إن وُجدت
+    try {
+      final dynamic savedList = (appState as dynamic).savedAddresses;
+      if (savedList is List && savedList.isNotEmpty) {
+        final preferred = savedList.firstWhere(
+          (a) => a is Map && (a['is_default'] == true || a['isDefault'] == true),
+          orElse: () => savedList.first,
+        );
+        if (preferred is Map) {
+          final double? lat = double.tryParse(
+              (preferred['latitude'] ?? preferred['lat'] ?? '').toString());
+          final double? lng = double.tryParse(
+              (preferred['longitude'] ?? preferred['lng'] ?? '').toString());
+          if (lat != null && lng != null && (lat != 0.0 || lng != 0.0)) {
+            return LatLng(lat, lng);
+          }
+          final addrText = (preferred['address'] ??
+                  preferred['details'] ??
+                  preferred['title'] ??
+                  '')
+              .toString();
+          final parsed = _parseLatLngFromText(addrText);
+          if (parsed != null) return parsed;
+        }
+      }
+    } catch (_) {}
+
+    return _parseLatLngFromText(_addressDescriptionController.text);
+  }
+
+  /// استخراج النص الكامل لعنوان العميل المحفوظ مسبقاً
+  String _extractSavedCustomerAddressText(AppState appState) {
+    final profile = appState.userProfile;
+    if (profile != null) {
+      final rawAddr = (profile['address'] ?? '').toString().trim();
+      if (rawAddr.isNotEmpty && !_isWasalliRouteText(rawAddr)) {
+        return rawAddr;
+      }
+    }
+    try {
+      final dynamic savedList = (appState as dynamic).savedAddresses;
+      if (savedList is List && savedList.isNotEmpty) {
+        final preferred = savedList.firstWhere(
+          (a) => a is Map && (a['is_default'] == true || a['isDefault'] == true),
+          orElse: () => savedList.first,
+        );
+        if (preferred is Map) {
+          final addrText = (preferred['address'] ??
+                  preferred['details'] ??
+                  preferred['title'] ??
+                  '')
+              .toString()
+              .trim();
+          if (addrText.isNotEmpty && !_isWasalliRouteText(addrText)) {
+            return addrText;
+          }
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  void _syncLockedProfileControllers(AppState appState,
+      {bool forceRefreshAddress = false}) {
     final profile = appState.userProfile;
     if (profile != null) {
       _nameController.text = (profile['name'] ?? '').toString().trim();
       _phoneController.text = (profile['phone'] ?? '').toString().trim();
-      final rawAddr = (profile['address'] ?? '').toString().trim();
-      if (_addressDescriptionController.text.trim().isEmpty &&
-          rawAddr.isNotEmpty &&
-          !_isWasalliRouteText(rawAddr)) {
-        _addressDescriptionController.text = rawAddr;
-      }
-      _selectedDeliveryLatLng ??= _parseLatLngFromText(rawAddr);
     }
+
+    final savedAddress = _extractSavedCustomerAddressText(appState);
+    if ((forceRefreshAddress ||
+            _addressDescriptionController.text.trim().isEmpty) &&
+        savedAddress.isNotEmpty) {
+      _addressDescriptionController.text = savedAddress;
+    }
+
+    final savedLatLng = _extractSavedCustomerLatLng(appState);
+    if (savedLatLng != null) {
+      _selectedDeliveryLatLng = savedLatLng;
+    }
+  }
+
+  /// التحقق مما إذا كان المتجر أو التطبيق مغلقاً حالياً (يدوياً أو خارج ساعات العمل)
+  bool _isStoreClosedNow(AppState appState) {
+    if (!appState.isStoreOpen) return true;
+
+    final int nowHour = DateTime.now().hour;
+    final int start = appState.startHour;
+    final int end = appState.endHour;
+    if (start != end) {
+      if (start < end) {
+        if (nowHour < start || nowHour >= end) return true;
+      } else {
+        // وردية ليلية تمتد بعد منتصف الليل (مثلاً من 8 صباحاً إلى 2 فجراً)
+        if (nowHour < start && nowHour >= end) return true;
+      }
+    }
+
+    // التحقق من حالة المتاجر المرتبطة بالمنتجات في السلة
+    for (final item in appState.cartItems) {
+      final storeName = item.restaurantId.trim().toLowerCase();
+      if (storeName.isEmpty) continue;
+      for (final store in appState.restaurantsList) {
+        if ((store['name'] ?? '').toString().trim().toLowerCase() ==
+            storeName) {
+          if (!_isStoreOpenStatus(store, appState)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /// إظهار نافذة تنبيه حاسمة عند محاولة التأكيد والمتجر مغلق أو خارج ساعات العمل
+  Future<void> _showStoreClosedAlertDialog(
+      BuildContext context, AppState appState, Color cardBg, Color textColor) {
+    final accent = _accent(appState);
+    final String hoursText =
+        '${_formatHourLabel(appState.startHour)} - ${_formatHourLabel(appState.endHour)}';
+
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: const BorderSide(color: Colors.redAccent, width: 1.4),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.store_mall_directory_outlined,
+                  color: Colors.redAccent, size: 28),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'المتجر مغلق حالياً',
+                  style: TextStyle(
+                    color: Colors.redAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'عذراً، لا يمكن إتمام وتأكيد الطلب في الوقت الحالي لأن المتجر مغلق أو خارج ساعات العمل الرسمية.',
+                style: TextStyle(
+                  color: textColor,
+                  fontSize: 13.5,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.redAccent.withOpacity(0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.access_time_filled_rounded,
+                        color: accent, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'ساعات العمل: $hoursText',
+                        style: TextStyle(
+                          color: textColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 46),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: () {
+                  Navigator.of(dialogCtx).pop();
+                },
+                child: const Text(
+                  'حسناً، فهمت',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _showCleanSnackBar(
@@ -550,6 +778,8 @@ class _HomeScreenState extends State<HomeScreen>
   void _onAppStateChanged() {
     if (!mounted || _observedAppState == null) return;
     final appState = _observedAppState!;
+
+    _syncLockedProfileControllers(appState);
 
     final currentUnread = appState.unreadNotificationsCount;
     if (currentUnread > _previousUnreadCount) {
@@ -2292,7 +2522,15 @@ class _HomeScreenState extends State<HomeScreen>
   void _showCheckoutDialog(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     if (_isSubmittingCheckout) return;
-    _syncLockedProfileControllers(appState);
+
+    // 1. إذا كان المتجر مغلقاً أو خارج ساعات العمل، أوقف الفتح فوراً وأظهر تنبيه الإغلاق
+    if (_isStoreClosedNow(appState)) {
+      _showStoreClosedAlertDialog(context, appState, cardBg, textColor);
+      return;
+    }
+
+    // 2. ربط وتجهيز عنوان العميل وإحداثيات الخريطة المحفوظة مسبقاً تلقائياً
+    _syncLockedProfileControllers(appState, forceRefreshAddress: true);
 
     final String lockedName =
         (appState.userProfile?['name'] ?? _nameController.text)
@@ -2324,6 +2562,8 @@ class _HomeScreenState extends State<HomeScreen>
             final double discount = appState.couponDiscountAmount;
             final double finalTotal =
                 (subtotal - discount) > 0 ? (subtotal - discount) : 0.0;
+            final bool hasLinkedLocation = _selectedDeliveryLatLng != null ||
+                _addressDescriptionController.text.trim().isNotEmpty;
 
             return PopScope(
               canPop: !isSubmittingOrder,
@@ -2468,6 +2708,38 @@ class _HomeScreenState extends State<HomeScreen>
                                     ),
                                   ),
                                   const SizedBox(height: 12),
+                                  if (hasLinkedLocation)
+                                    Container(
+                                      margin: const EdgeInsets.only(bottom: 10),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 12, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.green.withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                            color:
+                                                Colors.green.withOpacity(0.4)),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.check_circle,
+                                              color: Colors.green, size: 18),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              _selectedDeliveryLatLng != null
+                                                  ? 'تم ربط عنوانك وإحداثيات الخريطة المحفوظة تلقائياً'
+                                                  : 'تم ربط عنوانك المحفوظ تلقائياً (يمكنك تعديله عبر الخريطة)',
+                                              style: TextStyle(
+                                                color: textColor,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   SizedBox(
                                     width: double.infinity,
                                     child: OutlinedButton.icon(
@@ -2485,9 +2757,18 @@ class _HomeScreenState extends State<HomeScreen>
                                           : () async {
                                               final existingPoint =
                                                   _selectedDeliveryLatLng ??
-                                                      _parseLatLngFromText(
-                                                          _addressDescriptionController
-                                                              .text);
+                                                      _extractSavedCustomerLatLng(
+                                                          appState);
+                                              final existingAddr =
+                                                  _addressDescriptionController
+                                                          .text
+                                                          .trim()
+                                                          .isNotEmpty
+                                                      ? _addressDescriptionController
+                                                          .text
+                                                          .trim()
+                                                      : _extractSavedCustomerAddressText(
+                                                          appState);
                                               final result =
                                                   await Navigator.push(
                                                 context,
@@ -2500,13 +2781,8 @@ class _HomeScreenState extends State<HomeScreen>
                                                     customerLocation:
                                                         existingPoint,
                                                     initialAddress:
-                                                        _addressDescriptionController
-                                                                .text
-                                                                .trim()
-                                                                .isNotEmpty
-                                                            ? _addressDescriptionController
-                                                                .text
-                                                                .trim()
+                                                        existingAddr.isNotEmpty
+                                                            ? existingAddr
                                                             : null,
                                                     showCourierLive: false,
                                                   ),
@@ -2523,10 +2799,14 @@ class _HomeScreenState extends State<HomeScreen>
                                               if (result != null &&
                                                   result is Map) {
                                                 setDialogState(() {
-                                                  _addressDescriptionController
-                                                          .text =
+                                                  final newAddr =
                                                       (result['address'] ?? '')
-                                                          .toString();
+                                                          .toString()
+                                                          .trim();
+                                                  if (newAddr.isNotEmpty) {
+                                                    _addressDescriptionController
+                                                        .text = newAddr;
+                                                  }
                                                   if (result['latLng']
                                                       is LatLng) {
                                                     _selectedDeliveryLatLng =
@@ -2538,13 +2818,39 @@ class _HomeScreenState extends State<HomeScreen>
                                                             _addressDescriptionController
                                                                 .text);
                                                   }
+                                                  // تحديث عنوان الحساب في الذاكرة ليبقى مرتبطاً تلقائياً
+                                                  if (appState.userProfile !=
+                                                          null &&
+                                                      _addressDescriptionController
+                                                          .text
+                                                          .trim()
+                                                          .isNotEmpty) {
+                                                    appState.userProfile![
+                                                            'address'] =
+                                                        _addressDescriptionController
+                                                            .text
+                                                            .trim();
+                                                    if (_selectedDeliveryLatLng !=
+                                                        null) {
+                                                      appState.userProfile![
+                                                              'latitude'] =
+                                                          _selectedDeliveryLatLng!
+                                                              .latitude;
+                                                      appState.userProfile![
+                                                              'longitude'] =
+                                                          _selectedDeliveryLatLng!
+                                                              .longitude;
+                                                    }
+                                                  }
                                                 });
                                               }
                                             },
                                       icon: Icon(Icons.map, color: accent),
-                                      label: const Text(
-                                          'تحديد الموقع عبر الخريطة والـ GPS',
-                                          style: TextStyle(
+                                      label: Text(
+                                          hasLinkedLocation
+                                              ? 'تعديل أو تأكيد الموقع على الخريطة المحفوظة'
+                                              : 'تحديد الموقع عبر الخريطة والـ GPS',
+                                          style: const TextStyle(
                                               fontWeight: FontWeight.bold)),
                                     ),
                                   ),
@@ -2858,6 +3164,22 @@ class _HomeScreenState extends State<HomeScreen>
                                                   _isSubmittingCheckout)
                                               ? null
                                               : () async {
+                                                  // التحقق الفوري من إغلاق المتجر قبل إرسال الطلب
+                                                  if (_isStoreClosedNow(
+                                                      appState)) {
+                                                    if (Navigator.canPop(ctx)) {
+                                                      Navigator.pop(ctx);
+                                                    }
+                                                    if (this.context.mounted) {
+                                                      await _showStoreClosedAlertDialog(
+                                                          this.context,
+                                                          appState,
+                                                          cardBg,
+                                                          textColor);
+                                                    }
+                                                    return;
+                                                  }
+
                                                   if (!(sheetFormKey
                                                           .currentState
                                                           ?.validate() ??
@@ -2894,6 +3216,30 @@ class _HomeScreenState extends State<HomeScreen>
                                                   _isSubmittingCheckout = true;
                                                   setDialogState(() =>
                                                       isSubmittingOrder = true);
+
+                                                  // تحديث إعدادات المتجر من السيرفر للتأكد قبل الاعتماد النهائي
+                                                  try {
+                                                    await appState
+                                                        .fetchStoreSettings();
+                                                  } catch (_) {}
+
+                                                  if (_isStoreClosedNow(
+                                                      appState)) {
+                                                    _isSubmittingCheckout =
+                                                        false;
+                                                    if (Navigator.canPop(ctx)) {
+                                                      Navigator.pop(ctx);
+                                                    }
+                                                    if (this.context.mounted) {
+                                                      await _showStoreClosedAlertDialog(
+                                                          this.context,
+                                                          appState,
+                                                          cardBg,
+                                                          textColor);
+                                                    }
+                                                    return;
+                                                  }
+
                                                   final itemsDescription =
                                                       appState.cartItems
                                                           .map((item) =>
@@ -2910,8 +3256,8 @@ class _HomeScreenState extends State<HomeScreen>
                                                           .trim();
                                                   final resolvedPoint =
                                                       _selectedDeliveryLatLng ??
-                                                          _parseLatLngFromText(
-                                                              rawAddress);
+                                                          _extractSavedCustomerLatLng(
+                                                              appState);
                                                   final coordsSuffix = resolvedPoint !=
                                                           null
                                                       ? ' (${resolvedPoint.latitude.toStringAsFixed(6)}, ${resolvedPoint.longitude.toStringAsFixed(6)})'
@@ -5745,6 +6091,11 @@ class _CartTabView extends StatelessWidget {
             onPressed: state._isSubmittingCheckout
                 ? null
                 : () {
+                    if (state._isStoreClosedNow(appState)) {
+                      state._showStoreClosedAlertDialog(
+                          context, appState, cardBg, textColor);
+                      return;
+                    }
                     state._showCheckoutDialog(
                         context, appState, cardBg, textColor);
                   },
