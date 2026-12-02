@@ -263,20 +263,62 @@ class _CourierScreenState extends State<CourierScreen> {
     );
   }
 
-  Future<void> _openMap(String address) async {
+  /// استخراج الإحداثيات بدقة من الحقول أو النص ثم فتح الملاحة بالإحداثيات الرقمية الصافية مع بديل مباشر للخريطة
+  Future<void> _openMap(
+    String address, {
+    Map<String, double>? explicitCoords,
+    bool preferPinSearch = false,
+  }) async {
+    final appState = Provider.of<AppState>(context, listen: false);
+    final coords = explicitCoords ?? appState.extractCoordinatesFromAddress(address);
+
+    if (coords != null) {
+      final lat = coords['latitude']!;
+      final lng = coords['longitude']!;
+      final coordStr = '$lat,$lng';
+
+      final Uri primaryUri = preferPinSearch
+          ? Uri.parse(
+              'https://www.google.com/maps/search/?api=1&query=$coordStr')
+          : Uri.parse(
+              'https://www.google.com/maps/dir/?api=1&destination=$coordStr&travelmode=driving');
+
+      if (await canLaunchUrl(primaryUri)) {
+        await launchUrl(primaryUri, mode: LaunchMode.externalApplication);
+        return;
+      }
+
+      final fallbackSearchUri = Uri.parse(
+          'https://www.google.com/maps/search/?api=1&query=$coordStr');
+      if (await canLaunchUrl(fallbackSearchUri)) {
+        await launchUrl(fallbackSearchUri, mode: LaunchMode.externalApplication);
+        return;
+      }
+
+      final geoUri = Uri.parse('geo:$coordStr?q=$coordStr');
+      if (await canLaunchUrl(geoUri)) {
+        await launchUrl(geoUri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    }
+
+    final cleanText = address
+        .replaceAll(RegExp(r'\([^\)]*\)'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
     final query = Uri.encodeComponent(
-        address.trim().isNotEmpty ? address.trim() : 'Taiz, Yemen');
-    final googleMapsUrl =
-        Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$query');
+        cleanText.isNotEmpty ? cleanText : 'Taiz, Yemen');
+    final googleMapsUrl = preferPinSearch
+        ? Uri.parse('https://www.google.com/maps/search/?api=1&query=$query')
+        : Uri.parse(
+            'https://www.google.com/maps/dir/?api=1&destination=$query');
 
     if (await canLaunchUrl(googleMapsUrl)) {
       await launchUrl(googleMapsUrl, mode: LaunchMode.externalApplication);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تعذر فتح الخريطة حالياً ❌')),
-        );
-      }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر فتح الخريطة حالياً ❌')),
+      );
     }
   }
 
@@ -309,7 +351,7 @@ class _CourierScreenState extends State<CourierScreen> {
   }
 
   String? _extractOrderIdFromText(String text) {
-    final regExp = RegExp(r'(?:طلب|#)\s*(\d+)');
+    final RegExp regExp = RegExp(r'(?:طلب|#)\s*(\d+)');
     final match = regExp.firstMatch(text);
     if (match != null && match.groupCount >= 1) {
       return match.group(1);
@@ -757,6 +799,7 @@ class _CourierScreenState extends State<CourierScreen> {
 
   Widget _buildWassalliTwoStepRouteCard(
     BuildContext context,
+    AppState appState,
     Map order,
     String orderId,
     String orderStatus,
@@ -764,6 +807,9 @@ class _CourierScreenState extends State<CourierScreen> {
     final route = _parseWassalliRoute(order);
     final pickupLocation = route['pickup']!;
     final dropoffLocation = route['dropoff']!;
+
+    final pickupCoords = appState.extractPickupCoordinatesFromOrder(order);
+    final dropoffCoords = appState.extractDropoffCoordinatesFromOrder(order);
 
     final bool hasCompletedDeliveryPhase = orderStatus == 'arrivedToCustomer' ||
         orderStatus == 'arrived' ||
@@ -858,7 +904,10 @@ class _CourierScreenState extends State<CourierScreen> {
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8)),
                         ),
-                        onPressed: () => _openMap(pickupLocation),
+                        onPressed: () => _openMap(
+                          pickupLocation,
+                          explicitCoords: pickupCoords,
+                        ),
                         icon: const Icon(Icons.near_me,
                             color: Colors.amber, size: 15),
                         label: const Text(
@@ -952,34 +1001,68 @@ class _CourierScreenState extends State<CourierScreen> {
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 6),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(
+                              color: isOnDeliveryLeg
+                                  ? Colors.cyanAccent
+                                  : Colors.white38),
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: () => _openMap(
+                          dropoffLocation,
+                          explicitCoords: dropoffCoords,
+                        ),
+                        icon: Icon(
+                          Icons.flag,
                           color: isOnDeliveryLeg
                               ? Colors.cyanAccent
-                              : Colors.white38),
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8)),
-                    ),
-                    onPressed: () => _openMap(dropoffLocation),
-                    icon: Icon(
-                      Icons.flag,
-                      color: isOnDeliveryLeg ? Colors.cyanAccent : Colors.grey,
-                      size: 15,
-                    ),
-                    label: Text(
-                      'ملاحة لموقع التسليم',
-                      style: TextStyle(
-                        color:
-                            isOnDeliveryLeg ? Colors.cyanAccent : Colors.grey,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
+                              : Colors.grey,
+                          size: 15,
+                        ),
+                        label: Text(
+                          'ملاحة لموقع التسليم',
+                          style: TextStyle(
+                            color: isOnDeliveryLeg
+                                ? Colors.cyanAccent
+                                : Colors.grey,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    const SizedBox(width: 6),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Colors.amber),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () => _openMap(
+                        dropoffLocation,
+                        explicitCoords: dropoffCoords,
+                        preferPinSearch: true,
+                      ),
+                      icon: const Icon(Icons.place,
+                          color: Colors.amber, size: 15),
+                      label: const Text(
+                        'دبوس الخريطة',
+                        style: TextStyle(
+                          color: Colors.amber,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1613,14 +1696,19 @@ class _CourierScreenState extends State<CourierScreen> {
         final isUpdating = _updatingOrderIds.contains(orderId);
         final bool isWassalli = _isWassalliServiceOrder(order);
         final route = isWassalli ? _parseWassalliRoute(order) : null;
+        final bool isDropoffLeg = isWassalli &&
+            (orderStatus == 'arrivedToCustomer' ||
+                orderStatus == 'arrived' ||
+                orderStatus == 'delivered' ||
+                _pickedUpWassalliOrderIds.contains(orderId));
         final String mapTargetAddress = isWassalli
-            ? ((orderStatus == 'arrivedToCustomer' ||
-                    orderStatus == 'arrived' ||
-                    orderStatus == 'delivered' ||
-                    _pickedUpWassalliOrderIds.contains(orderId))
-                ? route!['dropoff']!
-                : route!['pickup']!)
+            ? (isDropoffLeg ? route!['dropoff']! : route!['pickup']!)
             : customerAddress;
+        final Map<String, double>? mapTargetCoords = isWassalli
+            ? (isDropoffLeg
+                ? appState.extractDropoffCoordinatesFromOrder(order)
+                : appState.extractPickupCoordinatesFromOrder(order))
+            : appState.extractDropoffCoordinatesFromOrder(order);
 
         final deliveryFee = appState.getOrderDeliveryFee(order);
         final productsPrice = _resolveProductsPrice(appState, order);
@@ -1742,7 +1830,7 @@ class _CourierScreenState extends State<CourierScreen> {
                   const SizedBox(height: 10),
                   if (isWassalli)
                     _buildWassalliTwoStepRouteCard(
-                        context, order, orderId, orderStatus),
+                        context, appState, order, orderId, orderStatus),
                   Row(
                     children: [
                       const Icon(Icons.location_on,
@@ -1780,7 +1868,10 @@ class _CourierScreenState extends State<CourierScreen> {
                             fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
-                      onPressed: () => _openMap(mapTargetAddress),
+                      onPressed: () => _openMap(
+                        mapTargetAddress,
+                        explicitCoords: mapTargetCoords,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 6),
