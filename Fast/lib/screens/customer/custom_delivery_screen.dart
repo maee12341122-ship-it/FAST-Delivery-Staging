@@ -17,7 +17,6 @@ class CustomDeliveryScreen extends StatefulWidget {
 class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
   final _formKey = GlobalKey<FormState>();
 
-  // حقول الربط الثلاثي (من أين، إلى أين، وصف الغرض والملاحظات)
   final TextEditingController _pickupController = TextEditingController();
   final TextEditingController _dropoffController = TextEditingController();
   final TextEditingController _itemDescriptionController =
@@ -47,7 +46,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     super.dispose();
   }
 
-  /// التحقق من صحة الإحداثيات وتصحيح الترتيب إن كان خط الطول (lng) مسبوقاً على خط العرض (lat)
   LatLng? _sanitizeLatLng(double? rawA, double? rawB) {
     if (rawA == null || rawB == null) return null;
     if (rawA == 0.0 || rawB == 0.0) return null;
@@ -86,7 +84,7 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
 
   String _formatCoords(LatLng point) {
     final clean = _sanitizeLatLng(point.latitude, point.longitude) ?? point;
-    return '(${clean.latitude.toStringAsFixed(5)}, ${clean.longitude.toStringAsFixed(5)})';
+    return '(${clean.latitude.toStringAsFixed(6)}, ${clean.longitude.toStringAsFixed(6)})';
   }
 
   String _cleanAddressLabel(String rawText) {
@@ -103,7 +101,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
         .trim();
   }
 
-  // اختيار الموقع إما من الخريطة أو من العناوين المحفوظة بشكل متسلسل
   Future<void> _pickLocationOptions({
     required TextEditingController targetController,
     required bool isPickup,
@@ -175,6 +172,7 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
         MaterialPageRoute(
           builder: (context) => MapLocationScreen(
             initialPoint: currentPoint,
+            customerLocation: currentPoint,
             initialAddress: currentText.isNotEmpty ? currentText : null,
             showCourierLive: false,
           ),
@@ -210,7 +208,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
     }
   }
 
-  // نافذة اختيار العنوان من العناوين المحفوظة للمستخدم
   Future<void> _showSavedAddressesDialog({
     required TextEditingController targetController,
     required bool isPickup,
@@ -325,11 +322,11 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
 
       final LatLng? cleanPickupPoint = _pickupLatLng != null
           ? _sanitizeLatLng(_pickupLatLng!.latitude, _pickupLatLng!.longitude)
-          : null;
+          : _extractLatLngFromText(_pickupController.text);
       final LatLng? cleanDropoffPoint = _dropoffLatLng != null
           ? _sanitizeLatLng(
               _dropoffLatLng!.latitude, _dropoffLatLng!.longitude)
-          : null;
+          : _extractLatLngFromText(_dropoffController.text);
 
       final pickupCoordsStr =
           cleanPickupPoint != null ? ' ${_formatCoords(cleanPickupPoint)}' : '';
@@ -337,20 +334,17 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
           ? ' ${_formatCoords(cleanDropoffPoint)}'
           : '';
 
-      // اعتماد إحداثيات التسليم (أو الاستلام كبديل) بصيغة موحدة ونظيفة لربطها بخريطة التتبع والمندوب
       final LatLng? primaryCustomerPoint = cleanDropoffPoint ?? cleanPickupPoint;
       final primaryCoordsTag = primaryCustomerPoint != null
           ? ' (الإحداثيات: ${_formatCoords(primaryCustomerPoint)})'
           : '';
 
-      // دمج تفاصيل النقل والمسار في وصف الطلب والعنوان لترسل للإدارة والمندوب بدقة
       final fullAddress = 'من: $pickup ➡️ إلى: $dropoff$primaryCoordsTag';
       final itemsDesc = '📦 [خدمة وصل لي الخاصة]\n'
           '📍 مكان الاستلام: $pickup$pickupCoordsStr\n'
           '🎯 مكان التوصيل: $dropoff$dropoffCoordsStr\n'
           '🏷️ الغرض: $itemDesc${notes.isNotEmpty ? '\n💬 ملاحظات: $notes' : ''}';
 
-      // 1) إنشاء الطلب وتسجيله
       await appState.createOrder(
         customerName: customerName.isNotEmpty ? customerName : 'عميل',
         phone: phoneRaw,
@@ -359,11 +353,12 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
         productsTotal: 0.0,
         paymentMethod: 'cash',
         paymentAccount: 'cash_on_delivery',
+        latitude: primaryCustomerPoint?.latitude,
+        longitude: primaryCustomerPoint?.longitude,
       );
 
       if (!mounted) return;
 
-      // 2) تفريغ الحقول والإحداثيات بشكل تسلسلي بعد نجاح الإرسال
       _pickupController.clear();
       _dropoffController.clear();
       _itemDescriptionController.clear();
@@ -371,7 +366,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
       _pickupLatLng = null;
       _dropoffLatLng = null;
 
-      // 3) إظهار التنبيه والعودة للشاشة السابقة
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content:
@@ -458,7 +452,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                     ),
                     const SizedBox(height: 20),
 
-                    // 1️⃣ حقل الاستلام (من أين)
                     TextFormField(
                       controller: _pickupController,
                       focusNode: _pickupFocus,
@@ -496,7 +489,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                           _pickupLatLng!, 'إحداثيات الاستلام'),
                     const SizedBox(height: 14),
 
-                    // 2️⃣ حقل التوصيل (إلى أين)
                     TextFormField(
                       controller: _dropoffController,
                       focusNode: _dropoffFocus,
@@ -534,7 +526,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                           _dropoffLatLng!, 'إحداثيات التسليم'),
                     const SizedBox(height: 14),
 
-                    // 3️⃣ وصف الغرض أو الشحنة
                     TextFormField(
                       controller: _itemDescriptionController,
                       focusNode: _itemFocus,
@@ -562,7 +553,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // 4️⃣ ملاحظات إضافية
                     TextFormField(
                       controller: _notesController,
                       focusNode: _notesFocus,
@@ -581,7 +571,6 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
                     ),
                     const SizedBox(height: 24),
 
-                    // زر الإرسال
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.amber,
