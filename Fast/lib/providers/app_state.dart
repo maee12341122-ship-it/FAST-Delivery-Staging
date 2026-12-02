@@ -265,9 +265,34 @@ class AppState extends ChangeNotifier {
     return trimmed;
   }
 
-  Map<String, double>? extractCoordinatesFromAddress(String? address) {
-    if (address == null || address.trim().isEmpty) return null;
+  /// تصحيح ترتيب الإحداثيات إذا جاء خط الطول (lng) قبل خط العرض (lat)
+  Map<String, double>? _sanitizeLatLngPair(double? rawA, double? rawB) {
+    if (rawA == null || rawB == null) return null;
+    if (rawA == 0.0 || rawB == 0.0) return null;
+    if (!rawA.isFinite || !rawB.isFinite) return null;
+
+    double lat = rawA;
+    double lng = rawB;
+
+    final bool aLooksLikeLngInYemen = lat >= 41.0 && lat <= 56.0;
+    final bool bLooksLikeLatInYemen = lng >= 11.0 && lng <= 20.0;
+    if (aLooksLikeLngInYemen && bLooksLikeLatInYemen) {
+      lat = rawB;
+      lng = rawA;
+    } else if (lat.abs() > 90 && lng.abs() <= 90) {
+      lat = rawB;
+      lng = rawA;
+    }
+
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    return {'latitude': lat, 'longitude': lng};
+  }
+
+  /// استخراج جميع أزواج الإحداثيات في النص (مفيد لطلبات "وصل لي" ذات النقطتين: استلام وتسليم)
+  List<Map<String, double>> extractAllCoordinatesFromAddress(String? address) {
+    if (address == null || address.trim().isEmpty) return const [];
     final text = address.trim();
+    final results = <Map<String, double>>[];
 
     final patterns = <RegExp>[
       RegExp(
@@ -275,26 +300,82 @@ class AppState extends ChangeNotifier {
         caseSensitive: false,
       ),
       RegExp(
-        r'([-+]?\d{1,2}\.\d{4,})\s*,\s*([-+]?\d{1,3}\.\d{4,})',
+        r'([-+]?\d{1,2}\.\d{3,})\s*[,،]\s*([-+]?\d{1,3}\.\d{3,})',
       ),
     ];
 
     for (final regex in patterns) {
-      final match = regex.firstMatch(text);
-      if (match != null && match.groupCount >= 2) {
-        final lat = double.tryParse(match.group(1) ?? '');
-        final lng = double.tryParse(match.group(2) ?? '');
-        if (lat != null &&
-            lng != null &&
-            lat >= -90 &&
-            lat <= 90 &&
-            lng >= -180 &&
-            lng <= 180) {
-          return {'latitude': lat, 'longitude': lng};
+      for (final match in regex.allMatches(text)) {
+        if (match.groupCount >= 2) {
+          final a = double.tryParse(match.group(1) ?? '');
+          final b = double.tryParse(match.group(2) ?? '');
+          final clean = _sanitizeLatLngPair(a, b);
+          if (clean != null) {
+            final exists = results.any(
+              (item) =>
+                  (item['latitude']! - clean['latitude']!).abs() < 0.00001 &&
+                  (item['longitude']! - clean['longitude']!).abs() < 0.00001,
+            );
+            if (!exists) {
+              results.add(clean);
+            }
+          }
         }
       }
     }
+    return results;
+  }
+
+  Map<String, double>? extractCoordinatesFromAddress(String? address) {
+    final all = extractAllCoordinatesFromAddress(address);
+    return all.isNotEmpty ? all.first : null;
+  }
+
+  Map<String, double>? extractPickupCoordinatesFromOrder(Map order) {
+    final desc =
+        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
+    final pickupMatch = RegExp(
+      r'(?:مكان الاستلام|الاستلام|من)[:\s]*[^\n\(\r]*\(\s*([-+]?\d+(?:\.\d+)?)\s*[,،]\s*([-+]?\d+(?:\.\d+)?)\s*\)',
+    ).firstMatch(desc);
+    if (pickupMatch != null && pickupMatch.groupCount >= 2) {
+      final clean = _sanitizeLatLngPair(
+        double.tryParse(pickupMatch.group(1) ?? ''),
+        double.tryParse(pickupMatch.group(2) ?? ''),
+      );
+      if (clean != null) return clean;
+    }
+
+    final allInDesc = extractAllCoordinatesFromAddress(desc);
+    if (allInDesc.isNotEmpty) return allInDesc.first;
     return null;
+  }
+
+  Map<String, double>? extractDropoffCoordinatesFromOrder(Map order) {
+    final desc =
+        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
+    final dropoffMatch = RegExp(
+      r'(?:مكان التوصيل|مكان التسليم|التوصيل|التسليم|إلى)[:\s]*[^\n\(\r]*\(\s*([-+]?\d+(?:\.\d+)?)\s*[,،]\s*([-+]?\d+(?:\.\d+)?)\s*\)',
+    ).firstMatch(desc);
+    if (dropoffMatch != null && dropoffMatch.groupCount >= 2) {
+      final clean = _sanitizeLatLngPair(
+        double.tryParse(dropoffMatch.group(1) ?? ''),
+        double.tryParse(dropoffMatch.group(2) ?? ''),
+      );
+      if (clean != null) return clean;
+    }
+
+    final allInDesc = extractAllCoordinatesFromAddress(desc);
+    if (allInDesc.length >= 2) return allInDesc[1];
+
+    final addr = order['address']?.toString() ?? '';
+    final inAddr = extractCoordinatesFromAddress(addr);
+    if (inAddr != null) return inAddr;
+
+    final rawLat = double.tryParse(
+        (order['latitude'] ?? order['lat'] ?? '').toString());
+    final rawLng = double.tryParse(
+        (order['longitude'] ?? order['lng'] ?? order['lon'] ?? '').toString());
+    return _sanitizeLatLngPair(rawLat, rawLng);
   }
 
   double _parseNum(dynamic val) {
@@ -1976,12 +2057,13 @@ class AppState extends ChangeNotifier {
           .maybeSingle()
           .timeout(_fastNetworkTimeout);
 
+      final cleanReview = reviewText.trim();
       final payload = <String, dynamic>{
         'order_id': intOrderId,
         'target_type': 'courier',
         'target_id': targetId,
         'rating': rating,
-        'comment': reviewText.trim(),
+        'comment': cleanReview,
         'customer_phone': customerPhone,
       };
 
@@ -2002,6 +2084,28 @@ class AppState extends ChangeNotifier {
       ratedCourierOrderStars[intOrderId] = rating.round().clamp(1, 5);
       await fetchCourierAverages();
       _safeNotifyListeners();
+
+      // إرسال إشعار خارجي للمندوب وللإدارة بتفاصيل التقييم والملاحظة
+      final starsText = '${rating.toStringAsFixed(1)} ⭐';
+      final reviewSnippet =
+          cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'courier',
+        recipientId: targetId,
+        title: 'تقييم جديد لك على الطلب #$intOrderId $starsText',
+        body: 'قيّم العميل خدمتك بـ $starsText$reviewSnippet.',
+        eventType: 'courier_rating',
+        orderId: intOrderId,
+      ));
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'admin',
+        recipientId: 'all',
+        title: 'تقييم للمندوب على الطلب #$intOrderId $starsText',
+        body:
+            'المندوب: ${courierName.trim().isNotEmpty ? courierName.trim() : targetId} • التقييم: $starsText$reviewSnippet.',
+        eventType: 'courier_rating_admin',
+        orderId: intOrderId,
+      ));
     } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -2048,12 +2152,13 @@ class AppState extends ChangeNotifier {
           .maybeSingle()
           .timeout(_fastNetworkTimeout);
 
+      final cleanReview = reviewText.trim();
       final payload = <String, dynamic>{
         'order_id': intOrderId,
         'target_type': 'restaurant',
         'target_id': targetId,
         'rating': rating,
-        'comment': reviewText.trim(),
+        'comment': cleanReview,
         'customer_phone': customerPhone,
       };
 
@@ -2072,6 +2177,18 @@ class AppState extends ChangeNotifier {
 
       unawaited(fetchRestaurantAverages());
       _safeNotifyListeners();
+
+      final starsText = '${rating.toStringAsFixed(1)} ⭐';
+      final reviewSnippet =
+          cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'admin',
+        recipientId: 'all',
+        title: 'تقييم جديد للطلب #$intOrderId $starsText',
+        body: 'الجهة: $targetId • التقييم: $starsText$reviewSnippet.',
+        eventType: 'restaurant_rating',
+        orderId: intOrderId,
+      ));
     } catch (e) {
       debugPrint('خطأ في تقييم المطعم: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -2133,7 +2250,7 @@ class AppState extends ChangeNotifier {
   bool _isRecentDispatch(String dedupeSignature) {
     final now = DateTime.now();
     _recentDispatchTimestamps.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 45,
+      (_, ts) => now.difference(ts).inSeconds > 20,
     );
     if (_recentDispatchTimestamps.containsKey(dedupeSignature)) {
       return true;
@@ -2194,7 +2311,7 @@ class AppState extends ChangeNotifier {
     if (orderId.isEmpty || eventGroup.isEmpty) return false;
     final now = DateTime.now();
     _recentOrderStatusNotifTimestamps.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 20,
+      (_, ts) => now.difference(ts).inSeconds > 15,
     );
     final sig = '$role|$orderId|$eventGroup';
     if (_recentOrderStatusNotifTimestamps.containsKey(sig)) {
@@ -2204,6 +2321,7 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  /// إطلاق الإشعار الخارجي (Push / Edge Function / Local) + تسجيله في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
     required String recipientId,
@@ -2253,6 +2371,7 @@ class AppState extends ChangeNotifier {
       'title': cleanTitle,
       'body': cleanBody,
       'event_type': cleanEvent,
+      'type': cleanEvent,
       'recipient_role': cleanRole,
       'recipient_type': cleanRole,
       'recipient_id': canonicalRecipientId,
@@ -2279,6 +2398,49 @@ class AppState extends ChangeNotifier {
           .timeout(_fastNetworkTimeout);
     } catch (e) {
       debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
+    }
+
+    // استدعاء Edge Function لإرسال Push خارجي فوري إذا كانت مفعّلة في Supabase
+    unawaited(() async {
+      try {
+        await supabase.functions.invoke(
+          'send-push-notification',
+          body: {
+            'recipient_role': cleanRole,
+            'recipient_type': cleanRole,
+            'recipient_id': canonicalRecipientId,
+            'title': cleanTitle,
+            'body': cleanBody,
+            'event_type': cleanEvent,
+            if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
+            if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
+            'data': dataPayload,
+          },
+        ).timeout(const Duration(seconds: 6));
+      } catch (_) {}
+    }());
+
+    // إشعار محلي فوري على الجهاز الحالي إذا كان المستهدف هو الجلسة النشطة حالياً
+    final activeRole = _currentRecipientRole();
+    final activeId = _currentRecipientId();
+    final isCurrentDeviceTarget = activeRole == cleanRole &&
+        (cleanRole == 'admin' ||
+            activeId == canonicalRecipientId ||
+            (cleanRole == 'courier' &&
+                (currentCourier?['name']?.toString().trim().toLowerCase() ==
+                    rawRecipientId.toLowerCase())));
+
+    if (isCurrentDeviceTarget) {
+      final isOpenChat =
+          eventGroup == 'chat_message' && _isChatCurrentlyOpen(orderIdStr);
+      if (!isOpenChat) {
+        unawaited(NotificationService.showLocalNotification(
+          cleanTitle,
+          cleanBody,
+          payload: orderIdStr.isNotEmpty ? orderIdStr : null,
+          dedupeKey: 'push_local|$dispatchKey',
+        ));
+      }
     }
   }
 
@@ -2601,6 +2763,9 @@ class AppState extends ChangeNotifier {
     dynamic orderId,
   }) async {
     if (currentCourier == null) return;
+    final cleanCoords = _sanitizeLatLngPair(latitude, longitude);
+    if (cleanCoords == null) return;
+
     final courierId = (currentCourier?['id'] ?? '').toString().trim();
     final courierName = (currentCourier?['name'] ?? '').toString().trim();
     if (courierId.isEmpty && courierName.isEmpty) return;
@@ -2609,8 +2774,8 @@ class AppState extends ChangeNotifier {
     final payload = <String, dynamic>{
       if (courierId.isNotEmpty) 'courier_id': courierId,
       if (courierName.isNotEmpty) 'courier_name': courierName,
-      'latitude': latitude,
-      'longitude': longitude,
+      'latitude': cleanCoords['latitude'],
+      'longitude': cleanCoords['longitude'],
       if (orderId != null && orderId.toString().trim().isNotEmpty)
         'order_id': int.tryParse(orderId.toString()) ?? orderId,
       'updated_at': nowIso,
@@ -2633,8 +2798,8 @@ class AppState extends ChangeNotifier {
         final fallbackPayload = <String, dynamic>{
           if (courierId.isNotEmpty) 'courier_id': courierId,
           if (courierName.isNotEmpty) 'courier_name': courierName,
-          'latitude': latitude,
-          'longitude': longitude,
+          'latitude': cleanCoords['latitude'],
+          'longitude': cleanCoords['longitude'],
           'updated_at': nowIso,
         };
         if (courierId.isNotEmpty) {
