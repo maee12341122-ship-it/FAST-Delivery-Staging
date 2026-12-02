@@ -12,6 +12,7 @@ import '../models/product_model.dart';
 import '../services/fcm_push_service.dart';
 import '../widgets/fast_app_logo.dart';
 import '../widgets/empty_state_widget.dart';
+import '../widgets/curved_order_tracking_widget.dart';
 import 'order_time_helper.dart';
 import 'auth/phone_auth_screen.dart';
 import 'chat_screen.dart';
@@ -5771,109 +5772,156 @@ class _OrdersTabView extends StatelessWidget {
   void _showCustomerStatusDetailsSheet(
       BuildContext context, AppState appState, Map<dynamic, dynamic> order) {
     final status = order['status']?.toString() ?? '';
-    final arabicStatus = _getArabicStatus(status);
-    final explanation = _getCustomerStatusExplanation(status);
     final formattedAddress = state.formatLocationAddress(order['address']);
     final itemsText =
         (order['items_desc'] ?? order['items_description'] ?? '').toString();
+    final intOrderId = int.tryParse(order['id']?.toString() ?? '') ?? 0;
+    final courierName =
+        (order['assigned_courier'] ?? order['courier_name'] ?? 'مندوب التوصيل')
+            .toString();
+    final courierId = order['courier_id']?.toString();
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => Directionality(
         textDirection: TextDirection.rtl,
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-            border: Border.all(color: accent.withOpacity(0.45)),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        child: Consumer<AppState>(
+          builder: (ctx, liveState, _) {
+            final isRated = liveState.ratedCourierOrderIds.contains(intOrderId);
+            final existingStars = liveState.ratedCourierOrderStars[intOrderId];
+
+            return Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+                border: Border.all(color: accent.withOpacity(0.45)),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Icon(Icons.info_outline_rounded, color: accent),
-                        const SizedBox(width: 8),
-                        Text(
-                          'توضيحات حالة الطلب #${order['id']}',
-                          style: TextStyle(
-                            color: accent,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15.5,
+                        Row(
+                          children: [
+                            Icon(Icons.inventory_2_rounded, color: accent),
+                            const SizedBox(width: 8),
+                            Text(
+                              'تتبع الطلب #${order['id']}',
+                              style: TextStyle(
+                                color: accent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(sheetCtx),
+                          icon: const Icon(Icons.close, color: Colors.grey),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    CustomerCurvedOrderTrackingCard(
+                      orderId: order['id'],
+                      status: status,
+                      courierId: courierId,
+                      courierName: courierName,
+                      isRated: isRated,
+                      existingRating: existingStars,
+                      onSubmitRating: (stars, comment, tags) async {
+                        final combinedComment = [
+                          if (tags.isNotEmpty) tags.join(' • '),
+                          if (comment.trim().isNotEmpty) comment.trim(),
+                        ].join(' — ');
+                        await liveState.submitCourierRating(
+                          orderId: order['id'].toString(),
+                          courierName: courierName,
+                          rating: stars.toDouble(),
+                          reviewText: combinedComment,
+                        );
+                        if (context.mounted) {
+                          state._showCleanSnackBar(
+                            context,
+                            'شكراً لتقييمك! تم إرسال تقييمك للمندوب بنجاح ⭐',
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'العنوان: $formattedAddress',
+                      style: TextStyle(color: textColor, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'المنتجات / التفاصيل: $itemsText',
+                      style: TextStyle(
+                          color: textColor.withOpacity(0.85), fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: accent),
+                              foregroundColor: accent,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(sheetCtx);
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => OrderTrackingScreen(
+                                    orderIdParam: order['id'].toString(),
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.receipt_long, size: 18),
+                            label: const Text(
+                              'تفاصيل الطلب والفاتورة',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: accent,
+                              foregroundColor:
+                                  isDark ? Colors.black : Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            onPressed: () => Navigator.pop(sheetCtx),
+                            child: const Text('حسناً',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
                           ),
                         ),
                       ],
                     ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(sheetCtx),
-                      icon: const Icon(Icons.close, color: Colors.grey),
-                    ),
                   ],
                 ),
-                const Divider(height: 16),
-                Text(
-                  'الحالة الحالية: $arabicStatus',
-                  style: const TextStyle(
-                    color: Colors.green,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF121212) : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: accent.withOpacity(0.25)),
-                  ),
-                  child: Text(
-                    explanation,
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: 13,
-                      height: 1.5,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'العنوان: $formattedAddress',
-                  style: TextStyle(color: textColor, fontSize: 12.5),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'المنتجات / التفاصيل: $itemsText',
-                  style: TextStyle(
-                      color: textColor.withOpacity(0.85), fontSize: 12.5),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: isDark ? Colors.black : Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: () => Navigator.pop(sheetCtx),
-                    child: const Text('حسناً',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );
