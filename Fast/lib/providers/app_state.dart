@@ -690,7 +690,6 @@ class AppState extends ChangeNotifier {
     await fetchProductsFromSupabase();
     await fetchCouriersFromSupabase();
     await fetchRestaurantAverages();
-    await fetchCourierAverages();
     await fetchPopularStats();
     unawaited(recordVisitorVisit());
     await fetchTotalVisitorsCount();
@@ -1247,7 +1246,6 @@ class AppState extends ChangeNotifier {
       unawaited(fetchRestaurantsAndCategories());
       unawaited(fetchProductsFromSupabase());
       unawaited(fetchRestaurantAverages());
-      unawaited(fetchCourierAverages());
       unawaited(fetchPopularStats());
     }
 
@@ -1458,8 +1456,6 @@ class AppState extends ChangeNotifier {
 
   List<Map<String, dynamic>> productModifiers = [];
   Map<String, Map<String, dynamic>> restaurantRatingsCache = {};
-  Map<String, Map<String, dynamic>> courierRatingsCache = {};
-  List<Map<String, dynamic>> courierRatingsHistory = [];
 
   Future<void> fetchRestaurantAverages() async {
     try {
@@ -1495,138 +1491,6 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       debugPrint('خطأ في جلب تقييمات المطاعم: $e');
     }
-  }
-
-  Future<void> fetchCourierAverages() async {
-    try {
-      final response = await supabase
-          .from('ratings_and_reviews')
-          .select('id, order_id, target_id, rating, comment, customer_phone, created_at')
-          .eq('target_type', 'courier')
-          .order('created_at', ascending: false)
-          .limit(300)
-          .timeout(_fastNetworkTimeout);
-
-      courierRatingsCache.clear();
-      final Map<String, List<double>> tempRatings = {};
-      final List<Map<String, dynamic>> enrichedHistory = [];
-
-      for (final rawRow in response) {
-        final row = Map<String, dynamic>.from(rawRow);
-        final rawTarget = (row['target_id'] ?? '').toString().trim();
-        final rating =
-            double.tryParse(row['rating']?.toString() ?? '0.0') ?? 0.0;
-        if (rawTarget.isEmpty || rating <= 0) continue;
-
-        final canonicalId = _resolveCanonicalCourierId(rawTarget);
-        final courierRecord = _findCourierRecordByAnyIdentifier(rawTarget);
-        final courierName =
-            (courierRecord?['name'] ?? rawTarget).toString().trim();
-
-        final keys = <String>{
-          rawTarget,
-          rawTarget.toLowerCase(),
-          if (canonicalId.isNotEmpty) canonicalId,
-          if (canonicalId.isNotEmpty) canonicalId.toLowerCase(),
-          if (courierName.isNotEmpty) courierName,
-          if (courierName.isNotEmpty) courierName.toLowerCase(),
-        };
-
-        for (final k in keys) {
-          tempRatings.putIfAbsent(k, () => []).add(rating);
-        }
-
-        enrichedHistory.add({
-          ...row,
-          'courier_id': canonicalId,
-          'courier_name': courierName,
-        });
-      }
-
-      tempRatings.forEach((key, ratings) {
-        final sum = ratings.fold(0.0, (a, b) => a + b);
-        final avg = sum / ratings.length;
-        courierRatingsCache[key] = {
-          'avg': avg,
-          'total': ratings.length,
-        };
-      });
-
-      courierRatingsHistory = enrichedHistory;
-      _safeNotifyListeners();
-    } catch (e) {
-      debugPrint('خطأ في جلب تقييمات المناديب: $e');
-    }
-  }
-
-  Map<String, dynamic>? _findCourierRecordByAnyIdentifier(String idOrName) {
-    final clean = idOrName.trim().toLowerCase();
-    if (clean.isEmpty) return null;
-    for (final c in couriers) {
-      final cId = (c['id'] ?? '').toString().trim().toLowerCase();
-      final cName = (c['name'] ?? '').toString().trim().toLowerCase();
-      final cUsername = (c['username'] ?? '').toString().trim().toLowerCase();
-      if (cId == clean || cName == clean || cUsername == clean) {
-        return c;
-      }
-    }
-    return null;
-  }
-
-  Map<String, dynamic>? getCourierRatingInfo({
-    String? courierId,
-    String? courierName,
-  }) {
-    final candidates = <String>[
-      if (courierId != null && courierId.trim().isNotEmpty)
-        courierId.trim(),
-      if (courierId != null && courierId.trim().isNotEmpty)
-        courierId.trim().toLowerCase(),
-      if (courierId != null && courierId.trim().isNotEmpty)
-        _resolveCanonicalCourierId(courierId.trim()),
-      if (courierId != null && courierId.trim().isNotEmpty)
-        _resolveCanonicalCourierId(courierId.trim()).toLowerCase(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim().toLowerCase(),
-    ];
-
-    for (final key in candidates) {
-      if (key.isNotEmpty && courierRatingsCache.containsKey(key)) {
-        return courierRatingsCache[key];
-      }
-    }
-    return null;
-  }
-
-  List<Map<String, dynamic>> getCourierReviewsList({
-    String? courierId,
-    String? courierName,
-  }) {
-    final cleanId = (courierId ?? '').trim().toLowerCase();
-    final canonicalId =
-        cleanId.isNotEmpty ? _resolveCanonicalCourierId(cleanId).toLowerCase() : '';
-    final cleanName = (courierName ?? '').trim().toLowerCase();
-
-    if (cleanId.isEmpty && cleanName.isEmpty) {
-      return List<Map<String, dynamic>>.from(courierRatingsHistory);
-    }
-
-    return courierRatingsHistory.where((item) {
-      final itemTarget = (item['target_id'] ?? '').toString().trim().toLowerCase();
-      final itemCourierId =
-          (item['courier_id'] ?? '').toString().trim().toLowerCase();
-      final itemCourierName =
-          (item['courier_name'] ?? '').toString().trim().toLowerCase();
-
-      return (cleanId.isNotEmpty &&
-              (itemTarget == cleanId || itemCourierId == cleanId)) ||
-          (canonicalId.isNotEmpty &&
-              (itemTarget == canonicalId || itemCourierId == canonicalId)) ||
-          (cleanName.isNotEmpty &&
-              (itemTarget == cleanName || itemCourierName == cleanName));
-    }).toList();
   }
 
   Map<String, dynamic>? getRestaurantRatingInfo({
@@ -1933,28 +1797,17 @@ class AppState extends ChangeNotifier {
       }
       final customerPhone = await _resolveCustomerPhoneForRating(intOrderId);
 
-      var rawTarget = courierName.trim();
+      var targetId = courierName.trim();
       final orderIndex = orders
           .indexWhere((o) => o['id'].toString() == intOrderId.toString());
-      if (orderIndex != -1) {
-        final orderCourierId =
-            orders[orderIndex]['courier_id']?.toString().trim() ?? '';
-        final orderCourierName =
-            (orders[orderIndex]['assigned_courier'] ??
-                    orders[orderIndex]['driver_name'] ??
-                    '')
-                .toString()
-                .trim();
-        if (orderCourierId.isNotEmpty) {
-          rawTarget = orderCourierId;
-        } else if (rawTarget.isEmpty && orderCourierName.isNotEmpty) {
-          rawTarget = orderCourierName;
-        }
+      if (orderIndex != -1 &&
+          orders[orderIndex]['courier_id'] != null &&
+          orders[orderIndex]['courier_id'].toString().trim().isNotEmpty) {
+        targetId = orders[orderIndex]['courier_id'].toString().trim();
       }
-
-      final canonicalTargetId = _resolveCanonicalCourierId(rawTarget);
-      final targetId =
-          canonicalTargetId.isNotEmpty ? canonicalTargetId : 'courier';
+      if (targetId.isEmpty) {
+        targetId = 'courier';
+      }
 
       final existing = await supabase
           .from('ratings_and_reviews')
@@ -1965,13 +1818,12 @@ class AppState extends ChangeNotifier {
           .maybeSingle()
           .timeout(_fastNetworkTimeout);
 
-      final cleanComment = reviewText.trim();
       final payload = <String, dynamic>{
         'order_id': intOrderId,
         'target_type': 'courier',
         'target_id': targetId,
         'rating': rating,
-        'comment': cleanComment,
+        'comment': reviewText.trim(),
         'customer_phone': customerPhone,
       };
 
@@ -1988,48 +1840,7 @@ class AppState extends ChangeNotifier {
             .timeout(_fastNetworkTimeout);
       }
 
-      await fetchCourierAverages();
       _safeNotifyListeners();
-
-      final courierRecord = _findCourierRecordByAnyIdentifier(targetId);
-      final resolvedName =
-          (courierRecord?['name'] ?? (courierName.trim().isNotEmpty ? courierName.trim() : targetId))
-              .toString()
-              .trim();
-      final starsText = rating.toStringAsFixed(1);
-      final commentPart = cleanComment.isNotEmpty ? ' — "$cleanComment"' : '';
-
-      unawaited(() async {
-        if (targetId != 'courier') {
-          await _dispatchUnifiedPushEvent(
-            recipientType: 'courier',
-            recipientId: targetId,
-            title: 'تقييم جديد من العميل ⭐ ($starsText/5)',
-            body:
-                'حصلت على تقييم $starsText من 5 على الطلب #$intOrderId$commentPart.',
-            eventType: 'courier_rating_received',
-            orderId: intOrderId,
-            extraData: {
-              'rating': starsText,
-              'courier_id': targetId,
-            },
-          );
-        }
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'admin',
-          recipientId: 'all',
-          title: 'تقييم مندوب: $resolvedName ($starsText/5) ⭐',
-          body:
-              'تقييم جديد للمندوب $resolvedName على الطلب #$intOrderId من العميل ($customerPhone)$commentPart.',
-          eventType: 'courier_rating_admin',
-          orderId: intOrderId,
-          extraData: {
-            'rating': starsText,
-            'courier_id': targetId,
-            'courier_name': resolvedName,
-          },
-        );
-      }());
     } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -2076,13 +1887,12 @@ class AppState extends ChangeNotifier {
           .maybeSingle()
           .timeout(_fastNetworkTimeout);
 
-      final cleanComment = reviewText.trim();
       final payload = <String, dynamic>{
         'order_id': intOrderId,
         'target_type': 'restaurant',
         'target_id': targetId,
         'rating': rating,
-        'comment': cleanComment,
+        'comment': reviewText.trim(),
         'customer_phone': customerPhone,
       };
 
@@ -2101,22 +1911,6 @@ class AppState extends ChangeNotifier {
 
       unawaited(fetchRestaurantAverages());
       _safeNotifyListeners();
-
-      final starsText = rating.toStringAsFixed(1);
-      final commentPart = cleanComment.isNotEmpty ? ' — "$cleanComment"' : '';
-      unawaited(_dispatchUnifiedPushEvent(
-        recipientType: 'admin',
-        recipientId: 'all',
-        title: 'تقييم متجر/مطعم: $targetId ($starsText/5) ⭐',
-        body:
-            'تم تسجيل تقييم $starsText من 5 للطلب #$intOrderId من العميل ($customerPhone)$commentPart.',
-        eventType: 'restaurant_rating_admin',
-        orderId: intOrderId,
-        extraData: {
-          'rating': starsText,
-          'restaurant_id': targetId,
-        },
-      ));
     } catch (e) {
       debugPrint('خطأ في تقييم المطعم: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -2285,15 +2079,11 @@ class AppState extends ChangeNotifier {
         (chatId != null && chatId.trim().isNotEmpty) ? chatId.trim() : '';
 
     final eventGroup = _canonicalEventGroup(cleanEvent);
-    final isRatingEvent = cleanEvent.contains('rating');
     final dispatchKey = orderIdStr.isNotEmpty &&
             chatIdStr.isEmpty &&
-            !isRatingEvent &&
             eventGroup != 'chat_message'
         ? '$cleanRole|$canonicalRecipientId|$orderIdStr|$eventGroup'
-        : isRatingEvent
-            ? '$cleanRole|$canonicalRecipientId|$orderIdStr|$cleanEvent|${DateTime.now().millisecondsSinceEpoch ~/ 3000}'
-            : '$cleanRole|$canonicalRecipientId|$orderIdStr|$chatIdStr|$cleanTitle|$cleanBody';
+        : '$cleanRole|$canonicalRecipientId|$orderIdStr|$chatIdStr|$cleanTitle|$cleanBody';
     if (_isRecentDispatch(dispatchKey)) {
       return;
     }
@@ -3115,7 +2905,6 @@ class AppState extends ChangeNotifier {
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
       unawaited(fetchCouriersFromSupabase());
-      unawaited(fetchCourierAverages());
       listenToOrdersRealtime();
       _safeNotifyListeners();
       return true;
@@ -3613,7 +3402,6 @@ class AppState extends ChangeNotifier {
           'is_logged_in': true,
         };
         unawaited(_persistCourierSessionToPrefs(currentCourier!));
-        unawaited(fetchCourierAverages());
         unawaited(syncFcmTokenForCurrentUsers());
         _safeNotifyListeners();
       }
@@ -3716,7 +3504,6 @@ class AppState extends ChangeNotifier {
       if (currentCourier == null && supabase.auth.currentUser != null) {
         await _loadCourierSession(usernameInput: _activeCourierUsernameHint);
       }
-      unawaited(fetchCourierAverages());
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في جلب المناديب: $e');
@@ -3984,7 +3771,6 @@ class AppState extends ChangeNotifier {
         'is_logged_in': true,
       };
       unawaited(_persistCourierSessionToPrefs(currentCourier!));
-      unawaited(fetchCourierAverages());
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
@@ -4616,18 +4402,12 @@ class AppState extends ChangeNotifier {
               final normalized = _normalizeNotificationItem(row);
               final orderIdStr =
                   (normalized['order_id'] ?? '').toString().trim();
-              final eventTypeStr =
-                  (normalized['event_type'] ?? '').toString().trim();
-              final isRatingEvent = eventTypeStr.contains('rating');
-              final eventGroup = _canonicalEventGroup(eventTypeStr);
+              final eventGroup = _canonicalEventGroup(
+                (normalized['event_type'] ?? '').toString(),
+              );
               final isChatEvent = eventGroup == 'chat_message';
               final isOpenChat =
                   isChatEvent && _isChatCurrentlyOpen(orderIdStr);
-
-              if (isRatingEvent) {
-                unawaited(fetchCourierAverages());
-                unawaited(fetchRestaurantAverages());
-              }
 
               if (isOpenChat) {
                 normalized['is_read'] = true;
@@ -4635,7 +4415,6 @@ class AppState extends ChangeNotifier {
 
               if (_isDuplicateNotification(normalized)) return;
               if (!isChatEvent &&
-                  !isRatingEvent &&
                   _isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
                 _registerSeenNotificationKey(normalized);
                 return;
@@ -4658,7 +4437,6 @@ class AppState extends ChangeNotifier {
               final notifBody = (normalized['body'] ?? '').toString().trim();
               if (notifTitle.isNotEmpty || notifBody.isNotEmpty) {
                 final systemDedupeKey = !isChatEvent &&
-                        !isRatingEvent &&
                         orderIdStr.isNotEmpty &&
                         eventGroup.isNotEmpty &&
                         eventGroup != 'general' &&
