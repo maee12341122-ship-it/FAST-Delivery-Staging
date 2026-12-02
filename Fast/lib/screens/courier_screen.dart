@@ -1678,13 +1678,33 @@ class _CourierScreenState extends State<CourierScreen> {
                               );
                             },
                           ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            style: IconButton.styleFrom(
-                                backgroundColor: Colors.blueGrey[800]),
-                            icon: const Icon(Icons.chat,
-                                color: Colors.amber, size: 20),
-                            tooltip: 'محادثة المشرف أو العميل',
+                          const SizedBox(width: 6),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.amber.withOpacity(0.16),
+                              foregroundColor: Colors.amber,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              minimumSize: Size.zero,
+                              tapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                    color: Colors.amber.withOpacity(0.45)),
+                              ),
+                            ),
+                            icon: const Icon(Icons.chat_rounded,
+                                color: Colors.amber, size: 16),
+                            label: const Text(
+                              'المحادثة',
+                              style: TextStyle(
+                                color: Colors.amber,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                             onPressed: () =>
                                 _openChatPickerForOrder(context, orderId),
                           ),
