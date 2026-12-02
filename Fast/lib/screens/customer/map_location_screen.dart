@@ -44,139 +44,143 @@ class MapLocationScreen extends StatefulWidget {
 
 class _MapLocationScreenState extends State<MapLocationScreen> {
   static const LatLng _taizCenter = LatLng(13.5795, 44.0209);
+  // حدود تعز الكبرى (غرب، جنوب، شرق، شمال) لتقييد البحث والنتائج داخل تعز
+  static const double _taizMinLat = 13.42;
+  static const double _taizMaxLat = 13.76;
+  static const double _taizMinLng = 43.82;
+  static const double _taizMaxLng = 44.25;
+
   final MapController _mapController = MapController();
 
-  // مصادر بلاطات مرتبة بحيث تبدأ بمصدر أكثر توافقاً وتبدّل تلقائياً عند الفشل
   static const List<String> _tileUrls = [
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   ];
 
-  // مرجع محلي شامل لمناطق وشوارع ومعالم تعز للتحديث الفوري والدقيق عند تحريك السهم
   static const List<_TaizLandmark> _taizLandmarks = [
     _TaizLandmark(
-      name: 'شارع جمال - وسط المدينة',
+      name: 'شارع جمال - وسط المدينة، تعز',
       point: LatLng(13.5795, 44.0209),
-      aliases: ['جمال', 'وسط المدينة', 'شارع جمال تعز'],
+      aliases: ['جمال', 'وسط المدينة', 'شارع جمال تعز', 'شارع جمال'],
     ),
     _TaizLandmark(
-      name: 'التحرير الأسفل / شارع التحرير',
+      name: 'التحرير الأسفل / شارع التحرير، تعز',
       point: LatLng(13.5778, 44.0122),
       aliases: ['التحرير', 'التحرير الاسفل', 'التحرير الأعلى', 'شارع التحرير'],
     ),
     _TaizLandmark(
-      name: 'باب موسى',
+      name: 'باب موسى، تعز',
       point: LatLng(13.5735, 44.0145),
       aliases: ['باب موسى', 'سوق باب موسى'],
     ),
     _TaizLandmark(
-      name: 'الباب الكبير',
+      name: 'الباب الكبير، تعز',
       point: LatLng(13.5720, 44.0205),
       aliases: ['الباب الكبير', 'باب الكبير'],
     ),
     _TaizLandmark(
-      name: 'منطقة دي لوكس',
+      name: 'منطقة دي لوكس، تعز',
       point: LatLng(13.5725, 44.0025),
       aliases: ['دي لوكس', 'ديلوكس'],
     ),
     _TaizLandmark(
-      name: 'حي المسبح',
+      name: 'حي المسبح، تعز',
       point: LatLng(13.5685, 44.0190),
-      aliases: ['المسبح', 'حي المسبح تعز'],
+      aliases: ['المسبح', 'حي المسبح تعز', 'حي المسبح'],
     ),
     _TaizLandmark(
-      name: 'حي الروضة',
+      name: 'حي الروضة، تعز',
       point: LatLng(13.5885, 44.0285),
-      aliases: ['الروضة', 'حي الروضة تعز'],
+      aliases: ['الروضة', 'حي الروضة تعز', 'حي الروضة'],
     ),
     _TaizLandmark(
-      name: 'منطقة الحصب',
+      name: 'منطقة الحصب، تعز',
       point: LatLng(13.5840, 43.9865),
-      aliases: ['الحصب', 'الحصب تعز'],
+      aliases: ['الحصب', 'الحصب تعز', 'منطقة الحصب'],
     ),
     _TaizLandmark(
-      name: 'منطقة نقطة الرابع',
+      name: 'منطقة نقطة الرابع، تعز',
       point: LatLng(13.5610, 44.0125),
       aliases: ['نقطة الرابع', 'الرابع'],
     ),
     _TaizLandmark(
-      name: 'بير باشا',
+      name: 'بير باشا، تعز',
       point: LatLng(13.5760, 43.9940),
       aliases: ['بير باشا', 'بئر باشا'],
     ),
     _TaizLandmark(
-      name: 'الجحملية',
+      name: 'الجحملية، تعز',
       point: LatLng(13.5740, 44.0340),
       aliases: ['الجحملية', 'جحملية'],
     ),
     _TaizLandmark(
-      name: 'عصيفرة',
+      name: 'عصيفرة، تعز',
       point: LatLng(13.6050, 44.0180),
       aliases: ['عصيفرة', 'عصيفره'],
     ),
     _TaizLandmark(
-      name: 'وادي القاضي',
+      name: 'وادي القاضي، تعز',
       point: LatLng(13.5850, 44.0160),
       aliases: ['وادي القاضي', 'وادي القاضي تعز'],
     ),
     _TaizLandmark(
-      name: 'جولة سنان',
+      name: 'جولة سنان، تعز',
       point: LatLng(13.5665, 44.0055),
       aliases: ['جولة سنان', 'سنان'],
     ),
     _TaizLandmark(
-      name: 'جولة وادي القاضي',
+      name: 'جولة وادي القاضي، تعز',
       point: LatLng(13.5832, 44.0145),
       aliases: ['جولة وادي القاضي'],
     ),
     _TaizLandmark(
-      name: 'شارع المغتربين',
+      name: 'شارع المغتربين، تعز',
       point: LatLng(13.5808, 44.0068),
       aliases: ['المغتربين', 'شارع المغتربين'],
     ),
     _TaizLandmark(
-      name: 'حي الشماسي',
+      name: 'حي الشماسي، تعز',
       point: LatLng(13.5775, 44.0275),
       aliases: ['الشماسي', 'حي الشماسي'],
     ),
     _TaizLandmark(
-      name: 'حي الأشرفية',
+      name: 'حي الأشرفية، تعز',
       point: LatLng(13.5688, 44.0102),
-      aliases: ['الأشرفية', 'الاشرفية'],
+      aliases: ['الأشرفية', 'الاشرفية', 'حي الأشرفية'],
     ),
     _TaizLandmark(
-      name: 'حي صينة',
+      name: 'حي صينة، تعز',
       point: LatLng(13.5625, 44.0235),
       aliases: ['صينة', 'صينه', 'حي صينة'],
     ),
     _TaizLandmark(
-      name: 'منطقة الضبوعة',
+      name: 'منطقة الضبوعة، تعز',
       point: LatLng(13.5712, 44.0265),
       aliases: ['الضبوعة', 'الضبوعه'],
     ),
     _TaizLandmark(
-      name: 'حي الثورة',
+      name: 'حي الثورة، تعز',
       point: LatLng(13.5915, 44.0210),
       aliases: ['الثورة', 'مستشفى الثورة', 'حي الثورة'],
     ),
     _TaizLandmark(
-      name: 'حي الزهراء',
+      name: 'حي الزهراء، تعز',
       point: LatLng(13.5945, 44.0265),
       aliases: ['الزهراء', 'حي الزهراء'],
     ),
     _TaizLandmark(
-      name: 'منطقة كلابة',
+      name: 'منطقة كلابة، تعز',
       point: LatLng(13.5975, 44.0365),
       aliases: ['كلابة', 'كلابه'],
     ),
     _TaizLandmark(
-      name: 'الحوبان',
+      name: 'الحوبان، تعز',
       point: LatLng(13.6285, 44.0840),
       aliases: ['الحوبان', 'جولة القصر', 'القصر'],
     ),
     _TaizLandmark(
-      name: 'جولة المرور / المرور',
+      name: 'جولة المرور / المرور، تعز',
       point: LatLng(13.5785, 43.9990),
       aliases: ['المرور', 'جولة المرور'],
     ),
@@ -202,7 +206,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   String? _error;
   bool _isServiceDisabled = false;
   bool _isPermissionDeniedForever = false;
-  String _detectedAreaLabel = 'موقع محدد على الخريطة 📍';
+  String _detectedAreaLabel = 'موقع محدد في تعز 📍';
   Timer? _geocodeDebounce;
   int _geocodeRequestSeq = 0;
 
@@ -212,6 +216,13 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   final TextEditingController _customAddressController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _addressFocus = FocusNode();
+
+  bool _isInsideTaizBounds(LatLng point) {
+    return point.latitude >= _taizMinLat &&
+        point.latitude <= _taizMaxLat &&
+        point.longitude >= _taizMinLng &&
+        point.longitude <= _taizMaxLng;
+  }
 
   /// ضبط الإحداثيات وتصحيح الترتيب في حال كان خط الطول (lng) مسبوقاً على خط العرض (lat)
   LatLng? _sanitizeLatLng(double? rawA, double? rawB) {
@@ -519,7 +530,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     return rawLabel.replaceAll('📍', '').trim();
   }
 
-  // تحديث حقل العنوان التفصيلي تلقائياً مع حركة السهم (ما لم يكتب المستخدم نصاً مخصصاً بيده)
   void _autoFillAddressFromLabel(String label, {bool force = false}) {
     if (!force && _userEditedAddressManually) return;
     final cleanText = _cleanAreaText(label);
@@ -579,7 +589,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     } catch (_) {}
   }
 
-  // حساب أقرب معلم أو حي في تعز بدقة بناءً على المسافة الفعلية بالمتر من السهم
   String getTaizAreaName(LatLng point) {
     final clean = _fromLatLngObj(point) ?? point;
     const distance = Distance();
@@ -599,7 +608,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         return '${nearest.name} 📍';
       } else if (minMeters <= 1200) {
         return 'بالقرب من ${nearest.name} 📍';
-      } else if (minMeters <= 3000) {
+      } else if (minMeters <= 3500) {
         return 'محيط ${nearest.name} 📍';
       }
     }
@@ -608,18 +617,33 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   }
 
   _TaizLandmark? _findLocalTaizMatch(String query) {
-    final normalized = query.trim().toLowerCase();
-    if (normalized.isEmpty) return null;
+    final raw = query.trim().toLowerCase();
+    if (raw.isEmpty) return null;
+
+    final cleaned = raw
+        .replaceAll('تعز', '')
+        .replaceAll('حي', '')
+        .replaceAll('منطقة', '')
+        .replaceAll('شارع', '')
+        .replaceAll('جولة', '')
+        .trim();
+
+    final candidates = <String>{
+      raw,
+      if (cleaned.isNotEmpty) cleaned,
+    };
 
     for (final item in _taizLandmarks) {
-      if (item.name.toLowerCase().contains(normalized) ||
-          normalized.contains(item.name.toLowerCase())) {
-        return item;
-      }
-      for (final alias in item.aliases) {
-        final a = alias.toLowerCase();
-        if (a.contains(normalized) || normalized.contains(a)) {
+      final itemName = item.name.toLowerCase();
+      for (final q in candidates) {
+        if (itemName.contains(q) || q.contains(itemName)) {
           return item;
+        }
+        for (final alias in item.aliases) {
+          final a = alias.toLowerCase();
+          if (a.contains(q) || q.contains(a)) {
+            return item;
+          }
         }
       }
     }
@@ -654,9 +678,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
               addr['hamlet'])
           ?.toString()
           .trim();
-      final city = (addr['city'] ?? addr['town'] ?? addr['county'])
-          ?.toString()
-          .trim();
 
       void addUnique(String? val) {
         if (val == null || val.isEmpty) return;
@@ -668,23 +689,22 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       addUnique(amenity);
       addUnique(road);
       addUnique(area);
-      if (parts.length < 2) {
-        addUnique(city);
-      }
     }
 
-    if (parts.isNotEmpty) {
-      return parts.take(3).join(' - ');
+    final titleCore = parts.isNotEmpty ? parts.take(2).join(' - ') : '';
+    if (titleCore.isNotEmpty) {
+      return titleCore.contains('تعز') ? titleCore : '$titleCore، تعز';
     }
 
     final displayName = data['display_name']?.toString().trim() ?? '';
     if (displayName.isNotEmpty) {
-      return displayName
+      final firstPart = displayName
           .split(',')
           .map((e) => e.trim())
-          .where((e) => e.isNotEmpty && e != 'اليمن')
-          .take(2)
-          .join(' - ');
+          .firstWhere((e) => e.isNotEmpty && e != 'اليمن', orElse: () => '');
+      if (firstPart.isNotEmpty) {
+        return firstPart.contains('تعز') ? firstPart : '$firstPart، تعز';
+      }
     }
 
     return '';
@@ -701,7 +721,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     }
 
     try {
-      // المحاولة 1: Nominatim Reverse Geocoding بتفاصيل المبنى والشارع والحي
       final nominatimUri = Uri.parse(
         'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${cleanPoint.latitude}&lon=${cleanPoint.longitude}&zoom=18&addressdetails=1&accept-language=ar',
       );
@@ -730,7 +749,6 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         }
       }
 
-      // المحاولة 2 (بديل احتياطي سريع): BigDataCloud Reverse Geocoding بالعربية
       final bdcUri = Uri.parse(
         'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${cleanPoint.latitude}&longitude=${cleanPoint.longitude}&localityLanguage=ar',
       );
@@ -742,12 +760,9 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         final bdcData = jsonDecode(bdcRes.body);
         if (bdcData is Map<String, dynamic>) {
           final locality = (bdcData['locality'] ?? '').toString().trim();
-          final city = (bdcData['city'] ?? '').toString().trim();
-          final parts = <String>[
-            if (locality.isNotEmpty) locality,
-            if (city.isNotEmpty && city != locality) city,
-          ];
-          final fallbackTitle = parts.join(' - ');
+          final fallbackTitle = locality.isNotEmpty
+              ? (locality.contains('تعز') ? locality : '$locality، تعز')
+              : '';
           if (fallbackTitle.isNotEmpty) {
             setState(() {
               _detectedAreaLabel = '$fallbackTitle 📍';
@@ -776,51 +791,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
     FocusScope.of(context).unfocus();
     setState(() => _searchingPlace = true);
 
-    try {
-      final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&accept-language=ar&q=${Uri.encodeComponent('$query تعز')}',
-      );
-
-      final res = await http.get(
-        uri,
-        headers: {
-          'User-Agent': 'FastDeliveryTaizApp/1.0 (com.fast.taiz)',
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 4));
-
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        final list = jsonDecode(res.body);
-        if (list is List && list.isNotEmpty) {
-          final first = list.first as Map<String, dynamic>;
-          final lat = double.tryParse(first['lat']?.toString() ?? '');
-          final lon = double.tryParse(first['lon']?.toString() ?? '');
-          final target = _sanitizeLatLng(lat, lon);
-          if (target != null) {
-            final display = _extractDetailedPlaceTitle(first).isNotEmpty
-                ? _extractDetailedPlaceTitle(first)
-                : (first['display_name']?.toString() ?? query)
-                    .split(',')
-                    .first
-                    .trim();
-            _userEditedAddressManually = false;
-            setState(() {
-              _selectedPoint = target;
-              _detectedAreaLabel = '$display 📍';
-              _searchingPlace = false;
-              _followCourier = false;
-            });
-            _autoFillAddressFromLabel(display, force: true);
-            _mapController.move(target, 16.5);
-            return;
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-
+    // 1. الأولوية للمرجع المحلي الدقيق لمعالم وأحياء تعز لتفادي أي تطابق خارج تعز
     final localMatch = _findLocalTaizMatch(query);
     if (localMatch != null) {
       _userEditedAddressManually = false;
@@ -835,15 +806,64 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
       return;
     }
 
-    setState(() => _searchingPlace = false);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-              'تعذر الوصول لخدمة البحث الخارجية؛ يمكنك تحريك الخريطة وكتابة عنوانك يدوياً.'),
-        ),
+    // 2. البحث في Nominatim مقيّد بدولة اليمن (ye) وضمن حدود تعز الجغرافية
+    try {
+      final viewbox =
+          '$_taizMinLng,$_taizMaxLat,$_taizMaxLng,$_taizMinLat';
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=ye&bounded=1&viewbox=$viewbox&addressdetails=1&accept-language=ar&q=${Uri.encodeComponent('$query تعز اليمن')}',
       );
-    }
+
+      final res = await http.get(
+        uri,
+        headers: {
+          'User-Agent': 'FastDeliveryTaizApp/1.0 (com.fast.taiz)',
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 4));
+
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final list = jsonDecode(res.body);
+        if (list is List && list.isNotEmpty) {
+          for (final rawItem in list) {
+            if (rawItem is! Map<String, dynamic>) continue;
+            final lat = double.tryParse(rawItem['lat']?.toString() ?? '');
+            final lon = double.tryParse(rawItem['lon']?.toString() ?? '');
+            final target = _sanitizeLatLng(lat, lon);
+            if (target != null && _isInsideTaizBounds(target)) {
+              final extracted = _extractDetailedPlaceTitle(rawItem);
+              final rawFirst = (rawItem['display_name']?.toString() ?? query)
+                  .split(',')
+                  .first
+                  .trim();
+              final display = extracted.isNotEmpty
+                  ? extracted
+                  : (rawFirst.contains('تعز') ? rawFirst : '$rawFirst، تعز');
+              _userEditedAddressManually = false;
+              setState(() {
+                _selectedPoint = target;
+                _detectedAreaLabel = '$display 📍';
+                _searchingPlace = false;
+                _followCourier = false;
+              });
+              _autoFillAddressFromLabel(display, force: true);
+              _mapController.move(target, 16.5);
+              return;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    setState(() => _searchingPlace = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+            'لم يتم العثور على الموقع ضمن تعز؛ يمكنك تحريك الخريطة وكتابة العنوان بدقة.'),
+      ),
+    );
   }
 
   Future<void> _showEnableLocationDialog(
@@ -936,9 +956,16 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
 
     final cleanCustomer = _fromLatLngObj(_customerPoint) ?? cleanSelected;
     final cleanCourier = _fromLatLngObj(_courierLocation);
+    final coordsTag =
+        '(${cleanSelected.latitude.toStringAsFixed(6)}, ${cleanSelected.longitude.toStringAsFixed(6)})';
+    final fullAddressWithCoords =
+        addressText.contains(coordsTag) ? addressText : '$addressText $coordsTag';
 
     Navigator.pop(context, {
-      'address': addressText,
+      'address': fullAddressWithCoords,
+      'cleanAddress': addressText,
+      'lat': cleanSelected.latitude,
+      'lng': cleanSelected.longitude,
       'latLng': cleanSelected,
       'customerLatLng': cleanCustomer,
       if (cleanCourier != null) 'courierLatLng': cleanCourier,
@@ -1191,7 +1218,7 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 12),
                               decoration: InputDecoration(
-                                hintText: 'ابحث عن حي أو شارع أو معلم...',
+                                hintText: 'ابحث عن حي أو شارع أو معلم في تعز...',
                                 hintStyle: const TextStyle(color: Colors.grey),
                                 isDense: true,
                                 filled: true,
