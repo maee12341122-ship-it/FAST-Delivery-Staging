@@ -178,7 +178,7 @@ class AppState extends ChangeNotifier {
   Map<String, int> categoryOrderCounts = {};
 
   final Set<int> ratedCourierOrderIds = <int>{};
-  final Map<int, double> ratedCourierOrderStars = <int, double>{};
+  final Map<int, int> ratedCourierOrderStars = <int, int>{};
   Map<String, Map<String, dynamic>> courierRatingsCache = {};
   Map<String, List<Map<String, dynamic>>> courierReviewsCache = {};
 
@@ -1559,7 +1559,7 @@ class AppState extends ChangeNotifier {
               rowPhone == currentCustomerPhone;
           if (isCurrentCustomer) {
             ratedCourierOrderIds.add(intOrderId);
-            ratedCourierOrderStars[intOrderId] = ratingVal;
+            ratedCourierOrderStars[intOrderId] = ratingVal.round().clamp(1, 5);
           }
         }
 
@@ -1999,7 +1999,7 @@ class AppState extends ChangeNotifier {
       }
 
       ratedCourierOrderIds.add(intOrderId);
-      ratedCourierOrderStars[intOrderId] = rating;
+      ratedCourierOrderStars[intOrderId] = rating.round().clamp(1, 5);
       await fetchCourierAverages();
       _safeNotifyListeners();
     } catch (e) {
