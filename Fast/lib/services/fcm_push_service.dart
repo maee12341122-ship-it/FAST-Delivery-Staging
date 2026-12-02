@@ -11,7 +11,7 @@ const AndroidNotificationChannel kFastHighImportanceChannel =
     AndroidNotificationChannel(
   'fast_delivery_alerts_v2',
   'إشعارات Fast Delivery',
-  description: 'قناة إشعارات الطلبات والمحادثات الفورية',
+  description: 'قناة إشعارات الطلبات والمحادثات والتقييمات الفورية',
   importance: Importance.max,
   playSound: true,
   enableVibration: true,
@@ -746,7 +746,7 @@ class FcmPushService {
     }
   }
 
-  static Future<void> sendPushToTokens({
+  static Future<bool> sendPushToTokens({
     required List<String> tokens,
     required String title,
     required String body,
@@ -758,27 +758,63 @@ class FcmPushService {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
-    if (cleanTokens.isEmpty) return;
+    if (cleanTokens.isEmpty) return false;
 
+    final cleanEventType = (eventType ?? '').trim();
     final payloadData = <String, dynamic>{
       if (data != null) ...data,
-      if (eventType != null && eventType.trim().isNotEmpty)
-        'event_type': eventType.trim(),
+      if (cleanEventType.isNotEmpty) 'event_type': cleanEventType,
+      if (cleanEventType.isNotEmpty && (data == null || data['type'] == null))
+        'type': cleanEventType,
     };
 
-    final response = await Supabase.instance.client.functions.invoke(
-      'send-fcm-push',
-      body: {
-        'tokens': cleanTokens,
-        'title': title.trim(),
-        'body': body.trim(),
-        if (eventType != null && eventType.trim().isNotEmpty)
-          'event_type': eventType.trim(),
-        'data': payloadData,
+    try {
+      final response = await Supabase.instance.client.functions.invoke(
+        'send-fcm-push',
+        body: {
+          'tokens': cleanTokens,
+          'title': title.trim(),
+          'body': body.trim(),
+          if (cleanEventType.isNotEmpty) 'event_type': cleanEventType,
+          'data': payloadData,
+        },
+      );
+      debugPrint(
+        'FCM send-fcm-push response (${response.status}): ${response.data}',
+      );
+      return response.status >= 200 && response.status < 300;
+    } catch (e) {
+      debugPrint('FCM send-fcm-push error: $e');
+      return false;
+    }
+  }
+
+  static Future<bool> sendRatingNotificationToCourier({
+    required List<String> courierTokens,
+    required String courierName,
+    required double rating,
+    String? comment,
+    dynamic orderId,
+  }) async {
+    final starsText = rating.toStringAsFixed(1);
+    final cleanComment = (comment ?? '').trim();
+    final bodyText = cleanComment.isNotEmpty
+        ? 'قيّمك العميل بـ $starsText ⭐: "$cleanComment"'
+        : 'حصلت على تقييم $starsText ⭐ من العميل';
+
+    return sendPushToTokens(
+      tokens: courierTokens,
+      title: 'تقييم جديد للكابتن $courierName 🌟',
+      body: bodyText,
+      eventType: 'courier_rating',
+      data: {
+        'type': 'courier_rating',
+        'recipient_role': 'courier',
+        'rating': starsText,
+        if (cleanComment.isNotEmpty) 'comment': cleanComment,
+        if (orderId != null && orderId.toString().trim().isNotEmpty)
+          'order_id': orderId.toString().trim(),
       },
-    );
-    debugPrint(
-      'FCM send-fcm-push response (${response.status}): ${response.data}',
     );
   }
 }
