@@ -1887,41 +1887,63 @@ class _AdminScreenState extends State<AdminScreen>
                                 );
                               },
                             ),
-                            const SizedBox(width: 4),
-                            IconButton(
-                              style: IconButton.styleFrom(
-                                  backgroundColor: Colors.blueGrey[800]),
-                              icon: const Icon(Icons.chat,
-                                  color: Colors.amber, size: 20),
-                              tooltip: 'محادثة العميل أو المندوب',
+                            const SizedBox(width: 6),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor:
+                                    Colors.amber.withValues(alpha: 0.16),
+                                foregroundColor: Colors.amber,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 6),
+                                minimumSize: Size.zero,
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                      color:
+                                          Colors.amber.withValues(alpha: 0.45)),
+                                ),
+                              ),
+                              icon: const Icon(Icons.chat_rounded,
+                                  color: Colors.amber, size: 16),
+                              label: const Text(
+                                'المحادثة',
+                                style: TextStyle(
+                                  color: Colors.amber,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                               onPressed: () =>
                                   _openAdminChatPicker(context, orderId),
-                            ),
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: needsPricingOrReassign
-                                    ? Colors.amber.withValues(alpha: 0.15)
-                                    : Colors.green.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                    color: needsPricingOrReassign
-                                        ? Colors.amber
-                                        : Colors.green),
-                              ),
-                              child: Text(arabicStatus,
-                                  style: TextStyle(
-                                      color: needsPricingOrReassign
-                                          ? Colors.amber
-                                          : Colors.greenAccent,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold)),
                             ),
                           ],
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: needsPricingOrReassign
+                            ? Colors.amber.withValues(alpha: 0.15)
+                            : Colors.green.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: needsPricingOrReassign
+                                ? Colors.amber
+                                : Colors.green),
+                      ),
+                      child: Text(arabicStatus,
+                          style: TextStyle(
+                              color: needsPricingOrReassign
+                                  ? Colors.amber
+                                  : Colors.greenAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold)),
                     ),
                     if (isHomeProjectOrder || projectName.isNotEmpty) ...[
                       const SizedBox(height: 8),
