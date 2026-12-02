@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
+import '../widgets/curved_order_tracking_widget.dart';
 import 'order_time_helper.dart';
 
 class OrderTrackingScreen extends StatefulWidget {
@@ -423,20 +424,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }) async {
     Map<String, dynamic>? foundRow;
 
-    if (orderId.isNotEmpty) {
-      try {
-        final byOrder = await Supabase.instance.client
-            .from('courier_locations')
-            .select()
-            .eq('order_id', orderId)
-            .limit(1);
-        if (byOrder.isNotEmpty) {
-          foundRow = Map<String, dynamic>.from(byOrder.first);
-        }
-      } catch (_) {}
-    }
-
-    if (foundRow == null) {
+    if (candidateKeys.isNotEmpty) {
       for (final key in candidateKeys) {
         try {
           final res = await Supabase.instance.client
@@ -1689,13 +1677,41 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                 ),
                 const SizedBox(height: 16),
               ] else ...[
-                _buildCustomerClassicAtelierCard(
-                  context,
-                  appState,
-                  rawStatus,
-                  currentStep,
-                  order,
-                  targetId,
+                CustomerCurvedOrderTrackingCard(
+                  orderId: targetId,
+                  status: rawStatus,
+                  courierId: order['courier_id']?.toString(),
+                  courierName: courierName,
+                  isRated: courierRatingVal != null ||
+                      appState.ratedCourierOrderIds
+                          .contains(int.tryParse(targetId) ?? -1),
+                  existingRating: courierRatingVal?.round() ??
+                      appState.ratedCourierOrderStars[
+                          int.tryParse(targetId) ?? -1],
+                  onSubmitRating: (stars, comment, tags) async {
+                    final combinedComment = [
+                      if (tags.isNotEmpty) tags.join(' • '),
+                      if (comment.trim().isNotEmpty) comment.trim(),
+                    ].join(' — ');
+                    await appState.submitCourierRating(
+                      orderId: targetId,
+                      courierName:
+                          courierName.isEmpty ? 'مندوب عام' : courierName,
+                      rating: stars.toDouble(),
+                      reviewText: combinedComment,
+                    );
+                    await _fetchOrderRatings(targetId);
+                    if (mounted) {
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                              'شكراً لك! تم إرسال تقييمك للمندوب بنجاح ⭐'),
+                          backgroundColor: Colors.green,
+                        ),
+                      );
+                    }
+                  },
                 ),
                 const SizedBox(height: 16),
               ],
