@@ -26,6 +26,108 @@ int _stableNotificationIdFromKey(String key) {
   return hash == 0 ? 1 : hash;
 }
 
+String _normalizePhoneDigitsBg(String phone) {
+  var digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digitsOnly.startsWith('00967') && digitsOnly.length > 9) {
+    digitsOnly = digitsOnly.substring(5);
+  }
+  if (digitsOnly.startsWith('967') && digitsOnly.length > 9) {
+    digitsOnly = digitsOnly.substring(3);
+  }
+  if (digitsOnly.startsWith('0') && digitsOnly.length > 9) {
+    digitsOnly = digitsOnly.substring(1);
+  }
+  return digitsOnly.trim();
+}
+
+Future<bool> _shouldDisplayIncomingDataOnDevice(
+  Map<String, dynamic> data,
+) async {
+  final targetRole = (data['recipient_role'] ??
+          data['recipient_type'] ??
+          data['target_role'] ??
+          '')
+      .toString()
+      .trim()
+      .toLowerCase();
+  final targetId = (data['recipient_id'] ??
+          data['target_id'] ??
+          data['courier_id'] ??
+          data['customer_id'] ??
+          '')
+      .toString()
+      .trim();
+
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    var activeRole = (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
+    var activeId = (prefs.getString('fcm_last_row_id') ?? '').trim();
+    var activePhone = (prefs.getString('fcm_last_phone') ??
+            prefs.getString('userPhone') ??
+            '')
+        .trim();
+
+    if (activeRole.isEmpty) {
+      if (activePhone.isNotEmpty) {
+        activeRole = 'customer';
+      } else {
+        return true;
+      }
+    }
+
+    if (targetRole.isNotEmpty && targetRole != activeRole) {
+      return false;
+    }
+
+    if (targetId.isEmpty || targetId.toLowerCase() == 'all') {
+      return true;
+    }
+
+    if (activeRole == 'customer') {
+      final normTarget = _normalizePhoneDigitsBg(targetId);
+      final normActive = _normalizePhoneDigitsBg(
+        activePhone.isNotEmpty ? activePhone : activeId,
+      );
+      if (normTarget.isNotEmpty && normActive.isNotEmpty) {
+        return normTarget == normActive;
+      }
+      return targetId == activeId || targetId == activePhone;
+    }
+
+    if (activeRole == 'courier') {
+      if (activeId.isNotEmpty &&
+          targetId.toLowerCase() == activeId.toLowerCase()) {
+        return true;
+      }
+      final savedCourierJson = prefs.getString('courierSessionJson') ??
+          prefs.getString('saved_courier_session') ??
+          '';
+      if (savedCourierJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(savedCourierJson);
+          if (decoded is Map) {
+            final cId = (decoded['id'] ?? '').toString().trim().toLowerCase();
+            final cName =
+                (decoded['name'] ?? '').toString().trim().toLowerCase();
+            final tLower = targetId.toLowerCase();
+            if ((cId.isNotEmpty && cId == tLower) ||
+                (cName.isNotEmpty && cName == tLower)) {
+              return true;
+            }
+          }
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    if (activeRole == 'admin') {
+      return true;
+    }
+  } catch (_) {}
+
+  return true;
+}
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
@@ -37,6 +139,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   try {
+    if (message.data.isNotEmpty) {
+      final allowed = await _shouldDisplayIncomingDataOnDevice(message.data);
+      if (!allowed) {
+        debugPrint('FCM Background filtered out notification for non-active role/user');
+        return;
+      }
+    }
+
     if (message.notification == null && message.data.isNotEmpty) {
       final title = (message.data['title'] ?? '').toString().trim();
       final body = (message.data['body'] ?? message.data['message'] ?? '')
@@ -317,6 +427,11 @@ class FcmPushService {
           if (message.messageId != null) 'message_id': message.messageId,
         };
 
+        final allowed = await _shouldDisplayIncomingDataOnDevice(combined);
+        if (!allowed) {
+          return;
+        }
+
         final title = (combined['title'] ?? '').toString().trim();
         final body = (combined['body'] ?? combined['message'] ?? '')
             .toString()
@@ -520,19 +635,8 @@ class FcmPushService {
     }
   }
 
-  static String _normalizePhoneDigits(String phone) {
-    var digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digitsOnly.startsWith('00967') && digitsOnly.length > 9) {
-      digitsOnly = digitsOnly.substring(5);
-    }
-    if (digitsOnly.startsWith('967') && digitsOnly.length > 9) {
-      digitsOnly = digitsOnly.substring(3);
-    }
-    if (digitsOnly.startsWith('0') && digitsOnly.length > 9) {
-      digitsOnly = digitsOnly.substring(1);
-    }
-    return digitsOnly.trim();
-  }
+  static String _normalizePhoneDigits(String phone) =>
+      _normalizePhoneDigitsBg(phone);
 
   static Future<void> _persistTargetMeta({
     String? role,
@@ -541,14 +645,21 @@ class FcmPushService {
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (role != null && role.trim().isNotEmpty) {
-        await prefs.setString('fcm_last_role', role.trim().toLowerCase());
+      final cleanRole = (role ?? '').trim().toLowerCase();
+      if (cleanRole.isNotEmpty) {
+        await prefs.setString('fcm_last_role', cleanRole);
       }
       if (rowId != null && rowId.toString().trim().isNotEmpty) {
         await prefs.setString('fcm_last_row_id', rowId.toString().trim());
+      } else if (cleanRole == 'customer' &&
+          phone != null &&
+          phone.trim().isNotEmpty) {
+        await prefs.setString(
+            'fcm_last_row_id', _normalizePhoneDigits(phone.trim()));
       }
       if (phone != null && phone.trim().isNotEmpty) {
-        await prefs.setString('fcm_last_phone', phone.trim());
+        await prefs.setString(
+            'fcm_last_phone', _normalizePhoneDigits(phone.trim()));
       }
     } catch (_) {}
   }
@@ -578,7 +689,12 @@ class FcmPushService {
     String? explicitToken,
   }) async {
     if (role != null && role.trim().isNotEmpty) {
-      _lastRole = role.trim().toLowerCase();
+      final nextRole = role.trim().toLowerCase();
+      if (_lastRole != null && _lastRole != nextRole) {
+        _lastRowId = null;
+        _lastPhone = null;
+      }
+      _lastRole = nextRole;
     }
     if (rowId != null && rowId.toString().trim().isNotEmpty) {
       _lastRowId = rowId;
@@ -795,21 +911,28 @@ class FcmPushService {
     required double rating,
     String? comment,
     dynamic orderId,
+    dynamic courierId,
   }) async {
     final starsText = rating.toStringAsFixed(1);
     final cleanComment = (comment ?? '').trim();
     final bodyText = cleanComment.isNotEmpty
-        ? 'قيّمك العميل بـ $starsText ⭐: "$cleanComment"'
-        : 'حصلت على تقييم $starsText ⭐ من العميل';
+        ? 'قيّم العميل تجربته معك بـ $starsText ⭐: "$cleanComment"'
+        : 'قيّم العميل تجربته معك بـ $starsText ⭐';
 
     return sendPushToTokens(
       tokens: courierTokens,
-      title: 'تقييم جديد للكابتن $courierName 🌟',
+      title: 'تقييم جديد ⭐',
       body: bodyText,
       eventType: 'courier_rating',
       data: {
         'type': 'courier_rating',
         'recipient_role': 'courier',
+        'target_role': 'courier',
+        if (courierId != null && courierId.toString().trim().isNotEmpty)
+          'recipient_id': courierId.toString().trim(),
+        if (courierId != null && courierId.toString().trim().isNotEmpty)
+          'courier_id': courierId.toString().trim(),
+        'courier_name': courierName,
         'rating': starsText,
         if (cleanComment.isNotEmpty) 'comment': cleanComment,
         if (orderId != null && orderId.toString().trim().isNotEmpty)
