@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -37,6 +38,7 @@ class _AdminScreenState extends State<AdminScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _verifyAdminSecurity();
       final appState = Provider.of<AppState>(context, listen: false);
+      unawaited(appState.fetchCourierAverages());
       if (appState.couriers.isEmpty) {
         appState.fetchCouriersFromSupabase();
       }
@@ -555,6 +557,121 @@ class _AdminScreenState extends State<AdminScreen>
     );
   }
 
+  void _showCourierReviewsAdminDialog(
+    BuildContext context,
+    AppState appState,
+    String courierId,
+    String courierName,
+    double avgRating,
+    int totalRatings,
+  ) {
+    final reviews = appState.getCourierReviewsList(
+      courierId: courierId,
+      courierName: courierName,
+    );
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.45)),
+          ),
+          title: Row(
+            children: [
+              const Icon(Icons.star_rounded, color: Colors.amber),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  totalRatings > 0
+                      ? 'تقييمات $courierName: ${avgRating.toStringAsFixed(1)} ⭐ ($totalRatings)'
+                      : 'تقييمات $courierName',
+                  style: const TextStyle(
+                    color: Colors.amber,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 320,
+            child: reviews.isEmpty
+                ? const Center(
+                    child: Text(
+                      'لا توجد تقييمات مسجلة لهذا المندوب حتى الآن 📭',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey, fontSize: 13),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: reviews.length,
+                    itemBuilder: (_, idx) {
+                      final r = reviews[idx];
+                      final rVal =
+                          double.tryParse(r['rating']?.toString() ?? '0') ??
+                              0.0;
+                      final comment = (r['comment'] ?? '').toString().trim();
+                      final orderRef = (r['order_id'] ?? '').toString().trim();
+                      return Card(
+                        color: const Color(0xFF121212),
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        child: ListTile(
+                          leading: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '${rVal.toStringAsFixed(1)} ⭐',
+                              style: const TextStyle(
+                                color: Colors.amber,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          title: Text(
+                            comment.isNotEmpty
+                                ? comment
+                                : 'تقييم بدون تعليق إضافي',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                          subtitle: orderRef.isNotEmpty
+                              ? Text(
+                                  'طلب #$orderRef',
+                                  style: const TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 11,
+                                  ),
+                                )
+                              : null,
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إغلاق', style: TextStyle(color: Colors.amber)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _settleCourierSafely({
     required BuildContext context,
     required AppState appState,
@@ -602,19 +719,32 @@ class _AdminScreenState extends State<AdminScreen>
 
     return RefreshIndicator(
       color: Colors.amber,
-      onRefresh: appState.fetchCouriersFromSupabase,
+      onRefresh: () async {
+        await appState.fetchCouriersFromSupabase();
+        await appState.fetchCourierAverages();
+      },
       child: ListView.builder(
         padding: const EdgeInsets.all(12),
         itemCount: couriers.length,
         itemBuilder: (context, index) {
           final courierMap = Map<String, dynamic>.from(couriers[index]);
+          final courierId = courierMap['id']?.toString().trim() ?? '';
           final courierName = courierMap['name']?.toString().trim() ??
               courierMap['full_name']?.toString().trim() ??
               '';
           final courierKey =
-              courierMap['id']?.toString() ?? '$courierName-$index';
+              courierId.isNotEmpty ? courierId : '$courierName-$index';
           final isSettlingThis = _settlingCourierKeys.contains(courierKey);
           final isBusy = _isCourierBusy(appState, courierMap);
+
+          final ratingInfo = appState.getCourierRatingInfo(
+            courierId: courierId,
+            courierName: courierName,
+          );
+          final double avgRating =
+              double.tryParse(ratingInfo?['avg']?.toString() ?? '0.0') ?? 0.0;
+          final int totalRatings =
+              int.tryParse(ratingInfo?['total']?.toString() ?? '0') ?? 0;
 
           final courierUnsettledOrders = appState.orders.where((o) {
             final assigned = o['assigned_courier']?.toString().trim() ?? '';
@@ -669,25 +799,71 @@ class _AdminScreenState extends State<AdminScreen>
                                       fontWeight: FontWeight.bold,
                                       fontSize: 16)),
                               const SizedBox(height: 4),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: isBusy
-                                      ? Colors.orange.withValues(alpha: 0.2)
-                                      : Colors.green.withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  isBusy ? 'مشغول بطلب' : 'متاح',
-                                  style: TextStyle(
-                                    color: isBusy
-                                        ? Colors.orangeAccent
-                                        : Colors.greenAccent,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: isBusy
+                                          ? Colors.orange.withValues(alpha: 0.2)
+                                          : Colors.green.withValues(alpha: 0.2),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      isBusy ? 'مشغول بطلب' : 'متاح',
+                                      style: TextStyle(
+                                        color: isBusy
+                                            ? Colors.orangeAccent
+                                            : Colors.greenAccent,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => _showCourierReviewsAdminDialog(
+                                      context,
+                                      appState,
+                                      courierId,
+                                      courierName,
+                                      avgRating,
+                                      totalRatings,
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            Colors.amber.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                            color: Colors.amber
+                                                .withValues(alpha: 0.45)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.star_rounded,
+                                              color: Colors.amber, size: 14),
+                                          const SizedBox(width: 3),
+                                          Text(
+                                            totalRatings > 0
+                                                ? '${avgRating.toStringAsFixed(1)} ($totalRatings)'
+                                                : 'لا يوجد',
+                                            style: const TextStyle(
+                                              color: Colors.amber,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
