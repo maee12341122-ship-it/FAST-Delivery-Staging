@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:latlong2/latlong.dart';
 import '../providers/app_state.dart';
 import '../models/cart_item_model.dart';
 import '../models/product_model.dart';
@@ -92,6 +93,7 @@ class _HomeScreenState extends State<HomeScreen>
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _addressDescriptionController = TextEditingController();
+  LatLng? _selectedDeliveryLatLng;
 
   String _selectedPaymentMethod = 'cash';
   bool _isSubmittingCheckout = false;
@@ -130,8 +132,25 @@ class _HomeScreenState extends State<HomeScreen>
         trimmed.contains('➡️') ||
         trimmed.contains('من:') ||
         trimmed.contains('إلى:') ||
-        trimmed.contains('الإحداثيات:') ||
         trimmed.contains('وصل لي');
+  }
+
+  LatLng? _parseLatLngFromText(String? text) {
+    if (text == null || text.trim().isEmpty) return null;
+    final match = RegExp(
+      r'([+-]?\d+(?:\.\d+)?)\s*[,،]\s*([+-]?\d+(?:\.\d+)?)',
+    ).firstMatch(text);
+    if (match == null) return null;
+    final a = double.tryParse(match.group(1) ?? '');
+    final b = double.tryParse(match.group(2) ?? '');
+    if (a == null || b == null || !a.isFinite || !b.isFinite) return null;
+    if (a >= 41.0 && a <= 56.0 && b >= 11.0 && b <= 20.0) {
+      return LatLng(b, a);
+    }
+    if (a.abs() <= 90 && b.abs() <= 180) {
+      return LatLng(a, b);
+    }
+    return null;
   }
 
   void _syncLockedProfileControllers(AppState appState) {
@@ -145,6 +164,7 @@ class _HomeScreenState extends State<HomeScreen>
           !_isWasalliRouteText(rawAddr)) {
         _addressDescriptionController.text = rawAddr;
       }
+      _selectedDeliveryLatLng ??= _parseLatLngFromText(rawAddr);
     }
   }
 
@@ -534,7 +554,7 @@ class _HomeScreenState extends State<HomeScreen>
     final currentUnread = appState.unreadNotificationsCount;
     if (currentUnread > _previousUnreadCount) {
       _latestNotificationText =
-          appState.latestNotificationMessage ?? 'لديك إشعار جديد!';
+          appState.latestNotificationMessage ?? 'إشعار جديد!';
       _popupAnimController.forward(from: 0.0);
       setState(() => _showPopupBadge = true);
       _popupHideTimer?.cancel();
@@ -2463,6 +2483,11 @@ class _HomeScreenState extends State<HomeScreen>
                                       onPressed: isSubmittingOrder
                                           ? null
                                           : () async {
+                                              final existingPoint =
+                                                  _selectedDeliveryLatLng ??
+                                                      _parseLatLngFromText(
+                                                          _addressDescriptionController
+                                                              .text);
                                               final result =
                                                   await Navigator.push(
                                                 context,
@@ -2470,7 +2495,21 @@ class _HomeScreenState extends State<HomeScreen>
                                                   pageBuilder: (context,
                                                           animation,
                                                           secondaryAnimation) =>
-                                                      const MapLocationScreen(),
+                                                      MapLocationScreen(
+                                                    initialPoint: existingPoint,
+                                                    customerLocation:
+                                                        existingPoint,
+                                                    initialAddress:
+                                                        _addressDescriptionController
+                                                                .text
+                                                                .trim()
+                                                                .isNotEmpty
+                                                            ? _addressDescriptionController
+                                                                .text
+                                                                .trim()
+                                                            : null,
+                                                    showCourierLive: false,
+                                                  ),
                                                   transitionsBuilder: (context,
                                                       animation,
                                                       secondaryAnimation,
@@ -2486,7 +2525,19 @@ class _HomeScreenState extends State<HomeScreen>
                                                 setDialogState(() {
                                                   _addressDescriptionController
                                                           .text =
-                                                      result['address'] ?? '';
+                                                      (result['address'] ?? '')
+                                                          .toString();
+                                                  if (result['latLng']
+                                                      is LatLng) {
+                                                    _selectedDeliveryLatLng =
+                                                        result['latLng']
+                                                            as LatLng;
+                                                  } else {
+                                                    _selectedDeliveryLatLng =
+                                                        _parseLatLngFromText(
+                                                            _addressDescriptionController
+                                                                .text);
+                                                  }
                                                 });
                                               }
                                             },
@@ -2853,14 +2904,32 @@ class _HomeScreenState extends State<HomeScreen>
                                                       appState.totalAmount -
                                                           appState
                                                               .couponDiscountAmount;
+                                                  final rawAddress =
+                                                      _addressDescriptionController
+                                                          .text
+                                                          .trim();
+                                                  final resolvedPoint =
+                                                      _selectedDeliveryLatLng ??
+                                                          _parseLatLngFromText(
+                                                              rawAddress);
+                                                  final coordsSuffix = resolvedPoint !=
+                                                          null
+                                                      ? ' (${resolvedPoint.latitude.toStringAsFixed(6)}, ${resolvedPoint.longitude.toStringAsFixed(6)})'
+                                                      : '';
+                                                  final finalAddress =
+                                                      (resolvedPoint != null &&
+                                                              !rawAddress.contains(
+                                                                  resolvedPoint
+                                                                      .latitude
+                                                                      .toStringAsFixed(4)))
+                                                          ? '$rawAddress$coordsSuffix'
+                                                          : rawAddress;
+
                                                   try {
                                                     await appState.createOrder(
                                                       customerName: verifiedName,
                                                       phone: verifiedPhone,
-                                                      address:
-                                                          _addressDescriptionController
-                                                              .text
-                                                              .trim(),
+                                                      address: finalAddress,
                                                       itemsDesc:
                                                           itemsDescription
                                                                   .isNotEmpty
@@ -5780,6 +5849,10 @@ class _OrdersTabView extends StatelessWidget {
         (order['assigned_courier'] ?? order['courier_name'] ?? 'مندوب التوصيل')
             .toString();
     final courierId = order['courier_id']?.toString();
+    final restaurantInfo = state._resolveRestaurantOrderInfo(appState, order);
+    final bool isRestaurantOrder = restaurantInfo['isRestaurant'] as bool;
+    final String detectedRestaurantName =
+        restaurantInfo['restaurantName'] as String;
 
     showModalBottomSheet(
       context: context,
@@ -5813,7 +5886,7 @@ class _OrdersTabView extends StatelessWidget {
                             Icon(Icons.inventory_2_rounded, color: accent),
                             const SizedBox(width: 8),
                             Text(
-                              'تتبع الطلب #${order['id']}',
+                              'حالة الطلب #${order['id']}',
                               style: TextStyle(
                                 color: accent,
                                 fontWeight: FontWeight.bold,
@@ -5866,56 +5939,56 @@ class _OrdersTabView extends StatelessWidget {
                       style: TextStyle(
                           color: textColor.withOpacity(0.85), fontSize: 12.5),
                     ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              side: BorderSide(color: accent),
-                              foregroundColor: accent,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            onPressed: () {
-                              Navigator.pop(sheetCtx);
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => OrderTrackingScreen(
-                                    orderIdParam: order['id'].toString(),
-                                  ),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.receipt_long, size: 18),
-                            label: const Text(
-                              'تفاصيل الطلب والفاتورة',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12.5),
+                    if (isRestaurantOrder) ...[
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: accent),
+                            foregroundColor: accent,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: accent,
-                              foregroundColor:
-                                  isDark ? Colors.black : Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            onPressed: () => Navigator.pop(sheetCtx),
-                            child: const Text('حسناً',
-                                style: TextStyle(fontWeight: FontWeight.bold)),
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            state._showRestaurantRatingDialog(
+                              context,
+                              liveState,
+                              order['id'].toString(),
+                              detectedRestaurantName,
+                              cardBg,
+                              textColor,
+                            );
+                          },
+                          icon: const Icon(Icons.restaurant_menu, size: 18),
+                          label: Text(
+                            'تقييم مطعم ($detectedRestaurantName)',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 12.5),
                           ),
                         ),
-                      ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: isDark ? Colors.black : Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: () => Navigator.pop(sheetCtx),
+                        child: const Text('حسناً',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14)),
+                      ),
                     ),
                   ],
                 ),
@@ -6114,14 +6187,34 @@ class _OrdersTabView extends StatelessWidget {
                                           Share.share(invoiceText);
                                         },
                                       ),
-                                      const SizedBox(width: 4),
-                                      IconButton(
-                                        style: IconButton.styleFrom(
-                                            backgroundColor: Colors.blueGrey
-                                                .withOpacity(0.2)),
-                                        icon: Icon(Icons.chat,
-                                            color: accent, size: 18),
-                                        tooltip: 'مراسلة الإدارة ودعم الطلب',
+                                      const SizedBox(width: 6),
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor:
+                                              accent.withOpacity(0.16),
+                                          foregroundColor: accent,
+                                          elevation: 0,
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 10, vertical: 6),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            side: BorderSide(
+                                                color: accent.withOpacity(0.45)),
+                                          ),
+                                        ),
+                                        icon: const Icon(Icons.chat_rounded,
+                                            size: 16),
+                                        label: const Text(
+                                          'المحادثة',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
                                         onPressed: () {
                                           Navigator.push(
                                             context,
@@ -6310,63 +6403,84 @@ class _OrdersTabView extends StatelessWidget {
                                   status == 'arrived' ||
                                   status == 'arrivedToCustomer') ...[
                                 const SizedBox(height: 14),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: accent.withOpacity(0.15),
-                                    foregroundColor: accent,
-                                    minimumSize: const Size(double.infinity, 42),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      side: BorderSide(
-                                          color: accent.withOpacity(0.5)),
-                                    ),
-                                  ),
-                                  onPressed: () {
-                                    state._showRatingDialog(
-                                        context,
-                                        appState,
-                                        order['id'].toString(),
-                                        assignedCourierName,
-                                        cardBg,
-                                        textColor);
-                                  },
-                                  icon: const Icon(Icons.star, size: 18),
-                                  label: const Text(
-                                      'قيم المندوب وخدمة التوصيل',
-                                      style: TextStyle(
-                                          fontWeight: FontWeight.bold)),
-                                ),
-                                if (isRestaurantOrder) ...[
-                                  const SizedBox(height: 8),
-                                  ElevatedButton.icon(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: accent.withOpacity(0.15),
-                                      foregroundColor: accent,
-                                      minimumSize:
-                                          const Size(double.infinity, 42),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                        side: BorderSide(
-                                            color: accent.withOpacity(0.5)),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor:
+                                              accent.withOpacity(0.15),
+                                          foregroundColor: accent,
+                                          minimumSize: const Size(0, 42),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            side: BorderSide(
+                                                color: accent.withOpacity(0.5)),
+                                          ),
+                                        ),
+                                        onPressed: () {
+                                          state._showRatingDialog(
+                                              context,
+                                              appState,
+                                              order['id'].toString(),
+                                              assignedCourierName,
+                                              cardBg,
+                                              textColor);
+                                        },
+                                        icon: const Icon(Icons.star, size: 18),
+                                        label: const Text(
+                                          'تقييم المندوب',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.bold),
+                                        ),
                                       ),
                                     ),
-                                    onPressed: () {
-                                      state._showRestaurantRatingDialog(
-                                          context,
-                                          appState,
-                                          order['id'].toString(),
-                                          detectedRestaurantName,
-                                          cardBg,
-                                          textColor);
-                                    },
-                                    icon: const Icon(Icons.restaurant_menu,
-                                        size: 18),
-                                    label: Text(
-                                        'قيم مطعم ($detectedRestaurantName) وجودة الطعام',
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold)),
-                                  ),
-                                ],
+                                    if (isRestaurantOrder) ...[
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: ElevatedButton.icon(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                accent.withOpacity(0.15),
+                                            foregroundColor: accent,
+                                            minimumSize: const Size(0, 42),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              side: BorderSide(
+                                                  color:
+                                                      accent.withOpacity(0.5)),
+                                            ),
+                                          ),
+                                          onPressed: () {
+                                            state._showRestaurantRatingDialog(
+                                                context,
+                                                appState,
+                                                order['id'].toString(),
+                                                detectedRestaurantName,
+                                                cardBg,
+                                                textColor);
+                                          },
+                                          icon: const Icon(
+                                              Icons.restaurant_menu,
+                                              size: 18),
+                                          label: const Text(
+                                            'تقييم المطعم',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ],
                             ],
                           ),
