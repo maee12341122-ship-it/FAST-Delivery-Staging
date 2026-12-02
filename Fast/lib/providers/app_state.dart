@@ -296,7 +296,7 @@ class AppState extends ChangeNotifier {
 
     final patterns = <RegExp>[
       RegExp(
-        r'(?:q=|@|ll=|center=|destination=)([-+]?\d{1,2}\.\d+)\s*,\s*([-+]?\d{1,3}\.\d+)',
+        r'(?:q=|@|ll=|center=|destination=)([-+]?\d{1,2}\.\d+)\s*[,،]\s*([-+]?\d{1,3}\.\d+)',
         caseSensitive: false,
       ),
       RegExp(
@@ -331,18 +331,36 @@ class AppState extends ChangeNotifier {
     return all.isNotEmpty ? all.first : null;
   }
 
+  Map<String, double>? _extractCoordsAfterKeyword(String text, String keyword) {
+    final idx = text.indexOf(keyword);
+    if (idx == -1) return null;
+    final slice = text.substring(idx + keyword.length);
+    final match = RegExp(
+      r'([-+]?\d{1,2}\.\d{3,})\s*[,،\s]+\s*([-+]?\d{1,3}\.\d{3,})',
+    ).firstMatch(slice);
+    if (match != null && match.groupCount >= 2) {
+      return _sanitizeLatLngPair(
+        double.tryParse(match.group(1) ?? ''),
+        double.tryParse(match.group(2) ?? ''),
+      );
+    }
+    return null;
+  }
+
   Map<String, double>? extractPickupCoordinatesFromOrder(Map order) {
+    final pickupDirect = _sanitizeLatLngPair(
+      double.tryParse(
+          (order['pickup_lat'] ?? order['pickup_latitude'] ?? '').toString()),
+      double.tryParse(
+          (order['pickup_lng'] ?? order['pickup_longitude'] ?? '').toString()),
+    );
+    if (pickupDirect != null) return pickupDirect;
+
     final desc =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
-    final pickupMatch = RegExp(
-      r'(?:مكان الاستلام|الاستلام|من)[:\s]*[^\n\(\r]*\(\s*([-+]?\d+(?:\.\d+)?)\s*[,،]\s*([-+]?\d+(?:\.\d+)?)\s*\)',
-    ).firstMatch(desc);
-    if (pickupMatch != null && pickupMatch.groupCount >= 2) {
-      final clean = _sanitizeLatLngPair(
-        double.tryParse(pickupMatch.group(1) ?? ''),
-        double.tryParse(pickupMatch.group(2) ?? ''),
-      );
-      if (clean != null) return clean;
+    for (final kw in ['مكان الاستلام', 'الاستلام', 'من:']) {
+      final found = _extractCoordsAfterKeyword(desc, kw);
+      if (found != null) return found;
     }
 
     final allInDesc = extractAllCoordinatesFromAddress(desc);
@@ -351,31 +369,122 @@ class AppState extends ChangeNotifier {
   }
 
   Map<String, double>? extractDropoffCoordinatesFromOrder(Map order) {
-    final desc =
-        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
-    final dropoffMatch = RegExp(
-      r'(?:مكان التوصيل|مكان التسليم|التوصيل|التسليم|إلى)[:\s]*[^\n\(\r]*\(\s*([-+]?\d+(?:\.\d+)?)\s*[,،]\s*([-+]?\d+(?:\.\d+)?)\s*\)',
-    ).firstMatch(desc);
-    if (dropoffMatch != null && dropoffMatch.groupCount >= 2) {
-      final clean = _sanitizeLatLngPair(
-        double.tryParse(dropoffMatch.group(1) ?? ''),
-        double.tryParse(dropoffMatch.group(2) ?? ''),
-      );
-      if (clean != null) return clean;
+    // 1. أولوية للحقول المخصصة لنقطة التسليم / الوجهة إن وجدت
+    final directDropoff = _sanitizeLatLngPair(
+      double.tryParse((order['dropoff_lat'] ??
+              order['dropoff_latitude'] ??
+              order['destination_lat'] ??
+              order['destination_latitude'] ??
+              '')
+          .toString()),
+      double.tryParse((order['dropoff_lng'] ??
+              order['dropoff_longitude'] ??
+              order['destination_lng'] ??
+              order['destination_longitude'] ??
+              '')
+          .toString()),
+    );
+    if (directDropoff != null) return directDropoff;
+
+    final combinedText =
+        '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''} ${order['address'] ?? ''}';
+
+    // 2. البحث المباشر بعد عبارات "إلى:" أو "موقع التسليم" أو "مكان التسليم" أو "التسليم"
+    for (final kw in [
+      'موقع التسليم',
+      'مكان التسليم',
+      'مكان التوصيل',
+      'إلى:',
+      'إلى',
+      'التسليم',
+    ]) {
+      final found = _extractCoordsAfterKeyword(combinedText, kw);
+      if (found != null) return found;
     }
 
-    final allInDesc = extractAllCoordinatesFromAddress(desc);
-    if (allInDesc.length >= 2) return allInDesc[1];
+    // 3. في مسارات "وصل لي" ذات النقطتين، النقطة الثانية تكون عادةً نقطة التسليم
+    final allInCombined = extractAllCoordinatesFromAddress(combinedText);
+    if (allInCombined.length >= 2) return allInCombined.last;
 
     final addr = order['address']?.toString() ?? '';
     final inAddr = extractCoordinatesFromAddress(addr);
     if (inAddr != null) return inAddr;
+
+    if (allInCombined.isNotEmpty) return allInCombined.first;
 
     final rawLat = double.tryParse(
         (order['latitude'] ?? order['lat'] ?? '').toString());
     final rawLng = double.tryParse(
         (order['longitude'] ?? order['lng'] ?? order['lon'] ?? '').toString());
     return _sanitizeLatLngPair(rawLat, rawLng);
+  }
+
+  /// فتح الملاحة لموقع التسليم بإحداثيات رقمية نظيفة مع مسارات بديلة مرنة
+  Future<bool> launchDropoffNavigation(
+    Map order, {
+    bool openPinFallbackOnly = false,
+  }) async {
+    final coords = extractDropoffCoordinatesFromOrder(order);
+    final addrText = (order['address'] ?? '').toString().trim();
+
+    if (coords != null) {
+      final lat = coords['latitude']!.toStringAsFixed(6);
+      final lng = coords['longitude']!.toStringAsFixed(6);
+
+      if (openPinFallbackOnly) {
+        final candidates = <Uri>[
+          Uri.parse('geo:$lat,$lng?q=$lat,$lng'),
+          Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng'),
+        ];
+        for (final uri in candidates) {
+          try {
+            if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+              return true;
+            }
+          } catch (_) {}
+        }
+        return false;
+      }
+
+      final navigationCandidates = <Uri>[
+        Uri.parse(
+          'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving',
+        ),
+        Uri.parse(
+          'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng',
+        ),
+        Uri.parse('google.navigation:q=$lat,$lng&mode=d'),
+        Uri.parse('geo:$lat,$lng?q=$lat,$lng'),
+        Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng'),
+      ];
+
+      for (final uri in navigationCandidates) {
+        try {
+          if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+            return true;
+          }
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    if (addrText.isNotEmpty) {
+      final cleanQuery = addrText
+          .replaceAll(RegExp(r'\s*\([^)]*\)\s*'), ' ')
+          .replaceAll('،', ' ')
+          .trim();
+      final query = cleanQuery.isNotEmpty ? cleanQuery : addrText;
+      final fallbackUri = Uri.parse(
+        'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(query)}',
+      );
+      try {
+        return await launchUrl(fallbackUri, mode: LaunchMode.externalApplication);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    return false;
   }
 
   double _parseNum(dynamic val) {
@@ -2085,25 +2194,18 @@ class AppState extends ChangeNotifier {
       await fetchCourierAverages();
       _safeNotifyListeners();
 
-      // إرسال إشعار خارجي للمندوب وللإدارة بتفاصيل التقييم والملاحظة
+      // إرسال إشعار التقييم للمندوب فقط (target_role: 'courier', recipient_id: courierId)
+      final starsCount = rating.round().clamp(1, 5);
       final starsText = '${rating.toStringAsFixed(1)} ⭐';
       final reviewSnippet =
           cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'courier',
         recipientId: targetId,
-        title: 'تقييم جديد لك على الطلب #$intOrderId $starsText',
-        body: 'قيّم العميل خدمتك بـ $starsText$reviewSnippet.',
-        eventType: 'courier_rating',
-        orderId: intOrderId,
-      ));
-      unawaited(_dispatchUnifiedPushEvent(
-        recipientType: 'admin',
-        recipientId: 'all',
-        title: 'تقييم للمندوب على الطلب #$intOrderId $starsText',
+        title: 'تقييم جديد ⭐',
         body:
-            'المندوب: ${courierName.trim().isNotEmpty ? courierName.trim() : targetId} • التقييم: $starsText$reviewSnippet.',
-        eventType: 'courier_rating_admin',
+            'قيّم العميل تجربته معك بـ ($starsCount) نجوم ($starsText) على الطلب #$intOrderId$reviewSnippet.',
+        eventType: 'courier_rating',
         orderId: intOrderId,
       ));
     } catch (e) {
@@ -2321,6 +2423,47 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  bool _matchesActiveRecipient(
+    String targetRole,
+    String rawRecipientId,
+  ) {
+    final cleanRole = targetRole.trim().toLowerCase();
+    final activeRole = _currentRecipientRole();
+    if (cleanRole.isNotEmpty && cleanRole != activeRole) {
+      return false;
+    }
+
+    final cleanRecipient = rawRecipientId.trim();
+    if (cleanRecipient.isEmpty || cleanRecipient.toLowerCase() == 'all') {
+      return activeRole == 'admin';
+    }
+
+    final activeId = _currentRecipientId().trim();
+    if (activeRole == 'customer') {
+      final normTarget = _normalizePhone(cleanRecipient);
+      final normActive = _normalizePhone(activeId);
+      return normActive.isNotEmpty &&
+          normTarget.isNotEmpty &&
+          normTarget == normActive;
+    }
+
+    if (activeRole == 'courier') {
+      final canonicalTarget = _resolveCanonicalCourierId(cleanRecipient).toLowerCase();
+      final canonicalActive = _resolveCanonicalCourierId(activeId).toLowerCase();
+      final courierName =
+          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+      return (canonicalActive.isNotEmpty && canonicalTarget == canonicalActive) ||
+          (activeId.isNotEmpty && cleanRecipient.toLowerCase() == activeId.toLowerCase()) ||
+          (courierName.isNotEmpty && cleanRecipient.toLowerCase() == courierName);
+    }
+
+    if (activeRole == 'admin') {
+      return true;
+    }
+
+    return false;
+  }
+
   /// إطلاق الإشعار الخارجي (Push / Edge Function / Local) + تسجيله في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
@@ -2372,9 +2515,12 @@ class AppState extends ChangeNotifier {
       'body': cleanBody,
       'event_type': cleanEvent,
       'type': cleanEvent,
+      'target_role': cleanRole,
       'recipient_role': cleanRole,
       'recipient_type': cleanRole,
       'recipient_id': canonicalRecipientId,
+      if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
+      if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
       if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
       if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
       if (extraData != null) ...extraData,
@@ -2406,9 +2552,12 @@ class AppState extends ChangeNotifier {
         await supabase.functions.invoke(
           'send-push-notification',
           body: {
+            'target_role': cleanRole,
             'recipient_role': cleanRole,
             'recipient_type': cleanRole,
             'recipient_id': canonicalRecipientId,
+            if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
+            if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
             'title': cleanTitle,
             'body': cleanBody,
             'event_type': cleanEvent,
@@ -2420,17 +2569,8 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }());
 
-    // إشعار محلي فوري على الجهاز الحالي إذا كان المستهدف هو الجلسة النشطة حالياً
-    final activeRole = _currentRecipientRole();
-    final activeId = _currentRecipientId();
-    final isCurrentDeviceTarget = activeRole == cleanRole &&
-        (cleanRole == 'admin' ||
-            activeId == canonicalRecipientId ||
-            (cleanRole == 'courier' &&
-                (currentCourier?['name']?.toString().trim().toLowerCase() ==
-                    rawRecipientId.toLowerCase())));
-
-    if (isCurrentDeviceTarget) {
+    // إشعار محلي فوري على الجهاز الحالي فقط إذا طابق الدور والمعرّف النشط
+    if (_matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
           eventGroup == 'chat_message' && _isChatCurrentlyOpen(orderIdStr);
       if (!isOpenChat) {
@@ -3257,6 +3397,7 @@ class AppState extends ChangeNotifier {
       _activeAdminRowId = null;
       await supabase.auth.signOut();
       await _loadSavedNotificationsForCurrentRole();
+      listenToNotificationsRealtime();
       if (userProfile != null) {
         unawaited(syncFcmTokenForCurrentUsers());
       }
@@ -3329,6 +3470,7 @@ class AppState extends ChangeNotifier {
         unawaited(_persistUserSessionToPrefs(userProfile!));
         unawaited(_loadSavedNotificationsForCurrentRole());
         unawaited(fetchNotificationsFromSupabase());
+        listenToNotificationsRealtime();
         unawaited(fetchCourierAverages());
         if (!isAdminLoggedIn && currentCourier == null) {
           unawaited(syncFcmTokenForCurrentUsers());
@@ -3527,6 +3669,7 @@ class AppState extends ChangeNotifier {
     if (dbRecord != null) {
       unawaited(restoreLastCustomerOrder());
       unawaited(fetchNotificationsFromSupabase());
+      listenToNotificationsRealtime();
       return true;
     }
 
@@ -3554,6 +3697,7 @@ class AppState extends ChangeNotifier {
     }());
 
     unawaited(fetchNotificationsFromSupabase());
+    listenToNotificationsRealtime();
     unawaited(fetchCourierAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
       unawaited(syncFcmTokenForCurrentUsers());
@@ -3637,6 +3781,7 @@ class AppState extends ChangeNotifier {
     await prefs.remove('userAddress');
     _cartItems.clear();
     notifications = [];
+    listenToNotificationsRealtime();
     _safeNotifyListeners();
   }
 
@@ -4169,6 +4314,7 @@ class AppState extends ChangeNotifier {
       await prefs.remove('loggedCourierId');
       await prefs.remove('courierSessionJson');
       await _loadSavedNotificationsForCurrentRole();
+      listenToNotificationsRealtime();
       if (userProfile != null) {
         unawaited(syncFcmTokenForCurrentUsers());
       }
@@ -4713,24 +4859,7 @@ class AppState extends ChangeNotifier {
               final rowRecipientId =
                   (row['recipient_id'] ?? '').toString().trim();
 
-              if (rowRole != role) return;
-
-              bool matchesRecipient = role == 'admin';
-              if (!matchesRecipient && recipientId.isNotEmpty) {
-                if (role == 'customer') {
-                  matchesRecipient =
-                      _normalizePhone(rowRecipientId) == recipientId;
-                } else if (role == 'courier') {
-                  final courierName =
-                      (currentCourier?['name'] ?? '').toString().trim();
-                  matchesRecipient = rowRecipientId == recipientId ||
-                      (courierName.isNotEmpty && rowRecipientId == courierName);
-                } else {
-                  matchesRecipient = rowRecipientId == recipientId;
-                }
-              }
-
-              if (!matchesRecipient) return;
+              if (!_matchesActiveRecipient(rowRole, rowRecipientId)) return;
 
               final normalized = _normalizeNotificationItem(row);
               final orderIdStr =
@@ -4849,15 +4978,26 @@ class AppState extends ChangeNotifier {
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final currentRole = _currentRecipientRole();
-    final targetRole = (data?['recipient_role'] ?? data?['recipient_type'] ?? '')
+    final targetRole = (data?['target_role'] ??
+            data?['recipient_role'] ??
+            data?['recipient_type'] ??
+            '')
         .toString()
         .trim()
         .toLowerCase();
-    if (targetRole.isNotEmpty && targetRole != currentRole) {
+    final targetId = (data?['recipient_id'] ??
+            data?['courier_id'] ??
+            data?['customer_id'] ??
+            '')
+        .toString()
+        .trim();
+
+    if (targetRole.isNotEmpty &&
+        !_matchesActiveRecipient(targetRole, targetId)) {
       return;
     }
 
+    final currentRole = _currentRecipientRole();
     final orderId =
         (data?['order_id'] ?? data?['related_id'] ?? data?['orderId'])
             ?.toString()
