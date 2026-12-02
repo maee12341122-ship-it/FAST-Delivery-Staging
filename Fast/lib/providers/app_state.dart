@@ -265,7 +265,6 @@ class AppState extends ChangeNotifier {
     return trimmed;
   }
 
-  /// تصحيح ترتيب الإحداثيات إذا جاء خط الطول (lng) قبل خط العرض (lat)
   Map<String, double>? _sanitizeLatLngPair(double? rawA, double? rawB) {
     if (rawA == null || rawB == null) return null;
     if (rawA == 0.0 || rawB == 0.0) return null;
@@ -288,7 +287,6 @@ class AppState extends ChangeNotifier {
     return {'latitude': lat, 'longitude': lng};
   }
 
-  /// استخراج جميع أزواج الإحداثيات في النص (مفيد لطلبات "وصل لي" ذات النقطتين: استلام وتسليم)
   List<Map<String, double>> extractAllCoordinatesFromAddress(String? address) {
     if (address == null || address.trim().isEmpty) return const [];
     final text = address.trim();
@@ -369,7 +367,6 @@ class AppState extends ChangeNotifier {
   }
 
   Map<String, double>? extractDropoffCoordinatesFromOrder(Map order) {
-    // 1. أولوية للحقول المخصصة لنقطة التسليم / الوجهة إن وجدت
     final directDropoff = _sanitizeLatLngPair(
       double.tryParse((order['dropoff_lat'] ??
               order['dropoff_latitude'] ??
@@ -389,7 +386,6 @@ class AppState extends ChangeNotifier {
     final combinedText =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''} ${order['address'] ?? ''}';
 
-    // 2. البحث المباشر بعد عبارات "إلى:" أو "موقع التسليم" أو "مكان التسليم" أو "التسليم"
     for (final kw in [
       'موقع التسليم',
       'مكان التسليم',
@@ -402,7 +398,6 @@ class AppState extends ChangeNotifier {
       if (found != null) return found;
     }
 
-    // 3. في مسارات "وصل لي" ذات النقطتين، النقطة الثانية تكون عادةً نقطة التسليم
     final allInCombined = extractAllCoordinatesFromAddress(combinedText);
     if (allInCombined.length >= 2) return allInCombined.last;
 
@@ -419,7 +414,6 @@ class AppState extends ChangeNotifier {
     return _sanitizeLatLngPair(rawLat, rawLng);
   }
 
-  /// فتح الملاحة لموقع التسليم بإحداثيات رقمية نظيفة مع مسارات بديلة مرنة
   Future<bool> launchDropoffNavigation(
     Map order, {
     bool openPinFallbackOnly = false,
@@ -864,6 +858,7 @@ class AppState extends ChangeNotifier {
           await _loadUserSession();
         }
       }
+      _syncNotificationServiceContext();
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
@@ -877,6 +872,7 @@ class AppState extends ChangeNotifier {
     await _loadFavoritesFromPrefs();
     await _loadUserSession();
     await _checkInitialSessions();
+    _syncNotificationServiceContext();
     await _loadSavedNotificationsForCurrentRole();
     unawaited(fetchNotificationsFromSupabase());
     unawaited(syncFcmTokenForCurrentUsers());
@@ -935,8 +931,46 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _syncNotificationServiceContext() {
+    try {
+      if (isAdminLoggedIn && currentCourier == null) {
+        NotificationService.setActiveContext(
+          role: 'admin',
+          recipientId: (_activeAdminRowId ?? 'admin').toString().trim(),
+          phone: null,
+        );
+        return;
+      }
+
+      if (currentCourier != null) {
+        final courierId = (currentCourier?['id'] ?? '').toString().trim();
+        final courierPhone =
+            _normalizePhone(currentCourier?['phone']?.toString() ?? '');
+        NotificationService.setActiveContext(
+          role: 'courier',
+          recipientId: courierId.isNotEmpty ? courierId : null,
+          phone: courierPhone.isNotEmpty ? courierPhone : null,
+        );
+        return;
+      }
+
+      final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+      final customerId = (userProfile?['id'] ?? '').toString().trim();
+      NotificationService.setActiveContext(
+        role: 'customer',
+        recipientId: customerId.isNotEmpty
+            ? customerId
+            : (phone.isNotEmpty ? phone : null),
+        phone: phone.isNotEmpty ? phone : null,
+      );
+    } catch (e) {
+      debugPrint('تعذر تحديث سياق NotificationService النشط: $e');
+    }
+  }
+
   Future<void> syncFcmTokenForCurrentUsers() async {
     try {
+      _syncNotificationServiceContext();
       final token = await FcmPushService.getTokenSafe();
       if (token == null || token.trim().isEmpty) {
         debugPrint('FCM sync skipped: token is null/empty');
@@ -945,6 +979,11 @@ class AppState extends ChangeNotifier {
       final cleanToken = token.trim();
 
       if (isAdminLoggedIn && currentCourier == null) {
+        NotificationService.setActiveContext(
+          role: 'admin',
+          recipientId: (_activeAdminRowId ?? 'admin').toString().trim(),
+          phone: null,
+        );
         await FcmPushService.syncTokenForCurrentUser(
           role: 'admin',
           rowId: _activeAdminRowId,
@@ -957,6 +996,11 @@ class AppState extends ChangeNotifier {
         final courierId = currentCourier!['id'];
         final courierPhone =
             _normalizePhone(currentCourier!['phone']?.toString() ?? '');
+        NotificationService.setActiveContext(
+          role: 'courier',
+          recipientId: courierId?.toString(),
+          phone: courierPhone.isNotEmpty ? courierPhone : null,
+        );
         await FcmPushService.syncTokenForCurrentUser(
           role: 'courier',
           rowId: courierId,
@@ -968,11 +1012,22 @@ class AppState extends ChangeNotifier {
 
       final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
       if (phone.isNotEmpty) {
+        NotificationService.setActiveContext(
+          role: 'customer',
+          recipientId: userProfile?['id']?.toString() ?? phone,
+          phone: phone,
+        );
         await FcmPushService.syncTokenForCurrentUser(
           role: 'customer',
           rowId: userProfile?['id'],
           phone: phone,
           explicitToken: cleanToken,
+        );
+      } else {
+        NotificationService.setActiveContext(
+          role: 'customer',
+          recipientId: null,
+          phone: null,
         );
       }
     } catch (e) {
@@ -2132,6 +2187,57 @@ class AppState extends ChangeNotifier {
     return phone.isNotEmpty ? phone : 'guest';
   }
 
+  Future<void> _notifyRatedCourierDirectly({
+    required String targetId,
+    required String courierName,
+    required int orderId,
+    required double rating,
+    required String comment,
+  }) async {
+    try {
+      final cleanTarget = targetId.trim().toLowerCase();
+      final cleanName = courierName.trim().toLowerCase();
+      final tokens = <String>{};
+
+      for (final c in couriers) {
+        final cId = (c['id'] ?? '').toString().trim().toLowerCase();
+        final cName = (c['name'] ?? '').toString().trim().toLowerCase();
+        final tok = (c['fcm_token'] ?? '').toString().trim();
+        if (tok.isNotEmpty &&
+            ((cleanTarget.isNotEmpty && cId == cleanTarget) ||
+                (cleanTarget.isNotEmpty && cName == cleanTarget) ||
+                (cleanName.isNotEmpty && cName == cleanName))) {
+          tokens.add(tok);
+        }
+      }
+
+      if (tokens.isEmpty && cleanTarget.isNotEmpty) {
+        final byId = await supabase
+            .from('couriers')
+            .select('fcm_token, name')
+            .eq('id', targetId.trim())
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        final tok = (byId?['fcm_token'] ?? '').toString().trim();
+        if (tok.isNotEmpty) tokens.add(tok);
+      }
+
+      if (tokens.isNotEmpty) {
+        unawaited(FcmPushService.sendRatingNotificationToCourier(
+          courierTokens: tokens.toList(),
+          courierName:
+              courierName.trim().isNotEmpty ? courierName.trim() : targetId,
+          rating: rating,
+          comment: comment,
+          orderId: orderId,
+          courierId: targetId,
+        ));
+      }
+    } catch (e) {
+      debugPrint('تعذر إرسال إشعار التقييم المباشر للمندوب: $e');
+    }
+  }
+
   Future<void> submitCourierRating({
     required String orderId,
     required String courierName,
@@ -2194,11 +2300,19 @@ class AppState extends ChangeNotifier {
       await fetchCourierAverages();
       _safeNotifyListeners();
 
-      // إرسال إشعار التقييم للمندوب فقط (target_role: 'courier', recipient_id: courierId)
       final starsCount = rating.round().clamp(1, 5);
       final starsText = '${rating.toStringAsFixed(1)} ⭐';
       final reviewSnippet =
           cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
+
+      unawaited(_notifyRatedCourierDirectly(
+        targetId: targetId,
+        courierName: courierName,
+        orderId: intOrderId,
+        rating: rating,
+        comment: cleanReview,
+      ));
+
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'courier',
         recipientId: targetId,
@@ -2434,11 +2548,23 @@ class AppState extends ChangeNotifier {
     }
 
     final cleanRecipient = rawRecipientId.trim();
-    if (cleanRecipient.isEmpty || cleanRecipient.toLowerCase() == 'all') {
-      return activeRole == 'admin';
+    final activeId = _currentRecipientId().trim();
+
+    if (activeRole == 'admin') {
+      if (cleanRecipient.isEmpty || cleanRecipient.toLowerCase() == 'all') {
+        return true;
+      }
+      if (activeId.isNotEmpty &&
+          cleanRecipient.toLowerCase() == activeId.toLowerCase()) {
+        return true;
+      }
+      return cleanRecipient.toLowerCase() == 'admin';
     }
 
-    final activeId = _currentRecipientId().trim();
+    if (cleanRecipient.isEmpty || cleanRecipient.toLowerCase() == 'all') {
+      return false;
+    }
+
     if (activeRole == 'customer') {
       final normTarget = _normalizePhone(cleanRecipient);
       final normActive = _normalizePhone(activeId);
@@ -2448,23 +2574,21 @@ class AppState extends ChangeNotifier {
     }
 
     if (activeRole == 'courier') {
-      final canonicalTarget = _resolveCanonicalCourierId(cleanRecipient).toLowerCase();
-      final canonicalActive = _resolveCanonicalCourierId(activeId).toLowerCase();
+      final canonicalTarget =
+          _resolveCanonicalCourierId(cleanRecipient).toLowerCase();
+      final canonicalActive =
+          _resolveCanonicalCourierId(activeId).toLowerCase();
       final courierName =
           (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
       return (canonicalActive.isNotEmpty && canonicalTarget == canonicalActive) ||
-          (activeId.isNotEmpty && cleanRecipient.toLowerCase() == activeId.toLowerCase()) ||
+          (activeId.isNotEmpty &&
+              cleanRecipient.toLowerCase() == activeId.toLowerCase()) ||
           (courierName.isNotEmpty && cleanRecipient.toLowerCase() == courierName);
-    }
-
-    if (activeRole == 'admin') {
-      return true;
     }
 
     return false;
   }
 
-  /// إطلاق الإشعار الخارجي (Push / Edge Function / Local) + تسجيله في جدول notifications
   Future<void> _dispatchUnifiedPushEvent({
     required String recipientType,
     required String recipientId,
@@ -2546,7 +2670,6 @@ class AppState extends ChangeNotifier {
       debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
     }
 
-    // استدعاء Edge Function لإرسال Push خارجي فوري إذا كانت مفعّلة في Supabase
     unawaited(() async {
       try {
         await supabase.functions.invoke(
@@ -2569,8 +2692,7 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }());
 
-    // إشعار محلي فوري على الجهاز الحالي فقط إذا طابق الدور والمعرّف النشط
-    if (_matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
+    if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
           eventGroup == 'chat_message' && _isChatCurrentlyOpen(orderIdStr);
       if (!isOpenChat) {
@@ -2697,7 +2819,8 @@ class AppState extends ChangeNotifier {
 
               if (isAdminLoggedIn && currentCourier == null) {
                 if (sender != 'admin') {
-                  final senderLabel = sender == 'courier' ? 'المندوب' : 'العميل';
+                  final senderLabel =
+                      sender == 'courier' ? 'المندوب' : 'العميل';
                   final preview = _formatChatNotificationPreview(rawText);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
@@ -2718,7 +2841,8 @@ class AppState extends ChangeNotifier {
                     (myCourierId.isNotEmpty &&
                         assignedCourierId == myCourierId);
                 if (isMyOrder && sender != 'courier') {
-                  final senderLabel = sender == 'admin' ? 'الإدارة' : 'العميل';
+                  final senderLabel =
+                      sender == 'admin' ? 'الإدارة' : 'العميل';
                   final preview = _formatChatNotificationPreview(rawText);
                   addLocalNotification(
                     'رسالة من $senderLabel على الطلب #$orderId 💬',
@@ -2732,7 +2856,8 @@ class AppState extends ChangeNotifier {
               } else if (sender != 'customer' &&
                   myPhone.isNotEmpty &&
                   orderPhone == myPhone) {
-                final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
+                final senderLabel =
+                    sender == 'courier' ? 'المندوب' : 'الإدارة';
                 final preview = _formatChatNotificationPreview(rawText);
                 addLocalNotification(
                   'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
@@ -3363,6 +3488,7 @@ class AppState extends ChangeNotifier {
       isAdminLoggedIn = true;
       currentCourier = null;
       _activeAdminRowId = verifiedAdmin['id'];
+      _syncNotificationServiceContext();
       await _syncAdminProfileFromAuth(
         response.user,
         verifiedAdminRow: verifiedAdmin,
@@ -3396,6 +3522,7 @@ class AppState extends ChangeNotifier {
       _activeCourierUsernameHint = null;
       _activeAdminRowId = null;
       await supabase.auth.signOut();
+      _syncNotificationServiceContext();
       await _loadSavedNotificationsForCurrentRole();
       listenToNotificationsRealtime();
       if (userProfile != null) {
@@ -3467,6 +3594,7 @@ class AppState extends ChangeNotifier {
           'phone': cleanPhone,
           'city': (userProfile!['city'] ?? currentCity).toString(),
         };
+        _syncNotificationServiceContext();
         unawaited(_persistUserSessionToPrefs(userProfile!));
         unawaited(_loadSavedNotificationsForCurrentRole());
         unawaited(fetchNotificationsFromSupabase());
@@ -3513,6 +3641,7 @@ class AppState extends ChangeNotifier {
     };
 
     userProfile = normalizedData;
+    _syncNotificationServiceContext();
     unawaited(_persistUserSessionToPrefs(normalizedData));
     unawaited(fetchCourierAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
@@ -3538,6 +3667,7 @@ class AppState extends ChangeNotifier {
         'city': city,
         'address': address ?? '',
       };
+      _syncNotificationServiceContext();
       await fetchUserAddressesFromSupabase();
       _safeNotifyListeners();
 
@@ -3679,6 +3809,7 @@ class AppState extends ChangeNotifier {
       'address': '',
       'city': currentCity,
     };
+    _syncNotificationServiceContext();
     unawaited(_persistUserSessionToPrefs(userProfile!));
 
     unawaited(() async {
@@ -3735,6 +3866,7 @@ class AppState extends ChangeNotifier {
         'address': address,
         'phone': cleanPhone,
       };
+      _syncNotificationServiceContext();
 
       unawaited(_persistUserSessionToPrefs(userProfile!));
       _safeNotifyListeners();
@@ -3781,6 +3913,7 @@ class AppState extends ChangeNotifier {
     await prefs.remove('userAddress');
     _cartItems.clear();
     notifications = [];
+    _syncNotificationServiceContext();
     listenToNotificationsRealtime();
     _safeNotifyListeners();
   }
@@ -3877,6 +4010,7 @@ class AppState extends ChangeNotifier {
           ...Map<String, dynamic>.from(row),
           'is_logged_in': true,
         };
+        _syncNotificationServiceContext();
         unawaited(_persistCourierSessionToPrefs(currentCourier!));
         unawaited(syncFcmTokenForCurrentUsers());
         _safeNotifyListeners();
@@ -4247,6 +4381,7 @@ class AppState extends ChangeNotifier {
         ...Map<String, dynamic>.from(row),
         'is_logged_in': true,
       };
+      _syncNotificationServiceContext();
       unawaited(_persistCourierSessionToPrefs(currentCourier!));
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
@@ -4313,6 +4448,7 @@ class AppState extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('loggedCourierId');
       await prefs.remove('courierSessionJson');
+      _syncNotificationServiceContext();
       await _loadSavedNotificationsForCurrentRole();
       listenToNotificationsRealtime();
       if (userProfile != null) {
@@ -4703,6 +4839,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchNotificationsFromSupabase() async {
+    _syncNotificationServiceContext();
     final role = _currentRecipientRole();
     final recipientId = _currentRecipientId();
     if (recipientId.isEmpty && role != 'admin') return;
@@ -4843,6 +4980,7 @@ class AppState extends ChangeNotifier {
         unawaited(supabase.removeChannel(_notificationsChannel!));
       }
 
+      _syncNotificationServiceContext();
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
 
@@ -4978,6 +5116,7 @@ class AppState extends ChangeNotifier {
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
+    _syncNotificationServiceContext();
     final targetRole = (data?['target_role'] ??
             data?['recipient_role'] ??
             data?['recipient_type'] ??
@@ -5072,6 +5211,7 @@ class AppState extends ChangeNotifier {
     bool persistToDb = false,
   }) {
     final now = DateTime.now();
+    _syncNotificationServiceContext();
     final currentRole = _currentRecipientRole();
     final cleanOrderId = orderId?.trim() ?? '';
     final cleanType = (type ?? 'general').trim();
@@ -5399,6 +5539,7 @@ class AppState extends ChangeNotifier {
         'city': currentCity,
         'address': cleanAddress,
       };
+      _syncNotificationServiceContext();
 
       if (order.isNotEmpty) {
         _upsertOrderInList(order);
