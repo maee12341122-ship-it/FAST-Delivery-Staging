@@ -177,6 +177,11 @@ class AppState extends ChangeNotifier {
   Map<String, int> storeOrderCounts = {};
   Map<String, int> categoryOrderCounts = {};
 
+  final Set<int> ratedCourierOrderIds = <int>{};
+  final Map<int, double> ratedCourierOrderStars = <int, double>{};
+  Map<String, Map<String, dynamic>> courierRatingsCache = {};
+  Map<String, List<Map<String, dynamic>>> courierReviewsCache = {};
+
   AppState() {
     unawaited(_initializeApplicationState());
     _initAuthListener();
@@ -690,6 +695,7 @@ class AppState extends ChangeNotifier {
     await fetchProductsFromSupabase();
     await fetchCouriersFromSupabase();
     await fetchRestaurantAverages();
+    await fetchCourierAverages();
     await fetchPopularStats();
     unawaited(recordVisitorVisit());
     await fetchTotalVisitorsCount();
@@ -1246,6 +1252,7 @@ class AppState extends ChangeNotifier {
       unawaited(fetchRestaurantsAndCategories());
       unawaited(fetchProductsFromSupabase());
       unawaited(fetchRestaurantAverages());
+      unawaited(fetchCourierAverages());
       unawaited(fetchPopularStats());
     }
 
@@ -1514,6 +1521,157 @@ class AppState extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  Future<void> fetchCourierAverages() async {
+    try {
+      final response = await supabase
+          .from('ratings_and_reviews')
+          .select('order_id, target_id, rating, comment, customer_phone, created_at')
+          .eq('target_type', 'courier')
+          .order('created_at', ascending: false)
+          .timeout(_fastNetworkTimeout);
+
+      courierRatingsCache.clear();
+      courierReviewsCache.clear();
+      ratedCourierOrderIds.clear();
+      ratedCourierOrderStars.clear();
+
+      final currentCustomerPhone =
+          _normalizePhone(userProfile?['phone']?.toString() ?? '');
+      final Map<String, List<double>> tempRatings = {};
+      final Map<String, List<Map<String, dynamic>>> tempReviews = {};
+
+      for (final row in response) {
+        final rowMap = Map<String, dynamic>.from(row);
+        final rawOrderId = rowMap['order_id'];
+        final intOrderId = rawOrderId is int
+            ? rawOrderId
+            : int.tryParse(rawOrderId?.toString() ?? '');
+        final ratingVal =
+            double.tryParse(rowMap['rating']?.toString() ?? '0.0') ?? 0.0;
+        final rowPhone =
+            _normalizePhone(rowMap['customer_phone']?.toString() ?? '');
+
+        if (intOrderId != null && ratingVal > 0) {
+          final isCurrentCustomer = currentCustomerPhone.isEmpty ||
+              rowPhone.isEmpty ||
+              rowPhone == currentCustomerPhone;
+          if (isCurrentCustomer) {
+            ratedCourierOrderIds.add(intOrderId);
+            ratedCourierOrderStars[intOrderId] = ratingVal;
+          }
+        }
+
+        final rawTarget = (rowMap['target_id'] ?? '').toString().trim();
+        final aliasKeys = <String>{
+          if (rawTarget.isNotEmpty) rawTarget,
+          if (rawTarget.isNotEmpty) rawTarget.toLowerCase(),
+        };
+
+        if (rawTarget.isNotEmpty) {
+          for (final c in couriers) {
+            final cId = (c['id'] ?? '').toString().trim();
+            final cName = (c['name'] ?? '').toString().trim();
+            if ((cId.isNotEmpty && cId.toLowerCase() == rawTarget.toLowerCase()) ||
+                (cName.isNotEmpty &&
+                    cName.toLowerCase() == rawTarget.toLowerCase())) {
+              if (cId.isNotEmpty) {
+                aliasKeys.add(cId);
+                aliasKeys.add(cId.toLowerCase());
+              }
+              if (cName.isNotEmpty) {
+                aliasKeys.add(cName);
+                aliasKeys.add(cName.toLowerCase());
+              }
+            }
+          }
+        }
+
+        if (ratingVal > 0) {
+          for (final key in aliasKeys) {
+            tempRatings.putIfAbsent(key, () => []).add(ratingVal);
+          }
+        }
+
+        for (final key in aliasKeys) {
+          final list = tempReviews.putIfAbsent(key, () => []);
+          final exists = list.any((existing) {
+            final eOrder = existing['order_id']?.toString() ?? '';
+            final nOrder = rowMap['order_id']?.toString() ?? '';
+            final eComment = (existing['comment'] ?? '').toString().trim();
+            final nComment = (rowMap['comment'] ?? '').toString().trim();
+            final eRating = existing['rating']?.toString() ?? '';
+            final nRating = rowMap['rating']?.toString() ?? '';
+            return eOrder == nOrder &&
+                eComment == nComment &&
+                eRating == nRating;
+          });
+          if (!exists) {
+            list.add(rowMap);
+          }
+        }
+      }
+
+      tempRatings.forEach((key, ratings) {
+        final sum = ratings.fold(0.0, (a, b) => a + b);
+        final avg = sum / ratings.length;
+        courierRatingsCache[key] = {
+          'avg': avg,
+          'total': ratings.length,
+        };
+      });
+
+      courierReviewsCache = tempReviews;
+      _safeNotifyListeners();
+    } catch (e) {
+      debugPrint('خطأ في جلب تقييمات المناديب: $e');
+    }
+  }
+
+  Map<String, dynamic>? getCourierRatingInfo({
+    String? courierId,
+    String? courierName,
+  }) {
+    final candidates = <String>[
+      if (courierId != null && courierId.trim().isNotEmpty) courierId.trim(),
+      if (courierId != null && courierId.trim().isNotEmpty)
+        courierId.trim().toLowerCase(),
+      if (courierName != null && courierName.trim().isNotEmpty)
+        courierName.trim(),
+      if (courierName != null && courierName.trim().isNotEmpty)
+        courierName.trim().toLowerCase(),
+    ];
+
+    for (final key in candidates) {
+      if (courierRatingsCache.containsKey(key)) {
+        return courierRatingsCache[key];
+      }
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> getCourierReviewsList({
+    String? courierId,
+    String? courierName,
+  }) {
+    final candidates = <String>[
+      if (courierId != null && courierId.trim().isNotEmpty) courierId.trim(),
+      if (courierId != null && courierId.trim().isNotEmpty)
+        courierId.trim().toLowerCase(),
+      if (courierName != null && courierName.trim().isNotEmpty)
+        courierName.trim(),
+      if (courierName != null && courierName.trim().isNotEmpty)
+        courierName.trim().toLowerCase(),
+    ];
+
+    for (final key in candidates) {
+      final reviews = courierReviewsCache[key];
+      if (reviews != null && reviews.isNotEmpty) {
+        return List<Map<String, dynamic>>.from(reviews);
+      }
+    }
+    return const <Map<String, dynamic>>[];
   }
 
   Future<void> fetchProductModifiers(String productId) async {
@@ -1840,6 +1998,9 @@ class AppState extends ChangeNotifier {
             .timeout(_fastNetworkTimeout);
       }
 
+      ratedCourierOrderIds.add(intOrderId);
+      ratedCourierOrderStars[intOrderId] = rating;
+      await fetchCourierAverages();
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
@@ -3003,6 +3164,7 @@ class AppState extends ChangeNotifier {
         unawaited(_persistUserSessionToPrefs(userProfile!));
         unawaited(_loadSavedNotificationsForCurrentRole());
         unawaited(fetchNotificationsFromSupabase());
+        unawaited(fetchCourierAverages());
         if (!isAdminLoggedIn && currentCourier == null) {
           unawaited(syncFcmTokenForCurrentUsers());
         }
@@ -3045,6 +3207,7 @@ class AppState extends ChangeNotifier {
 
     userProfile = normalizedData;
     unawaited(_persistUserSessionToPrefs(normalizedData));
+    unawaited(fetchCourierAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
       unawaited(syncFcmTokenForCurrentUsers());
     }
@@ -3226,6 +3389,7 @@ class AppState extends ChangeNotifier {
     }());
 
     unawaited(fetchNotificationsFromSupabase());
+    unawaited(fetchCourierAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
       unawaited(syncFcmTokenForCurrentUsers());
     }
@@ -3300,6 +3464,8 @@ class AppState extends ChangeNotifier {
     }
 
     userProfile = null;
+    ratedCourierOrderIds.clear();
+    ratedCourierOrderStars.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('userPhone');
     await prefs.remove('userName');
@@ -3504,6 +3670,7 @@ class AppState extends ChangeNotifier {
       if (currentCourier == null && supabase.auth.currentUser != null) {
         await _loadCourierSession(usernameInput: _activeCourierUsernameHint);
       }
+      unawaited(fetchCourierAverages());
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في جلب المناديب: $e');
@@ -3773,6 +3940,7 @@ class AppState extends ChangeNotifier {
       unawaited(_persistCourierSessionToPrefs(currentCourier!));
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
+      unawaited(fetchCourierAverages());
       listenToNotificationsRealtime();
 
       unawaited(() async {
