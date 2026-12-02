@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../main.dart' show navigatorKey;
@@ -15,9 +16,74 @@ class NotificationService {
   static final Map<String, DateTime> _recentEventTimes = <String, DateTime>{};
   static String? activeChatOrderId;
   static String? currentUserRole;
+  static String? currentRecipientId;
 
   static void Function(Map<String, dynamic> notificationItem)?
       onNotificationReceived;
+
+  static void setActiveContext({
+    required String role,
+    String? recipientId,
+    String? phone,
+  }) {
+    final cleanRole = role.trim().toLowerCase();
+    currentUserRole = cleanRole;
+    final cleanId = (recipientId ?? '').trim();
+    final cleanPhone = _normalizePhone(phone ?? '');
+    currentRecipientId =
+        cleanId.isNotEmpty ? cleanId : (cleanPhone.isNotEmpty ? cleanPhone : null);
+  }
+
+  static Future<bool> _isTargetAllowed(Map<String, dynamic>? data) async {
+    if (data == null || data.isEmpty) return true;
+    final targetRole = (data['recipient_role'] ??
+            data['recipient_type'] ??
+            data['target_role'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final targetId = (data['recipient_id'] ??
+            data['target_id'] ??
+            data['courier_id'] ??
+            data['customer_id'] ??
+            '')
+        .toString()
+        .trim();
+
+    String? activeRole = currentUserRole?.trim().toLowerCase();
+    String? activeId = currentRecipientId?.trim();
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (activeRole == null || activeRole.isEmpty) {
+        activeRole = (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
+      }
+      if (activeId == null || activeId.isEmpty) {
+        activeId = (prefs.getString('fcm_last_row_id') ??
+                prefs.getString('fcm_last_phone') ??
+                prefs.getString('userPhone') ??
+                '')
+            .trim();
+      }
+      if ((activeRole == null || activeRole.isEmpty) &&
+          activeId != null &&
+          activeId.isNotEmpty) {
+        activeRole = 'customer';
+      }
+    } catch (_) {}
+
+    if (activeRole == null || activeRole.isEmpty) return true;
+    if (targetRole.isNotEmpty && targetRole != activeRole) return false;
+    if (targetId.isEmpty || targetId.toLowerCase() == 'all') return true;
+    if (activeRole == 'admin') return true;
+
+    if (activeId == null || activeId.isEmpty) return true;
+    if (activeRole == 'customer') {
+      return _normalizePhone(targetId) == _normalizePhone(activeId);
+    }
+    return targetId.toLowerCase() == activeId.toLowerCase();
+  }
 
   static int _stableNotificationId(String key) {
     var hash = 0x811c9dc5;
@@ -74,38 +140,43 @@ class NotificationService {
     String? messageId,
     Map<String, dynamic>? additionalData,
   }) {
-    final cleanTitle = (title ?? '').trim();
-    final cleanBody = (body ?? '').trim();
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
+    unawaited(() async {
+      final allowed = await _isTargetAllowed(additionalData);
+      if (!allowed) return;
 
-    final orderId = _extractOrderIdFromMap(
-      additionalData,
-      '$cleanTitle $cleanBody',
-    );
+      final cleanTitle = (title ?? '').trim();
+      final cleanBody = (body ?? '').trim();
+      if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final dedupeKey = '$cleanTitle|$cleanBody|${orderId ?? ''}';
-    if (_isDuplicateEvent(dedupeKey)) return;
+      final orderId = _extractOrderIdFromMap(
+        additionalData,
+        '$cleanTitle $cleanBody',
+      );
 
-    final item = <String, dynamic>{
-      'title': cleanTitle.isNotEmpty ? cleanTitle : 'إشعار جديد',
-      'body': cleanBody,
-      'time': DateTime.now().toIso8601String(),
-      'is_read': false,
-      'dedupe_key': dedupeKey,
-      if (messageId != null && messageId.trim().isNotEmpty)
-        'message_id': messageId.trim(),
-      if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
-      if (additionalData != null && additionalData.isNotEmpty)
-        'additionalData': additionalData,
-    };
+      final dedupeKey = '$cleanTitle|$cleanBody|${orderId ?? ''}';
+      if (_isDuplicateEvent(dedupeKey)) return;
 
-    if (onNotificationReceived != null) {
-      try {
-        onNotificationReceived!(item);
-      } catch (e) {
-        debugPrint('⚠️ خطأ في تمرير الإشعار الخارجي لقائمة الإشعارات: $e');
+      final item = <String, dynamic>{
+        'title': cleanTitle.isNotEmpty ? cleanTitle : 'إشعار جديد',
+        'body': cleanBody,
+        'time': DateTime.now().toIso8601String(),
+        'is_read': false,
+        'dedupe_key': dedupeKey,
+        if (messageId != null && messageId.trim().isNotEmpty)
+          'message_id': messageId.trim(),
+        if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
+        if (additionalData != null && additionalData.isNotEmpty)
+          'additionalData': additionalData,
+      };
+
+      if (onNotificationReceived != null) {
+        try {
+          onNotificationReceived!(item);
+        } catch (e) {
+          debugPrint('⚠️ خطأ في تمرير الإشعار الخارجي لقائمة الإشعارات: $e');
+        }
       }
-    }
+    }());
   }
 
   static Future<void> loginUser(String? userId) async {
@@ -251,6 +322,7 @@ class NotificationService {
         currentUserRole = 'admin';
         final intAdminId = int.tryParse(cleanId);
         if (intAdminId != null) {
+          currentRecipientId = intAdminId.toString();
           await FcmPushService.syncTokenForCurrentUser(
             role: 'admin',
             rowId: intAdminId,
@@ -267,6 +339,7 @@ class NotificationService {
               .eq('username', usernameVal)
               .limit(1);
           if (rows.isNotEmpty) {
+            currentRecipientId = rows.first['id'].toString();
             await FcmPushService.syncTokenForCurrentUser(
               role: 'admin',
               rowId: rows.first['id'],
@@ -276,6 +349,7 @@ class NotificationService {
         }
       } else if (cleanTable == 'couriers') {
         currentUserRole = 'courier';
+        currentRecipientId = cleanId;
         final authUser = client.auth.currentUser;
         if (authUser != null && cleanId == authUser.id) {
           final rows = await client
@@ -284,6 +358,7 @@ class NotificationService {
               .eq('auth_user_id', authUser.id)
               .limit(1);
           if (rows.isNotEmpty) {
+            currentRecipientId = rows.first['id'].toString();
             await FcmPushService.syncTokenForCurrentUser(
               role: 'courier',
               rowId: rows.first['id'],
@@ -302,6 +377,8 @@ class NotificationService {
       } else if (cleanTable == 'customers') {
         currentUserRole = 'customer';
         final normalizedPhone = _normalizePhone(cleanId);
+        currentRecipientId =
+            normalizedPhone.isNotEmpty ? normalizedPhone : cleanId;
         if (normalizedPhone.isNotEmpty) {
           await FcmPushService.syncTokenForCurrentUser(
             role: 'customer',
@@ -327,6 +404,7 @@ class NotificationService {
     String? phone,
   }) async {
     currentUserRole = null;
+    currentRecipientId = null;
     await FcmPushService.clearTokenForCurrentUser(
       role: role,
       rowId: rowId,
@@ -379,7 +457,11 @@ class NotificationService {
     String body, {
     String? payload,
     String? dedupeKey,
+    Map<String, dynamic>? metaData,
   }) async {
+    final allowed = await _isTargetAllowed(metaData);
+    if (!allowed) return;
+
     final cleanTitle = title.trim();
     final cleanBody = body.trim();
     final extractedOrderId =
@@ -435,6 +517,7 @@ class NotificationService {
       final String? payloadJson = extractedOrderId != null
           ? jsonEncode({
               'order_id': extractedOrderId,
+              if (metaData != null) ...metaData,
               if (isChat) 'type': 'chat_message',
               if (isChat) 'chat_id': extractedOrderId,
             })
