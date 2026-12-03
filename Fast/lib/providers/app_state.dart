@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -212,6 +211,114 @@ class AppState extends ChangeNotifier {
     }
     _httpClient.close();
     super.dispose();
+  }
+
+  // =========================================================================
+  // دوال الاتصال المباشر بـ Supabase Edge Functions المحمية
+  // =========================================================================
+
+  Future<JsonMap> _invokeEdgeFunction(
+    String functionName,
+    JsonMap body, {
+    Duration timeout = _fastNetworkTimeout,
+  }) async {
+    final response = await supabase.functions
+        .invoke(
+          functionName,
+          body: body,
+        )
+        .timeout(timeout);
+
+    final rawData = response.data;
+    JsonMap parsedMap = <String, dynamic>{};
+
+    if (rawData is Map) {
+      parsedMap = Map<String, dynamic>.from(rawData);
+    } else if (rawData is String && rawData.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawData);
+        if (decoded is Map) {
+          parsedMap = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+
+    if (response.status < 200 ||
+        response.status >= 300 ||
+        parsedMap['success'] == false) {
+      final err = (parsedMap['error'] ??
+              parsedMap['message'] ??
+              'فشل تنفيذ العملية عبر الخادم (${response.status})')
+          .toString();
+      throw Exception(err);
+    }
+
+    return parsedMap;
+  }
+
+  Future<JsonMap> trackOrderViaEdge(String trackingCode) async {
+    final cleanCode = trackingCode.trim();
+    if (cleanCode.isEmpty) {
+      throw Exception('يرجى إدخال رمز التتبع.');
+    }
+    final res = await _invokeEdgeFunction('track-order', {
+      'tracking_code': cleanCode,
+      'trackingCode': cleanCode,
+    });
+    if (res['order'] is Map) {
+      final orderMap = _normalizeOrderFinancials(res['order'] as Map);
+      _upsertOrderInList(orderMap);
+      _safeNotifyListeners();
+      return orderMap;
+    }
+    return res;
+  }
+
+  /// جلب طلبات العميل فقط دون تحميل جدول الطلبات بالكامل (متوافق مع سياسات RLS)
+  Future<List<Map<String, dynamic>>> _fetchCustomerOrdersScoped() async {
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return [];
+
+    // 1) المحاولة عبر Edge Function مخصصة لطلبات العميل إذا كانت متوفرة
+    try {
+      final res = await _invokeEdgeFunction('customer-orders', {
+        'phone': myPhone,
+      });
+      if (res['orders'] is List) {
+        return List<Map<String, dynamic>>.from(
+          (res['orders'] as List).whereType<Map>().map(_normalizeOrderFinancials),
+        );
+      }
+    } catch (_) {}
+
+    // 2) المحاولة عبر قراءة مفلترة برقم هاتف العميل (إذا سمحت سياسة RLS)
+    try {
+      final formattedPhone = '+967$myPhone';
+      final zeroPhone = '0$myPhone';
+      final rows = await supabase
+          .from('orders')
+          .select()
+          .or('phone.eq.$myPhone,phone.eq.$formattedPhone,phone.eq.$zeroPhone')
+          .order('created_at', ascending: false)
+          .limit(50)
+          .timeout(_fastNetworkTimeout);
+      return List<Map<String, dynamic>>.from(rows)
+          .map(_normalizeOrderFinancials)
+          .toList();
+    } catch (_) {}
+
+    // 3) المحاولة عبر track-order لآخر رمز تتبع محفوظ
+    final savedCode = (lastOrderTrackingCode ?? '').trim();
+    if (savedCode.isNotEmpty) {
+      try {
+        final tracked = await trackOrderViaEdge(savedCode);
+        if (tracked.isNotEmpty) {
+          return [tracked];
+        }
+      } catch (_) {}
+    }
+
+    return customerOrders;
   }
 
   bool _isChatCurrentlyOpen(String orderId) {
@@ -879,13 +986,17 @@ class AppState extends ChangeNotifier {
     await fetchStoreSettings();
     await fetchRestaurantsAndCategories();
     await fetchProductsFromSupabase();
-    await fetchCouriersFromSupabase();
+    if (isAdminLoggedIn || currentCourier != null) {
+      await fetchCouriersFromSupabase();
+    }
     await fetchRestaurantAverages();
     await fetchCourierAverages();
     await fetchPopularStats();
     unawaited(recordVisitorVisit());
     await fetchTotalVisitorsCount();
-    unawaited(fetchAdminFinancialReports());
+    if (isAdminLoggedIn) {
+      unawaited(fetchAdminFinancialReports());
+    }
     listenToOrdersRealtime();
     listenToMessagesRealtime();
     listenToNotificationsRealtime();
@@ -912,20 +1023,27 @@ class AppState extends ChangeNotifier {
 
   Future<void> _silentRefreshOrders() async {
     try {
-      final data = await supabase
-          .from('orders')
-          .select()
-          .timeout(_fastNetworkTimeout);
-      final list = List<Map<String, dynamic>>.from(data)
-          .map(_normalizeOrderFinancials)
-          .toList();
+      final List<Map<String, dynamic>> list;
+      if (isAdminLoggedIn || currentCourier != null) {
+        final data = await supabase
+            .from('orders')
+            .select()
+            .timeout(_fastNetworkTimeout);
+        list = List<Map<String, dynamic>>.from(data)
+            .map(_normalizeOrderFinancials)
+            .toList();
+      } else {
+        list = await _fetchCustomerOrdersScoped();
+      }
       final oldSig = _ordersSignature(orders);
       final newSig = _ordersSignature(list);
       if (oldSig != newSig) {
         orders = list;
         _sortOrders();
         unawaited(fetchPopularStats());
-        unawaited(fetchAdminFinancialReports());
+        if (isAdminLoggedIn) {
+          unawaited(fetchAdminFinancialReports());
+        }
         _safeNotifyListeners();
       }
     } catch (_) {}
@@ -995,7 +1113,7 @@ class AppState extends ChangeNotifier {
       if (currentCourier != null) {
         final courierId = currentCourier!['id'];
         final courierPhone =
-            _normalizePhone(currentCourier!['phone']?.toString() ?? '');
+            _normalizePhone(currentCourier?['phone']?.toString() ?? '');
         NotificationService.setActiveContext(
           role: 'courier',
           recipientId: courierId?.toString(),
@@ -1413,7 +1531,7 @@ class AppState extends ChangeNotifier {
               .map(_normalizeOrderFinancials)
               .toList();
         }
-      } else {
+      } else if (isAdminLoggedIn || currentCourier != null) {
         final initialData = await supabase
             .from('orders')
             .select()
@@ -1421,10 +1539,14 @@ class AppState extends ChangeNotifier {
         orders = List<Map<String, dynamic>>.from(initialData)
             .map(_normalizeOrderFinancials)
             .toList();
+      } else {
+        orders = await _fetchCustomerOrdersScoped();
       }
       _sortOrders();
       unawaited(fetchPopularStats());
-      unawaited(fetchAdminFinancialReports());
+      if (isAdminLoggedIn) {
+        unawaited(fetchAdminFinancialReports());
+      }
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في جلب الطلبات: $e');
@@ -1548,6 +1670,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchAdminFinancialReports() async {
+    if (!isAdminLoggedIn) return;
     try {
       final response = await supabase
           .from('orders')
@@ -1598,10 +1721,12 @@ class AppState extends ChangeNotifier {
           if (!isSettled) {
             unsettledFees += fee;
           }
-        } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
-          cancelled++;
-        } else {
-          pending++;
+        } else if (status == 'cancelled' || status != 'cancelledByCustomer') {
+          if (status == 'cancelled' || status == 'cancelledByCustomer') {
+            cancelled++;
+          } else {
+            pending++;
+          }
         }
       }
 
@@ -1630,6 +1755,11 @@ class AppState extends ChangeNotifier {
       return 'الرجاء إدخال رمز الكوبون';
     }
 
+    // منع الرموز الشاملة (% و _) وأي رموز غير مسموحة في الكوبون
+    if (!RegExp(r'^[a-zA-Z0-9_-]{2,32}$').hasMatch(cleanCode)) {
+      return 'رمز الكوبون غير صالح';
+    }
+
     if (_hasConfiguredBackend) {
       try {
         final response = await ApiService.validateCoupon(
@@ -1648,16 +1778,29 @@ class AppState extends ChangeNotifier {
     }
 
     try {
+      final escapedCode = cleanCode
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+
       final coupon = await supabase
           .from('coupons')
           .select()
-          .ilike('code', cleanCode)
+          .ilike('code', escapedCode)
           .eq('is_active', true)
           .maybeSingle()
           .timeout(_fastNetworkTimeout);
 
       if (coupon == null) {
         return 'رمز الكوبون غير صالح أو منتهي الصلاحية';
+      }
+
+      final usageLimit =
+          int.tryParse(coupon['usage_limit']?.toString() ?? '') ?? 0;
+      final usedCount =
+          int.tryParse(coupon['used_count']?.toString() ?? '0') ?? 0;
+      if (usageLimit > 0 && usedCount >= usageLimit) {
+        return 'عذراً، تم استنفاد الحد الأقصى لاستخدام هذا الكوبون';
       }
 
       final minOrder =
@@ -2209,17 +2352,6 @@ class AppState extends ChangeNotifier {
                 (cleanName.isNotEmpty && cName == cleanName))) {
           tokens.add(tok);
         }
-      }
-
-      if (tokens.isEmpty && cleanTarget.isNotEmpty) {
-        final byId = await supabase
-            .from('couriers')
-            .select('fcm_token, name')
-            .eq('id', targetId.trim())
-            .maybeSingle()
-            .timeout(_fastNetworkTimeout);
-        final tok = (byId?['fcm_token'] ?? '').toString().trim();
-        if (tok.isNotEmpty) tokens.add(tok);
       }
 
       if (tokens.isNotEmpty) {
@@ -2887,12 +3019,18 @@ class AppState extends ChangeNotifier {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final cleanText = messageText.trim();
     final notifPreview = _formatChatNotificationPreview(cleanText);
+    final resolvedTarget = targetChat.trim().isNotEmpty
+        ? targetChat.trim()
+        : 'unified_order_chat';
+
+    final verifiedSenderRole = (isAdminLoggedIn && currentCourier == null)
+        ? 'admin'
+        : (currentCourier != null ? 'courier' : 'customer');
+
     final newMessage = {
       'order_id': parsedId,
-      'sender_type': senderRole,
-      'target_chat': targetChat.trim().isNotEmpty
-          ? targetChat.trim()
-          : 'unified_order_chat',
+      'sender_type': verifiedSenderRole,
+      'target_chat': resolvedTarget,
       'message_text': cleanText,
     };
 
@@ -2920,7 +3058,7 @@ class AppState extends ChangeNotifier {
         final hasCourier =
             courierId.isNotEmpty && courierId != 'لم يتم التعيين';
 
-        if (senderRole == 'customer') {
+        if (verifiedSenderRole == 'customer') {
           await _dispatchUnifiedPushEvent(
             recipientType: 'admin',
             recipientId: 'all',
@@ -2944,7 +3082,7 @@ class AppState extends ChangeNotifier {
           return;
         }
 
-        if (senderRole == 'courier') {
+        if (verifiedSenderRole == 'courier') {
           await _dispatchUnifiedPushEvent(
             recipientType: 'admin',
             recipientId: 'all',
@@ -2954,7 +3092,7 @@ class AppState extends ChangeNotifier {
             orderId: parsedId,
             chatId: parsedId.toString(),
           );
-          if (custPhone.isNotEmpty && targetChat != 'admin_courier') {
+          if (custPhone.isNotEmpty && resolvedTarget != 'admin_courier') {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
               recipientId: custPhone,
@@ -2968,7 +3106,7 @@ class AppState extends ChangeNotifier {
           return;
         }
 
-        if (targetChat == 'admin_courier') {
+        if (resolvedTarget == 'admin_courier') {
           if (hasCourier) {
             await _dispatchUnifiedPushEvent(
               recipientType: 'courier',
@@ -2980,7 +3118,7 @@ class AppState extends ChangeNotifier {
               chatId: parsedId.toString(),
             );
           }
-        } else if (targetChat == 'admin_customer') {
+        } else if (resolvedTarget == 'admin_customer') {
           if (custPhone.isNotEmpty) {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
@@ -3497,6 +3635,7 @@ class AppState extends ChangeNotifier {
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
       unawaited(fetchCouriersFromSupabase());
+      unawaited(fetchAdminFinancialReports());
       listenToOrdersRealtime();
       _safeNotifyListeners();
       return true;
@@ -3688,21 +3827,37 @@ class AppState extends ChangeNotifier {
   Future<void> restoreLastCustomerOrder() async {
     final prefs = await SharedPreferences.getInstance();
     final orderId = prefs.getString('fast_last_order_id');
+    final savedTracking = prefs.getString('fast_last_tracking_code');
+    if (savedTracking != null && savedTracking.trim().isNotEmpty) {
+      lastOrderTrackingCode = savedTracking.trim();
+    }
     final phone = userProfile?['phone'];
-    if (orderId == null || phone == null) return;
-    try {
-      final response = await supabase
-          .from('orders')
-          .select()
-          .eq('id', int.tryParse(orderId) ?? orderId)
-          .maybeSingle()
-          .timeout(_fastNetworkTimeout);
-      if (response != null) {
-        _upsertOrderInList(response);
-        _safeNotifyListeners();
+    if (orderId == null && (savedTracking == null || savedTracking.isEmpty)) {
+      return;
+    }
+
+    if (savedTracking != null && savedTracking.trim().isNotEmpty) {
+      try {
+        await trackOrderViaEdge(savedTracking.trim());
+        return;
+      } catch (_) {}
+    }
+
+    if (orderId != null && phone != null) {
+      try {
+        final response = await supabase
+            .from('orders')
+            .select()
+            .eq('id', int.tryParse(orderId) ?? orderId)
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        if (response != null) {
+          _upsertOrderInList(response);
+          _safeNotifyListeners();
+        }
+      } catch (e) {
+        debugPrint('تعذر استعادة الطلب: $e');
       }
-    } catch (e) {
-      debugPrint('تعذر استعادة الطلب: $e');
     }
   }
 
@@ -3797,8 +3952,10 @@ class AppState extends ChangeNotifier {
     }
 
     if (dbRecord != null) {
+      unawaited(fetchOrders());
       unawaited(restoreLastCustomerOrder());
       unawaited(fetchNotificationsFromSupabase());
+      listenToOrdersRealtime();
       listenToNotificationsRealtime();
       return true;
     }
@@ -3827,7 +3984,9 @@ class AppState extends ChangeNotifier {
       }
     }());
 
+    unawaited(fetchOrders());
     unawaited(fetchNotificationsFromSupabase());
+    listenToOrdersRealtime();
     listenToNotificationsRealtime();
     unawaited(fetchCourierAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
@@ -3905,6 +4064,7 @@ class AppState extends ChangeNotifier {
     }
 
     userProfile = null;
+    orders.clear();
     ratedCourierOrderIds.clear();
     ratedCourierOrderStars.clear();
     final prefs = await SharedPreferences.getInstance();
@@ -4105,10 +4265,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchCouriersFromSupabase() async {
+    if (!isAdminLoggedIn && currentCourier == null) {
+      return;
+    }
     try {
       final response = await supabase
           .from('couriers')
-          .select()
+          .select('id, name, phone, username, status, is_logged_in, auth_user_id, fcm_token')
           .timeout(_fastNetworkTimeout);
       couriers = List<Map<String, dynamic>>.from(response);
       if (currentCourier == null && supabase.auth.currentUser != null) {
@@ -4127,45 +4290,51 @@ class AppState extends ChangeNotifier {
     String username,
     String password,
   ) async {
-    if (password.length < 6) {
-      throw Exception('كلمة مرور المندوب يجب ألا تقل عن 6 أحرف.');
+    final cleanName = name.trim();
+    final cleanPhone = _normalizePhone(phone);
+    final cleanUsername = username.trim().toLowerCase();
+
+    if (cleanName.length < 2) {
+      throw Exception('يرجى إدخال اسم مندوب صحيح.');
+    }
+    if (cleanPhone.isEmpty) {
+      throw Exception('يرجى إدخال رقم هاتف صحيح للمندوب.');
+    }
+    if (!RegExp(r'^[a-z0-9_.-]{3,32}$').hasMatch(cleanUsername)) {
+      throw Exception(
+        'اسم المستخدم يجب أن يكون 3-32 حرفاً إنجليزياً أو أرقاماً.',
+      );
+    }
+    if (password.length < 10 || password.length > 72) {
+      throw Exception('كلمة مرور المندوب يجب أن تكون بين 10 و 72 حرفاً.');
     }
 
     if (_hasConfiguredBackend) {
-      try {
-        final res = await _postBackend(
-          '/api/admin/couriers',
-          {
-            'name': name.trim(),
-            'phone': phone.trim(),
-            'username': username.trim(),
-            'password': password,
-          },
-          timeout: _fastNetworkTimeout,
-        );
+      final res = await _postBackend(
+        '/api/admin/couriers',
+        {
+          'name': cleanName,
+          'phone': cleanPhone,
+          'username': cleanUsername,
+          'password': password,
+        },
+        timeout: _fastNetworkTimeout,
+      );
 
-        if (res['success'] == false) {
-          throw Exception(res['error']?.toString() ?? 'تعذر إضافة المندوب.');
-        }
+      if (res['success'] == false) {
+        throw Exception(res['error']?.toString() ?? 'تعذر إضافة المندوب.');
+      }
 
-        await fetchCouriersFromSupabase();
-        return;
-      } catch (_) {}
+      await fetchCouriersFromSupabase();
+      return;
     }
 
-    final cleanUsername = username.trim().toLowerCase();
-    final newId = 'courier_${DateTime.now().millisecondsSinceEpoch}';
-    await supabase
-        .from('couriers')
-        .insert({
-          'id': newId,
-          'name': name.trim(),
-          'phone': _normalizePhone(phone),
-          'username': cleanUsername,
-          'status': 'available',
-          'is_logged_in': false,
-        })
-        .timeout(_fastNetworkTimeout);
+    await _invokeEdgeFunction('admin-create-courier', {
+      'name': cleanName,
+      'phone': cleanPhone,
+      'username': cleanUsername,
+      'password': password,
+    });
 
     await fetchCouriersFromSupabase();
   }
@@ -4562,7 +4731,9 @@ class AppState extends ChangeNotifier {
     }
 
     unawaited(fetchPopularStats());
-    unawaited(fetchAdminFinancialReports());
+    if (isAdminLoggedIn) {
+      unawaited(fetchAdminFinancialReports());
+    }
     _safeNotifyListeners();
 
     unawaited(() async {
@@ -5169,9 +5340,11 @@ class AppState extends ChangeNotifier {
   }
 
   String _normalizePhone(String phone) {
-    var clean = phone.trim().replaceAll(' ', '').replaceAll('-', '');
+    var clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
     if (clean.startsWith('+967')) {
       clean = clean.substring(4);
+    } else if (clean.startsWith('+')) {
+      clean = clean.substring(1);
     }
     if (clean.startsWith('00967')) {
       clean = clean.substring(5);
@@ -5179,7 +5352,7 @@ class AppState extends ChangeNotifier {
     if (clean.startsWith('0')) {
       clean = clean.substring(1);
     }
-    if (clean.startsWith('967')) {
+    if (clean.startsWith('967') && clean.length > 9) {
       clean = clean.substring(3);
     }
     return clean;
@@ -5312,47 +5485,91 @@ class AppState extends ChangeNotifier {
 
   Future<void> _initOrdersRealtime() async {
     try {
-      final initialData = await supabase
-          .from('orders')
-          .select()
-          .timeout(_fastNetworkTimeout);
-      orders = List<Map<String, dynamic>>.from(initialData)
-          .map(_normalizeOrderFinancials)
-          .toList();
-      _sortOrders();
-      unawaited(fetchPopularStats());
-      unawaited(fetchAdminFinancialReports());
-      _safeNotifyListeners();
-
       if (_ordersChannel != null) {
         await supabase.removeChannel(_ordersChannel!);
+        _ordersChannel = null;
       }
 
-      _ordersChannel = supabase
-          .channel('public_orders_realtime_channel')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'orders',
-            callback: (payload) {
-              if (_isDisposed) return;
-              if (payload.eventType == PostgresChangeEvent.insert) {
-                final newRow = payload.newRecord;
-                _upsertOrderInList(newRow);
-              } else if (payload.eventType == PostgresChangeEvent.update) {
-                final newRow = _normalizeOrderFinancials(payload.newRecord);
-                _upsertOrderInList(newRow);
-              } else if (payload.eventType == PostgresChangeEvent.delete) {
-                orders.removeWhere((o) =>
-                    o['id'].toString() == payload.oldRecord['id'].toString());
-              }
+      if (isAdminLoggedIn || currentCourier != null) {
+        final initialData = await supabase
+            .from('orders')
+            .select()
+            .timeout(_fastNetworkTimeout);
+        orders = List<Map<String, dynamic>>.from(initialData)
+            .map(_normalizeOrderFinancials)
+            .toList();
+        _sortOrders();
+        unawaited(fetchPopularStats());
+        if (isAdminLoggedIn) {
+          unawaited(fetchAdminFinancialReports());
+        }
+        _safeNotifyListeners();
 
-              unawaited(fetchPopularStats());
-              unawaited(fetchAdminFinancialReports());
-              _safeNotifyListeners();
-            },
-          )
-          .subscribe();
+        _ordersChannel = supabase
+            .channel('public_orders_realtime_staff')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'orders',
+              callback: (payload) {
+                if (_isDisposed) return;
+                if (payload.eventType == PostgresChangeEvent.insert) {
+                  _upsertOrderInList(payload.newRecord);
+                } else if (payload.eventType == PostgresChangeEvent.update) {
+                  _upsertOrderInList(
+                    _normalizeOrderFinancials(payload.newRecord),
+                  );
+                } else if (payload.eventType == PostgresChangeEvent.delete) {
+                  orders.removeWhere((o) =>
+                      o['id'].toString() ==
+                      payload.oldRecord['id'].toString());
+                }
+
+                unawaited(fetchPopularStats());
+                if (isAdminLoggedIn) {
+                  unawaited(fetchAdminFinancialReports());
+                }
+                _safeNotifyListeners();
+              },
+            )
+            .subscribe();
+      } else {
+        final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+        if (myPhone.isEmpty) return;
+
+        orders = await _fetchCustomerOrdersScoped();
+        _sortOrders();
+        _safeNotifyListeners();
+
+        _ordersChannel = supabase
+            .channel('public_orders_realtime_customer_$myPhone')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'orders',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'phone',
+                value: myPhone,
+              ),
+              callback: (payload) {
+                if (_isDisposed) return;
+                if (payload.eventType == PostgresChangeEvent.insert) {
+                  _upsertOrderInList(payload.newRecord);
+                } else if (payload.eventType == PostgresChangeEvent.update) {
+                  _upsertOrderInList(
+                    _normalizeOrderFinancials(payload.newRecord),
+                  );
+                } else if (payload.eventType == PostgresChangeEvent.delete) {
+                  orders.removeWhere((o) =>
+                      o['id'].toString() ==
+                      payload.oldRecord['id'].toString());
+                }
+                _safeNotifyListeners();
+              },
+            )
+            .subscribe();
+      }
     } catch (e) {
       debugPrint('خطأ في Realtime الطلبات: $e');
     }
@@ -5444,86 +5661,49 @@ class AppState extends ChangeNotifier {
 
           if (responseData['order'] is Map) {
             order = Map<String, dynamic>.from(responseData['order']);
-            trackingCode = order['tracking_code']?.toString().trim() ?? '';
+            trackingCode = (responseData['tracking_code'] ??
+                    order['tracking_code'] ??
+                    '')
+                .toString()
+                .trim();
           }
         } catch (e) {
-          debugPrint('تعذر إنشاء الطلب عبر Node.js، التحويل لقاعدة البيانات: $e');
+          debugPrint('تعذر إنشاء الطلب عبر Node.js، التحويل إلى Edge Function: $e');
         }
       }
 
       if (order.isEmpty) {
-        trackingCode = 'FST-${100000 + Random().nextInt(900000)}';
         final netProductsTotal =
             (productsTotal - couponDiscountAmount).clamp(0.0, double.infinity);
 
-        final baseInsertPayload = <String, dynamic>{
+        final edgePayload = <String, dynamic>{
           'customer_name': cleanName,
           'phone': normalizedPhone,
           'address': cleanAddress,
+          'items': itemsPayload,
           'items_description': itemsDesc.trim(),
           'items_desc': itemsDesc.trim(),
           'products_total': netProductsTotal,
-          'total_price': netProductsTotal,
-          'total_amount': netProductsTotal,
-          'delivery_fee': 0,
-          'status': 'waitingForPricing',
           'payment_method': paymentMethod.trim(),
           'payment_account': paymentAccount.trim(),
-          'tracking_code': trackingCode,
           'notes': (notes ?? itemsDesc).trim(),
+          'client_request_key': clientRequestKey,
+          if (activeCouponCode != null && activeCouponCode!.isNotEmpty)
+            'coupon_code': activeCouponCode,
+          if (resolvedLat != null) 'latitude': resolvedLat,
+          if (resolvedLng != null) 'longitude': resolvedLng,
         };
 
-        Map<String, dynamic> inserted;
-        if (resolvedLat != null && resolvedLng != null) {
-          try {
-            inserted = await supabase
-                .from('orders')
-                .insert({
-                  ...baseInsertPayload,
-                  'latitude': resolvedLat,
-                  'longitude': resolvedLng,
-                })
-                .select()
-                .single()
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {
-            inserted = await supabase
-                .from('orders')
-                .insert(baseInsertPayload)
-                .select()
-                .single()
-                .timeout(_fastNetworkTimeout);
-          }
+        final edgeRes = await _invokeEdgeFunction('create-order', edgePayload);
+        if (edgeRes['order'] is Map) {
+          order = Map<String, dynamic>.from(edgeRes['order']);
         } else {
-          inserted = await supabase
-              .from('orders')
-              .insert(baseInsertPayload)
-              .select()
-              .single()
-              .timeout(_fastNetworkTimeout);
+          order = Map<String, dynamic>.from(edgeRes);
         }
-
-        order = Map<String, dynamic>.from(inserted);
-
-        if (order['id'] != null && _cartItems.isNotEmpty) {
-          final orderItemsRows = _cartItems.map((c) {
-            return {
-              'order_id': order['id'],
-              'product_name': c.name,
-              'price': c.price,
-              'quantity': c.quantity,
-              'total_price': c.price * c.quantity,
-            };
-          }).toList();
-          unawaited(() async {
-            try {
-              await supabase
-                  .from('order_items')
-                  .insert(orderItemsRows)
-                  .timeout(_fastNetworkTimeout);
-            } catch (_) {}
-          }());
-        }
+        trackingCode =
+            (edgeRes['tracking_code'] ?? order['tracking_code'] ?? '')
+                .toString()
+                .trim();
       }
 
       final orderId = order['id'];
@@ -5542,6 +5722,9 @@ class AppState extends ChangeNotifier {
       _syncNotificationServiceContext();
 
       if (order.isNotEmpty) {
+        if (trackingCode.isNotEmpty) {
+          order['tracking_code'] = trackingCode;
+        }
         _upsertOrderInList(order);
       }
 
@@ -5565,15 +5748,20 @@ class AppState extends ChangeNotifier {
         if (!isAdminLoggedIn && currentCourier == null) {
           await syncFcmTokenForCurrentUsers();
         }
+        final prefs = await SharedPreferences.getInstance();
         if (orderId != null) {
-          final prefs = await SharedPreferences.getInstance();
           await prefs.setString('fast_last_order_id', orderId.toString());
+        }
+        if (trackingCode.isNotEmpty) {
+          await prefs.setString('fast_last_tracking_code', trackingCode);
         }
         if (order.isEmpty) {
           await fetchOrders();
         }
         await fetchPopularStats();
-        await fetchAdminFinancialReports();
+        if (isAdminLoggedIn) {
+          await fetchAdminFinancialReports();
+        }
 
         await _dispatchUnifiedPushEvent(
           recipientType: 'admin',
@@ -5696,7 +5884,9 @@ class AppState extends ChangeNotifier {
         unawaited(fetchOrders());
       }
 
-      unawaited(fetchAdminFinancialReports());
+      if (isAdminLoggedIn) {
+        unawaited(fetchAdminFinancialReports());
+      }
       _safeNotifyListeners();
 
       unawaited(() async {
@@ -5765,6 +5955,14 @@ class AppState extends ChangeNotifier {
             : 'وافق العميل على رسوم التوصيل، الطلب بانتظار المندوب')
         : 'ألغى العميل الطلب';
 
+    final orderTrackingCode =
+        (existingOrder['tracking_code'] ?? lastOrderTrackingCode ?? '')
+            .toString()
+            .trim();
+    final customerPhone = _normalizePhone(
+      (existingOrder['phone'] ?? userProfile?['phone'] ?? '').toString(),
+    );
+
     JsonMap updatedMap = {};
 
     if (_hasConfiguredBackend && !isApprovingFinalPrice) {
@@ -5778,30 +5976,39 @@ class AppState extends ChangeNotifier {
         if (responseData['order'] is Map) {
           updatedMap = Map<String, dynamic>.from(responseData['order']);
           _upsertOrderInList(updatedMap);
-        } else {
-          unawaited(fetchOrders());
         }
       } catch (_) {}
     }
 
     if (updatedMap.isEmpty) {
-      final updated = await supabase
-          .from('orders')
-          .update({
-            'status': newStatus,
-            'admin_message': statusMessage,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
-          })
-          .eq('id', intOrderId)
-          .select()
-          .single()
-          .timeout(_fastNetworkTimeout);
+      final edgeRes = await _invokeEdgeFunction('customer-order-action', {
+        'order_id': intOrderId,
+        'action': action,
+        'status': newStatus,
+        'admin_message': statusMessage,
+        if (orderTrackingCode.isNotEmpty) 'tracking_code': orderTrackingCode,
+        if (customerPhone.isNotEmpty) 'phone': customerPhone,
+      });
 
-      updatedMap = Map<String, dynamic>.from(updated);
-      _upsertOrderInList(updatedMap);
+      if (edgeRes['order'] is Map) {
+        updatedMap = Map<String, dynamic>.from(edgeRes['order']);
+        _upsertOrderInList(updatedMap);
+      } else {
+        final optimistic = <String, dynamic>{
+          ...existingOrder,
+          'id': intOrderId,
+          'status': newStatus,
+          'admin_message': statusMessage,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        };
+        updatedMap = optimistic;
+        _upsertOrderInList(optimistic);
+      }
     }
 
-    unawaited(fetchAdminFinancialReports());
+    if (isAdminLoggedIn) {
+      unawaited(fetchAdminFinancialReports());
+    }
     _safeNotifyListeners();
 
     unawaited(() async {
@@ -5897,6 +6104,11 @@ class AppState extends ChangeNotifier {
       newStatus = 'delivered';
     }
 
+    final existingOrder = orders.firstWhere(
+      (o) => o['id'].toString() == intOrderId.toString(),
+      orElse: () => <String, dynamic>{},
+    );
+
     JsonMap updatedMap = {};
 
     if (_hasConfiguredBackend) {
@@ -5910,33 +6122,40 @@ class AppState extends ChangeNotifier {
         if (responseData['order'] is Map) {
           updatedMap = Map<String, dynamic>.from(responseData['order']);
           _upsertOrderInList(updatedMap);
-        } else {
-          unawaited(fetchOrders());
         }
       } catch (_) {}
     }
 
     if (updatedMap.isEmpty) {
-      final updatePayload = <String, dynamic>{
+      final edgeRes = await _invokeEdgeFunction('courier-update-order', {
+        'order_id': intOrderId,
+        'action': action,
         'status': newStatus,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-        if (newStatus == 'delivered') 'payment_status': 'paid',
-      };
+        'courier_id': (currentCourier?['id'] ?? '').toString(),
+        'courier_name': (currentCourier?['name'] ?? '').toString(),
+        if (newStatus == 'delivered') 'payment_status': 'collected',
+      });
 
-      final updated = await supabase
-          .from('orders')
-          .update(updatePayload)
-          .eq('id', intOrderId)
-          .select()
-          .single()
-          .timeout(_fastNetworkTimeout);
-
-      updatedMap = Map<String, dynamic>.from(updated);
-      _upsertOrderInList(updatedMap);
+      if (edgeRes['order'] is Map) {
+        updatedMap = Map<String, dynamic>.from(edgeRes['order']);
+        _upsertOrderInList(updatedMap);
+      } else {
+        final optimistic = <String, dynamic>{
+          ...existingOrder,
+          'id': intOrderId,
+          'status': newStatus,
+          if (newStatus == 'delivered') 'payment_status': 'collected',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        };
+        updatedMap = optimistic;
+        _upsertOrderInList(optimistic);
+      }
     }
 
     unawaited(fetchPopularStats());
-    unawaited(fetchAdminFinancialReports());
+    if (isAdminLoggedIn) {
+      unawaited(fetchAdminFinancialReports());
+    }
     _safeNotifyListeners();
 
     unawaited(() async {
@@ -6004,36 +6223,74 @@ class AppState extends ChangeNotifier {
       orElse: () => <String, dynamic>{},
     );
 
-    final double baseFixedSubtotal =
-        fixedProductsPrice ?? getOrderProductsTotal(existing);
-    final double deliveryFee = getOrderDeliveryFee(existing);
+    // منع تضاعف السعر عند إعادة التسعير بحساب الأصناف الثابتة فقط من order_items
+    double baseFixedSubtotal = fixedProductsPrice ?? 0.0;
+    if (fixedProductsPrice == null) {
+      try {
+        final itemRows = await supabase
+            .from('order_items')
+            .select('quantity, unit_price, price')
+            .eq('order_id', intOrderId)
+            .timeout(_fastNetworkTimeout);
+        var sumFixed = 0.0;
+        for (final row in itemRows) {
+          final qty = int.tryParse(row['quantity']?.toString() ?? '1') ?? 1;
+          final unitP = _parseNum(row['unit_price'] ?? row['price']);
+          if (unitP > 0) {
+            sumFixed += unitP * (qty > 0 ? qty : 1);
+          }
+        }
+        baseFixedSubtotal = sumFixed;
+      } catch (_) {
+        final status = (existing['status'] ?? '').toString().trim();
+        if (status != 'finalPricingSentToCustomer' &&
+            status != 'final_pricing_sent_to_customer') {
+          baseFixedSubtotal = getOrderProductsTotal(existing);
+        }
+      }
+    }
 
+    final double deliveryFee = getOrderDeliveryFee(existing);
     final double totalProducts =
         (baseFixedSubtotal > 0 ? baseFixedSubtotal : 0.0) +
             variableProductsPrice;
     final double grandTotal = totalProducts + deliveryFee;
+    final String adminMsg =
+        'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي + رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي = الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي (بانتظار موافقتك).';
 
-    final updatePayload = <String, dynamic>{
+    final edgeRes = await _invokeEdgeFunction('courier-update-order', {
+      'order_id': intOrderId,
+      'action': 'submit_pricing',
+      'status': 'finalPricingSentToCustomer',
+      'courier_id': (currentCourier?['id'] ?? '').toString(),
+      'courier_name': (currentCourier?['name'] ?? '').toString(),
       'products_total': totalProducts,
+      'variable_products_price': variableProductsPrice,
       'total_price': grandTotal,
       'total_amount': grandTotal,
-      'status': 'finalPricingSentToCustomer',
-      'admin_message':
-          'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي + رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي = الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي (بانتظار موافقتك).',
-      'updated_at': DateTime.now().toUtc().toIso8601String(),
-    };
+      'admin_message': adminMsg,
+    });
 
-    final updated = await supabase
-        .from('orders')
-        .update(updatePayload)
-        .eq('id', intOrderId)
-        .select()
-        .single()
-        .timeout(_fastNetworkTimeout);
+    JsonMap updatedMap;
+    if (edgeRes['order'] is Map) {
+      updatedMap = Map<String, dynamic>.from(edgeRes['order']);
+    } else {
+      updatedMap = <String, dynamic>{
+        ...existing,
+        'id': intOrderId,
+        'products_total': totalProducts,
+        'total_price': grandTotal,
+        'total_amount': grandTotal,
+        'status': 'finalPricingSentToCustomer',
+        'admin_message': adminMsg,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+    }
 
-    final updatedMap = Map<String, dynamic>.from(updated);
     _upsertOrderInList(updatedMap);
-    unawaited(fetchAdminFinancialReports());
+    if (isAdminLoggedIn) {
+      unawaited(fetchAdminFinancialReports());
+    }
     _safeNotifyListeners();
 
     unawaited(() async {
