@@ -2,19 +2,41 @@ import { serve } from "https://deno.land/std@0.192.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Origin": Deno.env.get("ALLOWED_ORIGIN") ?? "",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type",
 };
 
 function normalizePhone(rawPhone: string): string {
-  // إزالة المسافات والرموز والـ + والإبقاء على الأرقام فقط
-  return rawPhone.replace(/\D/g, "");
+  let digits = rawPhone.replace(/\D/g, "");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  // توحيد الأرقام المحلية اليمنية (9 أرقام تبدأ بـ 7) إلى الصيغة الدولية 967
+  if (digits.length === 9 && digits.startsWith("7")) {
+    digits = "967" + digits;
+  }
+  return digits;
 }
 
 function generateSixDigitOtp(): string {
   const num = crypto.getRandomValues(new Uint32Array(1))[0] % 900000;
   return String(100000 + num);
+}
+
+async function hashOtp(otp: string, phone: string, pepper: string): Promise<string> {
+  const data = new TextEncoder().encode(`${phone}:${otp}:${pepper}`);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function jsonResponse(payload: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
 }
 
 serve(async (req: Request) => {
@@ -27,42 +49,22 @@ serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const whatsappToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN") ?? "";
     const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") ?? "";
-    const templateName =
-      Deno.env.get("WHATSAPP_OTP_TEMPLATE") ?? "otp_verification";
+    const templateName = Deno.env.get("WHATSAPP_OTP_TEMPLATE") ?? "otp_verification";
     const templateLang = Deno.env.get("WHATSAPP_OTP_LANG") ?? "ar";
+    const otpPepper = Deno.env.get("OTP_PEPPER") ?? serviceRoleKey;
 
     if (!supabaseUrl || !serviceRoleKey) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          error: "إعدادات Supabase غير مكتملة في بيئة الدالة",
-        }),
-        {
-          status: 500,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
+      return jsonResponse({ ok: false, error: "خطأ في إعدادات الخادم" }, 500);
     }
 
     const supabase = createClient(supabaseUrl, serviceRoleKey);
     const body = await req.json();
 
     const action = String(body?.action ?? "").trim();
-    const cleanPhone = normalizePhone(
-      String(body?.phone_number ?? body?.phone ?? ""),
-    );
+    const cleanPhone = normalizePhone(String(body?.phone_number ?? body?.phone ?? ""));
 
-    if (!cleanPhone || cleanPhone.length < 8) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          error: "يرجى إدخال رقم هاتف صحيح بالصيغة الدولية",
-        }),
-        {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
+    if (!cleanPhone || cleanPhone.length < 10 || cleanPhone.length > 15) {
+      return jsonResponse({ ok: false, error: "يرجى إدخال رقم هاتف صحيح بالصيغة الدولية" }, 400);
     }
 
     // =========================
@@ -70,23 +72,38 @@ serve(async (req: Request) => {
     // =========================
     if (action === "send") {
       if (!whatsappToken || !phoneNumberId) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error:
-              "متغيرات WHATSAPP_ACCESS_TOKEN أو WHATSAPP_PHONE_NUMBER_ID غير مضبوطة",
-          }),
-          {
-            status: 500,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+        return jsonResponse({ ok: false, error: "خدمة الإرسال غير مهيأة" }, 500);
+      }
+
+      // 1. منع إعادة الإرسال قبل مرور 60 ثانية على آخر رمز
+      const sixtySecondsAgo = new Date(Date.now() - 60 * 1000).toISOString();
+      const { data: recentCode } = await supabase
+        .from("otp_codes")
+        .select("id")
+        .eq("phone_number", cleanPhone)
+        .gte("created_at", sixtySecondsAgo)
+        .limit(1);
+
+      if (recentCode && recentCode.length > 0) {
+        return jsonResponse({ ok: false, error: "يرجى الانتظار 60 ثانية قبل طلب رمز جديد" }, 429);
+      }
+
+      // 2. حد أقصى 5 رموز في الساعة لنفس الرقم لمنع استنزاف الرصيد
+      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const { count: hourlyCount } = await supabase
+        .from("otp_codes")
+        .select("id", { count: "exact", head: true })
+        .eq("phone_number", cleanPhone)
+        .gte("created_at", oneHourAgo);
+
+      if ((hourlyCount ?? 0) >= 5) {
+        return jsonResponse({ ok: false, error: "تجاوزت الحد المسموح لطلبات التحقق، حاول بعد ساعة" }, 429);
       }
 
       const otpCode = generateSixDigitOtp();
+      const otpHash = await hashOtp(otpCode, cleanPhone, otpPepper);
       const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
 
-      // إبطال الأكواد السابقة غير المستخدمة لنفس الرقم قبل حفظ الجديد
       await supabase
         .from("otp_codes")
         .update({ is_used: true })
@@ -95,23 +112,14 @@ serve(async (req: Request) => {
 
       const { error: insertError } = await supabase.from("otp_codes").insert({
         phone_number: cleanPhone,
-        otp_code: otpCode,
+        otp_code: otpHash, // تخزين التجزئة المشفرة بدلاً من النص الصريح
         expires_at: expiresAt,
         is_used: false,
+        attempts: 0,
       });
 
       if (insertError) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "تعذر حفظ رمز التحقق في قاعدة البيانات",
-            details: insertError.message,
-          }),
-          {
-            status: 500,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+        return jsonResponse({ ok: false, error: "تعذر إنشاء رمز التحقق" }, 500);
       }
 
       const waResponse = await fetch(
@@ -131,10 +139,7 @@ serve(async (req: Request) => {
               name: templateName,
               language: { code: templateLang },
               components: [
-                {
-                  type: "body",
-                  parameters: [{ type: "text", text: otpCode }],
-                },
+                { type: "body", parameters: [{ type: "text", text: otpCode }] },
                 {
                   type: "button",
                   sub_type: "url",
@@ -147,34 +152,15 @@ serve(async (req: Request) => {
         },
       );
 
-      const waData = await waResponse.json();
-
       if (!waResponse.ok) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "فشل إرسال الرسالة عبر WhatsApp Cloud API",
-            meta_error: waData,
-          }),
-          {
-            status: 502,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+        return jsonResponse({ ok: false, error: "فشل إرسال الرسالة عبر واتساب" }, 502);
       }
 
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          message: "تم إرسال رمز التحقق عبر واتساب بنجاح",
-          expires_at: expiresAt,
-          whatsapp_message_id: waData?.messages?.[0]?.id ?? null,
-        }),
-        {
-          status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
+      return jsonResponse({
+        ok: true,
+        message: "تم إرسال رمز التحقق عبر واتساب بنجاح",
+        expires_at: expiresAt,
+      });
     }
 
     // =========================
@@ -183,121 +169,75 @@ serve(async (req: Request) => {
     if (action === "verify") {
       const codeInput = String(body?.otp_code ?? body?.code ?? "").trim();
 
-      if (!codeInput) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "يرجى إدخال رمز التحقق" }),
-          {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+      if (!/^\d{6}$/.test(codeInput)) {
+        return jsonResponse({ ok: false, error: "يرجى إدخال رمز تحقق مكون من 6 أرقام" }, 400);
       }
 
       const { data: rows, error: selectError } = await supabase
         .from("otp_codes")
-        .select("*")
+        .select("id, otp_code, expires_at, attempts")
         .eq("phone_number", cleanPhone)
         .eq("is_used", false)
         .order("created_at", { ascending: false })
         .limit(1);
 
       if (selectError || !rows || rows.length === 0) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "لا يوجد رمز تحقق نشط لهذا الرقم",
-          }),
-          {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+        return jsonResponse({ ok: false, error: "لا يوجد رمز تحقق نشط لهذا الرقم" }, 400);
       }
 
       const latestOtp = rows[0];
-      const isExpired = new Date(latestOtp.expires_at).getTime() < Date.now();
 
-      if (isExpired) {
+      // التحقق من انتهاء الصلاحية
+      if (new Date(latestOtp.expires_at).getTime() < Date.now()) {
+        await supabase.from("otp_codes").update({ is_used: true }).eq("id", latestOtp.id);
+        return jsonResponse({ ok: false, error: "انتهت صلاحية رمز التحقق، اطلب رمزاً جديداً" }, 400);
+      }
+
+      // حظر الرمز بعد 5 محاولات خاطئة
+      const currentAttempts = Number(latestOtp.attempts ?? 0);
+      if (currentAttempts >= 5) {
+        await supabase.from("otp_codes").update({ is_used: true }).eq("id", latestOtp.id);
+        return jsonResponse({ ok: false, error: "تم إبطال الرمز لتجاوز عدد المحاولات المسموحة" }, 429);
+      }
+
+      const inputHash = await hashOtp(codeInput, cleanPhone, otpPepper);
+
+      if (latestOtp.otp_code !== inputHash) {
+        const nextAttempts = currentAttempts + 1;
         await supabase
           .from("otp_codes")
-          .update({ is_used: true })
+          .update({
+            attempts: nextAttempts,
+            is_used: nextAttempts >= 5,
+          })
           .eq("id", latestOtp.id);
 
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "انتهت صلاحية رمز التحقق، اطلب رمزاً جديداً",
-          }),
-          {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+        return jsonResponse({ ok: false, error: "رمز التحقق غير صحيح" }, 400);
       }
 
-      if (String(latestOtp.otp_code).trim() !== codeInput) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "رمز التحقق غير صحيح" }),
-          {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
-      }
-
-      const { error: updateError } = await supabase
+      // تحديث ذري لمنع استخدام الرمز مرتين في نفس اللحظة (Race Condition)
+      const { data: updatedRows, error: updateError } = await supabase
         .from("otp_codes")
         .update({ is_used: true })
-        .eq("id", latestOtp.id);
+        .eq("id", latestOtp.id)
+        .eq("is_used", false)
+        .select("id");
 
-      if (updateError) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: "تعذر تحديث حالة استخدام الرمز",
-          }),
-          {
-            status: 500,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          },
-        );
+      if (updateError || !updatedRows || updatedRows.length === 0) {
+        return jsonResponse({ ok: false, error: "تم استخدام هذا الرمز مسبقاً" }, 400);
       }
 
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          verified: true,
-          phone_number: cleanPhone,
-          message: "تم التحقق من الرقم بنجاح",
-        }),
-        {
-          status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
+      // مهم: يجب هنا إصدار جلسة Supabase Auth أو توكن JWT موقّع للعميل بدلاً من الاكتفاء بـ verified: true
+      return jsonResponse({
+        ok: true,
+        verified: true,
+        phone_number: cleanPhone,
+        message: "تم التحقق من الرقم بنجاح",
+      });
     }
 
-    return new Response(
-      JSON.stringify({
-        ok: false,
-        error: "قيمة action غير مدعومة، استخدم send أو verify",
-      }),
-      {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
-  } catch (err) {
-    return new Response(
-      JSON.stringify({
-        ok: false,
-        error: "حدث خطأ غير متوقع في الدالة",
-        details: String(err),
-      }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
+    return jsonResponse({ ok: false, error: "قيمة action غير مدعومة" }, 400);
+  } catch {
+    return jsonResponse({ ok: false, error: "حدث خطأ غير متوقع في الخادم" }, 500);
   }
 });
