@@ -128,6 +128,30 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
   return true;
 }
 
+// مفاتيح مؤقتة في الذاكرة داخل isolate الخلفية لمنع تكرار نفس الإشعار في الخلفية
+final Map<String, DateTime> _bgRecentMessageTimestamps = <String, DateTime>{};
+
+bool _isDuplicateBackgroundMessage(RemoteMessage message, String contentKey) {
+  final now = DateTime.now();
+  _bgRecentMessageTimestamps.removeWhere(
+    (_, ts) => now.difference(ts).inSeconds > 60,
+  );
+  final candidates = <String>[
+    if (contentKey.replaceAll('|', '').isNotEmpty) 'bg_content|$contentKey',
+    if ((message.messageId ?? '').trim().isNotEmpty)
+      'bg_id|${message.messageId!.trim()}',
+  ];
+  for (final k in candidates) {
+    if (_bgRecentMessageTimestamps.containsKey(k)) {
+      return true;
+    }
+  }
+  for (final k in candidates) {
+    _bgRecentMessageTimestamps[k] = now;
+  }
+  return false;
+}
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
@@ -147,55 +171,72 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       }
     }
 
-    if (message.notification == null && message.data.isNotEmpty) {
-      final title = (message.data['title'] ?? '').toString().trim();
-      final body = (message.data['body'] ?? message.data['message'] ?? '')
-          .toString()
-          .trim();
-      final orderId =
-          (message.data['order_id'] ?? message.data['chat_id'] ?? '')
-              .toString()
-              .trim();
-      final eventType =
-          (message.data['event_type'] ?? message.data['type'] ?? '')
-              .toString()
-              .trim();
+    final title =
+        (message.notification?.title ?? message.data['title'] ?? '')
+            .toString()
+            .trim();
+    final body =
+        (message.notification?.body ??
+                message.data['body'] ??
+                message.data['message'] ??
+                '')
+            .toString()
+            .trim();
+    final orderId =
+        (message.data['order_id'] ?? message.data['chat_id'] ?? '')
+            .toString()
+            .trim();
+    final eventType =
+        (message.data['event_type'] ?? message.data['type'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
 
-      if (title.isNotEmpty || body.isNotEmpty) {
-        final plugin = FlutterLocalNotificationsPlugin();
-        const androidInit =
-            AndroidInitializationSettings('@drawable/ic_stat_notification');
-        await plugin.initialize(
-          const InitializationSettings(android: androidInit),
-        );
-        final androidPlugin = plugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-        await androidPlugin
-            ?.createNotificationChannel(kFastHighImportanceChannel);
+    final contentKey = (eventType.contains('chat') || eventType.contains('message'))
+        ? 'chat|$orderId|$title|$body'
+        : 'notif|$orderId|$eventType|$title|$body';
 
-        final dedupeKey = 'bg|$eventType|$orderId|$title|$body';
-        final notifId = _stableNotificationIdFromKey(dedupeKey);
+    if (_isDuplicateBackgroundMessage(message, contentKey)) {
+      return;
+    }
 
-        await plugin.show(
-          notifId,
-          title.isNotEmpty ? title : 'إشعار جديد 🔔',
-          body,
-          NotificationDetails(
-            android: AndroidNotificationDetails(
-              kFastHighImportanceChannel.id,
-              kFastHighImportanceChannel.name,
-              channelDescription: kFastHighImportanceChannel.description,
-              icon: '@drawable/ic_stat_notification',
-              importance: Importance.max,
-              priority: Priority.high,
-              playSound: true,
-              enableVibration: true,
-              tag: dedupeKey,
-            ),
+    // نعرض إشعاراً محلياً فقط عند وصول data-only message بدون notification payload حتى لا يكرر النظام الإشعار
+    if (message.notification == null &&
+        message.data.isNotEmpty &&
+        (title.isNotEmpty || body.isNotEmpty)) {
+      final plugin = FlutterLocalNotificationsPlugin();
+      const androidInit =
+          AndroidInitializationSettings('@drawable/ic_stat_notification');
+      await plugin.initialize(
+        const InitializationSettings(android: androidInit),
+      );
+      final androidPlugin = plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin
+          ?.createNotificationChannel(kFastHighImportanceChannel);
+
+      final dedupeKey = 'bg|$contentKey';
+      final notifId = _stableNotificationIdFromKey(dedupeKey);
+
+      await plugin.show(
+        notifId,
+        title.isNotEmpty ? title : 'إشعار جديد 🔔',
+        body,
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            kFastHighImportanceChannel.id,
+            kFastHighImportanceChannel.name,
+            channelDescription: kFastHighImportanceChannel.description,
+            icon: '@drawable/ic_stat_notification',
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: true,
+            enableVibration: true,
+            tag: dedupeKey,
           ),
-          payload: jsonEncode(message.data),
-        );
-      }
+        ),
+        payload: jsonEncode(message.data),
+      );
     }
   } catch (e) {
     debugPrint('FCM Background local notification display error: $e');
@@ -256,17 +297,11 @@ class FcmPushService {
             .toString()
             .trim()
             .toLowerCase();
-    final role = (message.data['recipient_role'] ??
-            message.data['recipient_type'] ??
-            '')
-        .toString()
-        .trim()
-        .toLowerCase();
 
     if (eventType.contains('chat') || eventType.contains('message')) {
-      return 'chat|$role|$orderId|$title|$body';
+      return 'chat|$orderId|$title|$body';
     }
-    return 'msg|$role|$orderId|$eventType|$title|$body';
+    return 'notif|$orderId|$eventType|$title|$body';
   }
 
   static bool isDuplicateKey(String key) {
@@ -274,7 +309,7 @@ class FcmPushService {
     if (clean.isEmpty) return false;
     final now = DateTime.now();
     _recentMessageTimestamps.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 45,
+      (_, ts) => now.difference(ts).inSeconds > 60,
     );
     if (_recentMessageTimestamps.containsKey(clean)) {
       return true;
@@ -416,7 +451,13 @@ class FcmPushService {
       }
 
       FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
+        final dedupeKey = _buildMessageDedupeKey(message);
         if (_isDuplicateIncomingMessage(message)) return;
+
+        // تسجيل المفتاح مبكراً حتى لا يعرض الإشعار المحلي نفسه مرتين من مسار آخر
+        if (dedupeKey.replaceAll('|', '').isNotEmpty) {
+          isDuplicateKey(dedupeKey);
+        }
 
         final combined = <String, dynamic>{
           ...message.data,
@@ -436,7 +477,6 @@ class FcmPushService {
         final body = (combined['body'] ?? combined['message'] ?? '')
             .toString()
             .trim();
-        final dedupeKey = _buildMessageDedupeKey(message);
 
         if (_onForegroundMessage != null) {
           try {
