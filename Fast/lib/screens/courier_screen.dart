@@ -263,7 +263,6 @@ class _CourierScreenState extends State<CourierScreen> {
     );
   }
 
-  /// استخراج الإحداثيات بدقة من الحقول أو النص ثم فتح الملاحة بالإحداثيات الرقمية الصافية مع بديل مباشر للخريطة
   Future<void> _openMap(
     String address, {
     Map<String, double>? explicitCoords,
@@ -1941,24 +1940,21 @@ class _CourierScreenState extends State<CourierScreen> {
                           fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
                   if (requiresPricing) ...[
-                    if (orderStatus == 'waitingCourierApproval' ||
-                        orderStatus == 'approvedByCustomer') ...[
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                              color: Colors.orangeAccent.withOpacity(0.4)),
-                        ),
-                        child: const Text(
-                          '💡 هذا الطلب يحتوي على أصناف غير مسعّرة: اقبل الطلب وتوجه للمحل لتسعيرها وإرسال السعر النهائي للعميل.',
-                          style: TextStyle(
-                              color: Colors.orangeAccent, fontSize: 11.5),
-                        ),
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: Colors.orangeAccent.withOpacity(0.4)),
                       ),
-                    ],
+                      child: const Text(
+                        '💡 هذا الطلب يتطلب إدخال التسعيرة أولاً وإرسالها للعميل للموافقة قبل قبول الطلب والبدء بالتوصيل.',
+                        style: TextStyle(
+                            color: Colors.orangeAccent, fontSize: 11.5),
+                      ),
+                    ),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
@@ -1990,68 +1986,13 @@ class _CourierScreenState extends State<CourierScreen> {
                           isUpdating
                               ? 'جاري إرسال السعر...'
                               : (productsPrice > 0
-                                  ? 'إدخال سعر الأصناف غير المسعّرة وإرساله للعميل 💲'
+                                  ? 'إدخال التسعيرة وإرسالها للعميل 💲'
                                   : 'إدخال سعر المنتجات وإرساله للعميل 💲'),
                           style: const TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 12.5),
                         ),
                       ),
                     ),
-                    if (orderStatus == 'waitingCourierApproval' ||
-                        orderStatus == 'approvedByCustomer') ...[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green,
-                                foregroundColor: Colors.white,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 10),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: isUpdating
-                                  ? null
-                                  : () => _changeOrderStatus(
-                                      context, appState, orderId, 'onTheWay'),
-                              icon: const Icon(Icons.check_circle, size: 18),
-                              label: const Text(
-                                'قبول والانطلاق للمحل 🚀',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 1,
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(color: Colors.redAccent),
-                                foregroundColor: Colors.redAccent,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 10),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10)),
-                              ),
-                              onPressed: isUpdating
-                                  ? null
-                                  : () => _changeOrderStatus(context, appState,
-                                      orderId, 'rejectedByCourier'),
-                              icon: const Icon(Icons.close, size: 16),
-                              label: const Text(
-                                'رفض',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
                   ] else if (orderStatus == 'pricingSentToCustomer' ||
                       orderStatus == 'finalPricingSentToCustomer' ||
                       orderStatus == 'final_pricing_sent_to_customer') ...[
