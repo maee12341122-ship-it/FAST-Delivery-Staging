@@ -117,6 +117,34 @@ class NotificationService {
     return _extractOrderIdFromText(fullText);
   }
 
+  // مفتاح موحّد لمنع تكرار نفس الإشعار عبر القنوات المختلفة خلال نافذة زمنية
+  static String buildUnifiedDedupeKey({
+    required String title,
+    required String body,
+    String? orderId,
+    String? eventType,
+    String? dedupeKey,
+  }) {
+    final explicit = (dedupeKey ?? '').trim();
+    if (explicit.isNotEmpty) {
+      final parts = explicit.split('|').map((e) => e.trim()).toList();
+      // إذا كان المفتاح بصيغة مسبقة مثل bg|... أو msg|... نستخدمه مباشرة
+      if (parts.length >= 2 &&
+          const {'bg', 'fg', 'msg', 'chat', 'id', 'local'}
+              .contains(parts.first.toLowerCase())) {
+        return explicit;
+      }
+    }
+    final t = title.trim();
+    final b = body.trim();
+    final o = (orderId ?? '').trim();
+    final ev = (eventType ?? '').trim().toLowerCase();
+    if (ev.contains('chat') || ev.contains('message') || t.contains('رسالة')) {
+      return 'chat|$o|$t|$b';
+    }
+    return 'notif|$o|$ev|$t|$b';
+  }
+
   static bool _isDuplicateEvent(String key) {
     final clean = key.trim();
     if (clean.isEmpty) return false;
@@ -125,7 +153,7 @@ class NotificationService {
     }
     final now = DateTime.now();
     _recentEventTimes.removeWhere(
-      (_, ts) => now.difference(ts).inSeconds > 45,
+      (_, ts) => now.difference(ts).inSeconds > 60,
     );
     if (_recentEventTimes.containsKey(clean)) {
       return true;
@@ -152,8 +180,18 @@ class NotificationService {
         additionalData,
         '$cleanTitle $cleanBody',
       );
+      final eventType = (additionalData?['event_type'] ??
+              additionalData?['type'] ??
+              '')
+          .toString()
+          .trim();
 
-      final dedupeKey = '$cleanTitle|$cleanBody|${orderId ?? ''}';
+      final dedupeKey = buildUnifiedDedupeKey(
+        title: cleanTitle,
+        body: cleanBody,
+        orderId: orderId,
+        eventType: eventType,
+      );
       if (_isDuplicateEvent(dedupeKey)) return;
 
       final item = <String, dynamic>{
@@ -477,9 +515,15 @@ class NotificationService {
       return;
     }
 
-    final key = (dedupeKey != null && dedupeKey.trim().isNotEmpty)
-        ? dedupeKey.trim()
-        : '$cleanTitle|$cleanBody|${extractedOrderId ?? ''}';
+    final eventType =
+        (metaData?['event_type'] ?? metaData?['type'] ?? '').toString();
+    final key = buildUnifiedDedupeKey(
+      title: cleanTitle,
+      body: cleanBody,
+      orderId: extractedOrderId,
+      eventType: isChat ? 'chat_message' : eventType,
+      dedupeKey: dedupeKey,
+    );
     if (_isDuplicateEvent(key)) return;
 
     try {
