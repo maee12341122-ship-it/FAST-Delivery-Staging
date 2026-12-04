@@ -182,6 +182,8 @@ class AppState extends ChangeNotifier {
 
   final Set<int> ratedCourierOrderIds = <int>{};
   final Map<int, int> ratedCourierOrderStars = <int, int>{};
+  final Set<int> ratedRestaurantOrderIds = <int>{};
+  final Map<int, int> ratedRestaurantOrderStars = <int, int>{};
   Map<String, Map<String, dynamic>> courierRatingsCache = {};
   Map<String, List<Map<String, dynamic>>> courierReviewsCache = {};
 
@@ -1213,6 +1215,13 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  void _resortProductsByPopularity() {
+    if (_products.isEmpty) return;
+    _products.sort(
+      (a, b) => getProductOrderScore(b).compareTo(getProductOrderScore(a)),
+    );
+  }
+
   Future<void> fetchPopularStats() async {
     final Map<String, int> prodCounts = {};
     final Map<String, int> stCounts = {};
@@ -1310,6 +1319,7 @@ class AppState extends ChangeNotifier {
     productOrderCounts = prodCounts;
     storeOrderCounts = stCounts;
     categoryOrderCounts = catCounts;
+    _resortProductsByPopularity();
     _safeNotifyListeners();
   }
 
@@ -1945,17 +1955,39 @@ class AppState extends ChangeNotifier {
     try {
       final response = await supabase
           .from('ratings_and_reviews')
-          .select('target_id, rating')
+          .select('order_id, target_id, rating, customer_phone')
           .eq('target_type', 'restaurant')
           .timeout(_fastNetworkTimeout);
 
       restaurantRatingsCache.clear();
+      ratedRestaurantOrderIds.clear();
+      ratedRestaurantOrderStars.clear();
+
+      final currentCustomerPhone =
+          _normalizePhone(userProfile?['phone']?.toString() ?? '');
       final Map<String, List<double>> tempRatings = {};
 
       for (final row in response) {
+        final rawOrderId = row['order_id'];
+        final intOrderId = rawOrderId is int
+            ? rawOrderId
+            : int.tryParse(rawOrderId?.toString() ?? '');
         final targetId = row['target_id']?.toString().trim() ?? '';
         final rating =
             double.tryParse(row['rating']?.toString() ?? '0.0') ?? 0.0;
+        final rowPhone =
+            _normalizePhone(row['customer_phone']?.toString() ?? '');
+
+        if (intOrderId != null && rating > 0) {
+          final isCurrentCustomer = currentCustomerPhone.isEmpty ||
+              rowPhone.isEmpty ||
+              rowPhone == currentCustomerPhone;
+          if (isCurrentCustomer) {
+            ratedRestaurantOrderIds.add(intOrderId);
+            ratedRestaurantOrderStars[intOrderId] = rating.round().clamp(1, 5);
+          }
+        }
+
         if (targetId.isNotEmpty && rating > 0) {
           tempRatings.putIfAbsent(targetId, () => []).add(rating);
           tempRatings.putIfAbsent(targetId.toLowerCase(), () => []).add(rating);
@@ -2190,6 +2222,34 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('خطأ في جلب تقييم المطعم للطلب: $e');
+    }
+    return null;
+  }
+
+  Future<JsonMapNullable> fetchCourierRatingForOrder(dynamic orderId) async {
+    try {
+      final intOrderId = int.tryParse(orderId.toString());
+      if (intOrderId == null) return null;
+
+      final response = await supabase
+          .from('ratings_and_reviews')
+          .select('rating, comment, target_id, created_at')
+          .eq('order_id', intOrderId)
+          .eq('target_type', 'courier')
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle()
+          .timeout(_fastNetworkTimeout);
+
+      if (response != null && response['rating'] != null) {
+        return {
+          'courier_rating': response['rating'],
+          'courier_review': response['comment'] ?? '',
+          'target_id': response['target_id'],
+        };
+      }
+    } catch (e) {
+      debugPrint('خطأ في جلب تقييم المندوب للطلب: $e');
     }
     return null;
   }
@@ -2612,6 +2672,8 @@ class AppState extends ChangeNotifier {
             .timeout(_fastNetworkTimeout);
       }
 
+      ratedRestaurantOrderIds.add(intOrderId);
+      ratedRestaurantOrderStars[intOrderId] = rating.round().clamp(1, 5);
       unawaited(fetchRestaurantAverages());
       _safeNotifyListeners();
 
@@ -4148,6 +4210,7 @@ class AppState extends ChangeNotifier {
         unawaited(fetchNotificationsFromSupabase());
         listenToNotificationsRealtime();
         unawaited(fetchCourierAverages());
+        unawaited(fetchRestaurantAverages());
         if (!isAdminLoggedIn && currentCourier == null) {
           unawaited(syncFcmTokenForCurrentUsers());
         }
@@ -4192,6 +4255,7 @@ class AppState extends ChangeNotifier {
     _syncNotificationServiceContext();
     unawaited(_persistUserSessionToPrefs(normalizedData));
     unawaited(fetchCourierAverages());
+    unawaited(fetchRestaurantAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
       unawaited(syncFcmTokenForCurrentUsers());
     }
@@ -4398,6 +4462,7 @@ class AppState extends ChangeNotifier {
     listenToOrdersRealtime();
     listenToNotificationsRealtime();
     unawaited(fetchCourierAverages());
+    unawaited(fetchRestaurantAverages());
     if (!isAdminLoggedIn && currentCourier == null) {
       unawaited(syncFcmTokenForCurrentUsers());
     }
@@ -4476,6 +4541,8 @@ class AppState extends ChangeNotifier {
     orders.clear();
     ratedCourierOrderIds.clear();
     ratedCourierOrderStars.clear();
+    ratedRestaurantOrderIds.clear();
+    ratedRestaurantOrderStars.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('userPhone');
     await prefs.remove('userName');
@@ -6454,8 +6521,7 @@ class AppState extends ChangeNotifier {
         );
       }).toList();
 
-      _products.sort(
-          (a, b) => getProductOrderScore(b).compareTo(getProductOrderScore(a)));
+      _resortProductsByPopularity();
 
       _safeNotifyListeners();
     } catch (e) {
@@ -6463,8 +6529,7 @@ class AppState extends ChangeNotifier {
       final cached = await _localStorage.getCachedProducts();
       if (cached.isNotEmpty) {
         _products = cached;
-        _products.sort((a, b) =>
-            getProductOrderScore(b).compareTo(getProductOrderScore(a)));
+        _resortProductsByPopularity();
         _safeNotifyListeners();
       }
     }
@@ -6891,151 +6956,4 @@ class AppState extends ChangeNotifier {
         );
       }
     } catch (e) {
-      debugPrint('تعذر جلب إشعارات الجلسة من Supabase: $e');
-    }
-  }
-
-  void listenToNotificationsRealtime() {
-    try {
-      if (_notificationsChannel != null) {
-        unawaited(supabase.removeChannel(_notificationsChannel!));
-      }
-      _notificationsChannel = supabase
-          .channel('public_notifications_realtime_channel')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.insert,
-            schema: 'public',
-            table: 'notifications',
-            callback: (payload) {
-              if (_isDisposed) return;
-              final map = Map<String, dynamic>.from(payload.newRecord);
-              final nRole = (map['recipient_role'] ?? '').toString().trim();
-              final nRecipient = (map['recipient_id'] ?? '').toString().trim();
-              if (!_matchesActiveRecipient(nRole, nRecipient)) return;
-
-              final nId =
-                  (map['id'] ?? DateTime.now().millisecondsSinceEpoch).toString();
-              final nTitle = (map['title'] ?? 'إشعار جديد').toString();
-              final nBody = (map['body'] ?? map['message'] ?? '').toString();
-              final nType =
-                  (map['event_type'] ?? map['type'] ?? 'general').toString();
-              final nOrderId = (map['order_id'] ?? '').toString().trim();
-              final nIsRead = map['is_read'] == true;
-              final nCreatedAt = map['created_at']?.toString();
-
-              _addNotificationToFeed(
-                id: nId,
-                title: nTitle,
-                body: nBody,
-                type: nType,
-                orderId: nOrderId.isNotEmpty ? nOrderId : null,
-                isRead: nIsRead,
-                createdAt: nCreatedAt,
-                showSystemLocal: true,
-              );
-            },
-          )
-          .subscribe();
-    } catch (e) {
-      debugPrint('خطأ في Realtime الإشعارات: $e');
-    }
-  }
-
-  void addLocalNotification(
-    String title,
-    String body, {
-    String type = 'general',
-    String? orderId,
-    bool persistToDb = true,
-    bool? showSystemLocal,
-  }) {
-    final cleanTitle = title.trim();
-    final cleanBody = body.trim();
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
-
-    final cleanOrderId = (orderId ?? '').toString().trim();
-    final shouldShowSystem = showSystemLocal ??
-        !(type == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId));
-
-    _addNotificationToFeed(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      title: cleanTitle,
-      body: cleanBody,
-      type: type,
-      orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-      isRead: false,
-      createdAt: DateTime.now().toIso8601String(),
-      showSystemLocal: shouldShowSystem,
-    );
-
-    if (persistToDb) {
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-      if (role == 'admin' || recipientId.isNotEmpty) {
-        unawaited(_dispatchUnifiedPushEvent(
-          recipientType: role,
-          recipientId: role == 'admin' ? 'all' : recipientId,
-          title: cleanTitle,
-          body: cleanBody,
-          eventType: type,
-          orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        ));
-      }
-    }
-  }
-
-  // يقبل إما Map للإشعار أو String للمعرّف مباشرة ويُرجع Future<void>
-  Future<void> markNotificationAsRead(dynamic notifOrId) async {
-    final id = notifOrId is Map
-        ? (notifOrId['id'] ?? '').toString()
-        : (notifOrId ?? '').toString();
-    if (id.isEmpty) return;
-
-    final idx = notifications.indexWhere((n) => n['id'].toString() == id);
-    if (idx != -1) {
-      notifications[idx]['is_read'] = true;
-      await _persistNotificationsForCurrentRole();
-      _safeNotifyListeners();
-      final intId = int.tryParse(id);
-      if (intId != null) {
-        try {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .eq('id', intId)
-              .timeout(_fastNetworkTimeout);
-        } catch (_) {}
-      }
-    }
-  }
-
-  void markAllNotificationsAsRead() {
-    for (final n in notifications) {
-      n['is_read'] = true;
-    }
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
-  }
-
-  void deleteNotification(String id) {
-    notifications.removeWhere((n) => n['id'].toString() == id);
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
-  }
-
-  void clearNotifications() {
-    notifications.clear();
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
-  }
-
-  List<Map<String, dynamic>> get ordersHistory => orders;
-  List<Map<String, dynamic>> get customerOrders => orders;
-  List<Map<String, dynamic>> get allOrders => orders;
-}
-
-class _UserMock {
-  final String name;
-  final String phone;
-  _UserMock(this.name, this.phone);
-}
+      debugPrint('تعذر جلب إشعارات
