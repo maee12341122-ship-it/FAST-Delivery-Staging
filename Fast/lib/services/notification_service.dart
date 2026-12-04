@@ -22,7 +22,6 @@ class NotificationService {
   static const int _maxRecentDedupeKeys = 300;
   static int _syntheticNotificationCounter = 100000;
 
-  // الخصائص والحالات المشتركة المستخدمة في التطبيق والشاشات والمزود
   static String? activeChatOrderId;
   static String? currentUserRole;
   static String? activeUserPhone;
@@ -210,15 +209,15 @@ class NotificationService {
     return _syntheticNotificationCounter;
   }
 
-  static Future<void> showLocalNotification([
-    String? positionalTitle,
-    String? positionalBody,
+  static Future<void> showLocalNotification(
+    String? title,
+    String? body, {
     Object? payload,
     String? dedupeKey,
-  ]) async {
+  }) async {
     await _showNotificationInternal(
-      title: positionalTitle,
-      body: positionalBody,
+      title: title,
+      body: body,
       payload: payload,
       dedupeKey: dedupeKey,
     );
@@ -262,7 +261,8 @@ class NotificationService {
           payloadMap = Map<String, dynamic>.from(decoded);
         }
       } catch (_) {}
-      final maybeOrderId = _extractOrderIdFromText(rawText);
+      final maybeOrderId = _extractOrderIdFromText(rawText) ??
+          (RegExp(r'^\d+$').hasMatch(rawText) ? rawText : null);
       payloadMap = <String, dynamic>{
         ...?payloadMap,
         if (maybeOrderId != null && maybeOrderId.isNotEmpty)
