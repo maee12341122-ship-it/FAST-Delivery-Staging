@@ -36,7 +36,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
       if (count > 0) {
         _badgeAnimController.forward(from: 0.0);
       }
-      // تحديث الإشعارات من قاعدة البيانات عند فتح الشاشة
       appState.fetchNotificationsFromSupabase();
     });
   }
@@ -47,22 +46,32 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     super.dispose();
   }
 
-  String? _extractOrderIdFromNotification(Map<String, dynamic> notif) {
-    final directId = notif['order_id']?.toString().trim() ??
-        notif['related_id']?.toString().trim();
-    if (directId != null && directId.isNotEmpty) return directId;
+  Map<String, dynamic> _mergeNotificationData(Map<String, dynamic> notif) {
+    final merged = Map<String, dynamic>.from(notif);
+    for (final key in ['additionalData', 'additional_data', 'data', 'payload']) {
+      final extra = notif[key];
+      if (extra is Map) {
+        extra.forEach((k, v) {
+          final kStr = k.toString();
+          if (!merged.containsKey(kStr) ||
+              merged[kStr] == null ||
+              merged[kStr].toString().trim().isEmpty) {
+            merged[kStr] = v;
+          }
+        });
+      }
+    }
+    return merged;
+  }
 
-    final additional = notif['additionalData'] ?? notif['additional_data'];
-    if (additional is Map) {
-      final addId = (additional['order_id'] ??
-              additional['related_id'] ??
-              additional['orderId'])
-          ?.toString()
-          .trim();
-      if (addId != null && addId.isNotEmpty) return addId;
+  String? _extractOrderIdFromNotification(Map<String, dynamic> notif) {
+    final m = _mergeNotificationData(notif);
+    for (final key in ['order_id', 'orderId', 'related_id']) {
+      final val = m[key]?.toString().trim() ?? '';
+      if (val.isNotEmpty) return val;
     }
 
-    final combinedText = '${notif['title'] ?? ''} ${notif['body'] ?? ''}';
+    final combinedText = '${m['title'] ?? ''} ${m['body'] ?? ''}';
     final match = RegExp(r'(?:طلب|#)\s*(\d+)').firstMatch(combinedText);
     if (match != null && match.groupCount >= 1) {
       return match.group(1);
@@ -70,62 +79,142 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     return null;
   }
 
+  String? _extractChatIdFromNotification(Map<String, dynamic> notif) {
+    final m = _mergeNotificationData(notif);
+    for (final key in ['chat_id', 'chatId', 'room_id', 'roomId']) {
+      final val = m[key]?.toString().trim() ?? '';
+      if (val.isNotEmpty) return val;
+    }
+    return null;
+  }
+
+  String _extractEventType(Map<String, dynamic> notif) {
+    final m = _mergeNotificationData(notif);
+    return (m['event_type'] ?? m['type'] ?? '').toString().trim().toLowerCase();
+  }
+
   bool _isChatNotification(Map<String, dynamic> notif) {
-    final eventType =
-        (notif['event_type'] ?? notif['type'] ?? '').toString().toLowerCase();
+    final m = _mergeNotificationData(notif);
+    final eventType = _extractEventType(m);
     if (eventType.contains('chat') || eventType.contains('message')) {
       return true;
     }
-    final additional = notif['additionalData'] ?? notif['additional_data'];
-    if (additional is Map) {
-      final addType =
-          (additional['type'] ?? additional['event_type'] ?? '')
-              .toString()
-              .toLowerCase();
-      if (addType.contains('chat') || addType.contains('message')) {
-        return true;
-      }
+    final chatId = _extractChatIdFromNotification(m);
+    if (chatId != null && chatId.isNotEmpty) {
+      return true;
     }
-    return false;
+    final title = (m['title'] ?? '').toString();
+    final body = (m['body'] ?? '').toString();
+    return title.contains('رسالة') ||
+        body.contains('رسالة') ||
+        title.contains('💬') ||
+        body.contains('💬');
+  }
+
+  bool _isRatingNotification(Map<String, dynamic> notif) {
+    final m = _mergeNotificationData(notif);
+    final eventType = _extractEventType(m);
+    if (eventType.contains('rating') || eventType.contains('review')) {
+      return true;
+    }
+    final title = (m['title'] ?? '').toString();
+    return title.contains('تقييم جديد') || title.contains('⭐');
+  }
+
+  bool _isOrderTrackingNotification(Map<String, dynamic> notif) {
+    final m = _mergeNotificationData(notif);
+    final eventType = _extractEventType(m);
+    const trackingEvents = {
+      'new_order',
+      'waitingforpricing',
+      'waiting_for_pricing',
+      'pricing_sent',
+      'pricingsenttocustomer',
+      'pricing_sent_to_customer',
+      'final_pricing_sent',
+      'finalpricingsenttocustomer',
+      'final_pricing_sent_to_customer',
+      'approved_by_customer',
+      'approvedbycustomer',
+      'final_price_approved_by_customer',
+      'waitingcourierapproval',
+      'waiting_courier_approval',
+      'courier_assigned',
+      'acceptedbycourier',
+      'accepted',
+      'assigned',
+      'ontheway',
+      'on_the_way',
+      'arrivedtocustomer',
+      'arrived',
+      'delivered',
+      'cancelled',
+      'cancelledbycustomer',
+      'cancelled_by_customer',
+      'rejectedbycourier',
+      'rejected',
+      'order_status',
+      'order_update',
+    };
+    return trackingEvents.contains(eventType);
   }
 
   Future<void> _handleNotificationTap(
-      BuildContext context, AppState appState, Map<String, dynamic> notif) async {
+    BuildContext context,
+    AppState appState,
+    Map<String, dynamic> notif,
+  ) async {
     await appState.markNotificationAsRead(notif);
     if (!context.mounted) return;
 
-    final orderId = _extractOrderIdFromNotification(notif);
-    if (_isChatNotification(notif) && orderId != null && orderId.isNotEmpty) {
-      final String role = appState.isAdminLoggedIn
-          ? 'admin'
-          : (appState.currentCourier != null ? 'courier' : 'customer');
-      final additional = notif['additionalData'] ?? notif['additional_data'];
-      final String payloadTarget = additional is Map
-          ? (additional['target_chat'] ?? '').toString().trim()
-          : '';
-      final String targetChat = payloadTarget.isNotEmpty
-          ? payloadTarget
-          : (role == 'courier' ? 'admin_courier' : 'unified_order_chat');
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ChatScreen(
-            orderId: orderId,
-            userRole: role,
-            targetChat: targetChat,
+    final merged = _mergeNotificationData(notif);
+    final orderId = _extractOrderIdFromNotification(merged);
+    final chatId = _extractChatIdFromNotification(merged);
+
+    // 1) إشعارات المحادثة -> تفتح شاشة المحادثة
+    if (_isChatNotification(merged)) {
+      final targetOrderId =
+          (orderId != null && orderId.isNotEmpty) ? orderId : chatId;
+      if (targetOrderId != null && targetOrderId.isNotEmpty) {
+        final String role = appState.isAdminLoggedIn
+            ? 'admin'
+            : (appState.currentCourier != null ? 'courier' : 'customer');
+        final String payloadTarget =
+            (merged['target_chat'] ?? '').toString().trim();
+        final String targetChat = payloadTarget.isNotEmpty
+            ? payloadTarget
+            : (role == 'courier' ? 'admin_courier' : 'unified_order_chat');
+
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ChatScreen(
+              orderId: targetOrderId,
+              userRole: role,
+              targetChat: targetChat,
+            ),
           ),
-        ),
-      );
+        );
+      }
       return;
     }
 
-    if (orderId != null && orderId.isNotEmpty) {
+    // 2) إشعارات التقييم -> لا تفتح شاشة التتبع بالخطأ
+    if (_isRatingNotification(merged)) {
+      return;
+    }
+
+    // 3) إشعارات حالة/تحديث الطلب -> تفتح شاشة تتبع الطلب
+    if (orderId != null &&
+        orderId.isNotEmpty &&
+        (_isOrderTrackingNotification(merged) || _extractEventType(merged).isEmpty)) {
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => OrderTrackingScreen(orderIdParam: orderId),
         ),
       );
+      return;
     }
   }
 
@@ -245,8 +334,9 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         : DateTime.tryParse(
                             (notif['created_at'] ?? notif['time'] ?? '')
                                 .toString());
-                    final String? linkedOrderId =
-                        _extractOrderIdFromNotification(notif);
+                    final bool hasDestination = _isChatNotification(notif) ||
+                        (_extractOrderIdFromNotification(notif) != null &&
+                            !_isRatingNotification(notif));
 
                     return Container(
                       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -335,7 +425,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             ],
                           ],
                         ),
-                        trailing: linkedOrderId != null
+                        trailing: hasDestination
                             ? const Icon(Icons.arrow_forward_ios,
                                 color: Colors.amber, size: 15)
                             : null,
