@@ -171,6 +171,52 @@ class _AdminScreenState extends State<AdminScreen>
     });
   }
 
+  String _todayKey() {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
+
+  /// يتحقق مما إذا كان المندوب قد فعّل حضوره/جاهزيته لليوم الحالي
+  /// مع التأكد من أن المتجر ضمن أوقات العمل (أو عدم انتهاء الدوام).
+  bool _isCourierCheckedInToday(AppState appState, Map courier) {
+    final isStoreOpen = OrderTimeHelper.isWithinStoreHours(
+      appState.startHour,
+      appState.endHour,
+    );
+    if (!isStoreOpen) return false;
+
+    final rawDate = (courier['attendance_date'] ??
+            courier['active_date'] ??
+            courier['last_active_date'] ??
+            '')
+        .toString()
+        .trim();
+    final dateMatchesToday =
+        rawDate.isNotEmpty && rawDate.startsWith(_todayKey());
+
+    final boolFlag = courier['is_available_today'] == true ||
+        courier['is_checked_in'] == true ||
+        courier['is_online'] == true ||
+        courier['available_today'] == true;
+
+    final statusText =
+        (courier['availability_status'] ?? courier['duty_status'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final statusActive = statusText == 'active' ||
+        statusText == 'online' ||
+        statusText == 'available' ||
+        statusText == 'present';
+
+    if (rawDate.isNotEmpty) {
+      return dateMatchesToday && (boolFlag || statusActive || rawDate.isNotEmpty);
+    }
+    return boolFlag || statusActive;
+  }
+
   String _formatOrderItemsSummary(Map order) {
     final raw = (order['items_description'] ??
             order['items_desc'] ??
@@ -825,6 +871,7 @@ class _AdminScreenState extends State<AdminScreen>
               courierId.isNotEmpty ? courierId : '$courierName-$index';
           final isSettlingThis = _settlingCourierKeys.contains(courierKey);
           final isBusy = _isCourierBusy(appState, courierMap);
+          final isCheckedIn = _isCourierCheckedInToday(appState, courierMap);
 
           final ratingInfo = appState.getCourierRatingInfo(
             courierId: courierId,
@@ -888,29 +935,40 @@ class _AdminScreenState extends State<AdminScreen>
                                       fontWeight: FontWeight.bold,
                                       fontSize: 16)),
                               const SizedBox(height: 4),
-                              Row(
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 8, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: isBusy
-                                          ? Colors.orange.withValues(alpha: 0.2)
-                                          : Colors.green.withValues(alpha: 0.2),
+                                      color: !isCheckedIn
+                                          ? Colors.red.withValues(alpha: 0.18)
+                                          : isBusy
+                                              ? Colors.orange
+                                                  .withValues(alpha: 0.2)
+                                              : Colors.green
+                                                  .withValues(alpha: 0.2),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: Text(
-                                      isBusy ? 'مشغول بطلب' : 'متاح',
+                                      !isCheckedIn
+                                          ? 'غير مداوم اليوم'
+                                          : isBusy
+                                              ? 'مشغول بطلب'
+                                              : 'متاح',
                                       style: TextStyle(
-                                        color: isBusy
-                                            ? Colors.orangeAccent
-                                            : Colors.greenAccent,
+                                        color: !isCheckedIn
+                                            ? Colors.redAccent
+                                            : isBusy
+                                                ? Colors.orangeAccent
+                                                : Colors.greenAccent,
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 6),
                                   InkWell(
                                     borderRadius: BorderRadius.circular(8),
                                     onTap: () => _showCourierReviewsAdminDialog(
@@ -2207,15 +2265,21 @@ class _AdminScreenState extends State<AdminScreen>
                                     cMap['full_name']?.toString() ??
                                     'مندوب';
                                 final busy = _isCourierBusy(appState, cMap);
+                                final checkedIn =
+                                    _isCourierCheckedInToday(appState, cMap);
                                 return DropdownMenuItem<String>(
                                   value: name,
                                   child: Text(
-                                    '$name (${busy ? 'مشغول' : 'متاح'})',
+                                    !checkedIn
+                                        ? '$name (غير مداوم)'
+                                        : '$name (${busy ? 'مشغول' : 'متاح'})',
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      color: busy
-                                          ? Colors.orangeAccent
-                                          : Colors.greenAccent,
+                                      color: !checkedIn
+                                          ? Colors.redAccent
+                                          : busy
+                                              ? Colors.orangeAccent
+                                              : Colors.greenAccent,
                                     ),
                                   ),
                                 );
@@ -2259,6 +2323,30 @@ class _AdminScreenState extends State<AdminScreen>
                                       const SnackBar(
                                           content: Text(
                                               'الرجاء اختيار المندوب لتوصيل الطلب 🛵')));
+                                  return;
+                                }
+
+                                final matchedCourier = couriersInTurn
+                                    .map((c) => Map<String, dynamic>.from(c))
+                                    .firstWhere(
+                                      (c) =>
+                                          (c['name'] ?? c['full_name'] ?? '')
+                                              .toString()
+                                              .trim() ==
+                                          selectedCourier.trim(),
+                                      orElse: () => <String, dynamic>{},
+                                    );
+
+                                if (matchedCourier.isNotEmpty &&
+                                    !_isCourierCheckedInToday(
+                                        appState, matchedCourier)) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                          'تعذر الإسناد: المندوب "$selectedCourier" لم يفعّل حضوره اليوم أو المتجر خارج أوقات العمل ⚠️'),
+                                      backgroundColor: Colors.redAccent,
+                                    ),
+                                  );
                                   return;
                                 }
 
