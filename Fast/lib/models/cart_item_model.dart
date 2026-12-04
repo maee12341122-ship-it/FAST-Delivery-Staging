@@ -5,6 +5,8 @@ class CartItemModel {
   final double price;
   int quantity;
   final String restaurantId;
+  final String restaurantName;
+  final String unit;
   final String imageUrl;
 
   double get lineTotal =>
@@ -18,8 +20,10 @@ class CartItemModel {
     this.description = '',
     required this.price,
     this.quantity = 1,
-    required this.restaurantId,
-    required this.imageUrl,
+    this.restaurantId = '',
+    this.restaurantName = '',
+    this.unit = '',
+    this.imageUrl = '',
   });
 
   CartItemModel copyWith({
@@ -29,6 +33,8 @@ class CartItemModel {
     double? price,
     int? quantity,
     String? restaurantId,
+    String? restaurantName,
+    String? unit,
     String? imageUrl,
   }) {
     return CartItemModel(
@@ -38,6 +44,8 @@ class CartItemModel {
       price: price ?? this.price,
       quantity: quantity ?? this.quantity,
       restaurantId: restaurantId ?? this.restaurantId,
+      restaurantName: restaurantName ?? this.restaurantName,
+      unit: unit ?? this.unit,
       imageUrl: imageUrl ?? this.imageUrl,
     );
   }
@@ -50,6 +58,8 @@ class CartItemModel {
       'price': price,
       'quantity': quantity,
       'restaurantId': restaurantId,
+      'restaurantName': restaurantName,
+      'unit': unit,
       'imageUrl': imageUrl,
     };
   }
@@ -62,6 +72,7 @@ class CartItemModel {
     final map = <String, dynamic>{
       'product_name': name,
       if (description.trim().isNotEmpty) 'description': description.trim(),
+      if (unit.trim().isNotEmpty) 'unit': unit.trim(),
       'price': safePrice,
       'quantity': safeQty,
       'total_price': safePrice * safeQty,
@@ -72,6 +83,9 @@ class CartItemModel {
     if (restaurantId.trim().isNotEmpty) {
       map['restaurant_id'] = restaurantId.trim();
     }
+    if (restaurantName.trim().isNotEmpty) {
+      map['restaurant_name'] = restaurantName.trim();
+    }
     return map;
   }
 
@@ -81,8 +95,11 @@ class CartItemModel {
     final rawDescription = map['description'] ?? map['notes'] ?? '';
     final rawPrice = map['price'] ?? map['unit_price'];
     final rawQty = map['quantity'];
-    final rawRestaurantId = map['restaurantId'] ?? map['restaurant_id'];
-    final rawImageUrl = map['imageUrl'] ?? map['image_url'];
+    final rawRestaurantId = map['restaurantId'] ?? map['restaurant_id'] ?? '';
+    final rawRestaurantName =
+        map['restaurantName'] ?? map['restaurant_name'] ?? '';
+    final rawUnit = map['unit'] ?? '';
+    final rawImageUrl = map['imageUrl'] ?? map['image_url'] ?? '';
 
     final parsedPrice = rawPrice is num
         ? rawPrice.toDouble()
@@ -101,6 +118,8 @@ class CartItemModel {
       price: parsedPrice < 0 ? 0.0 : parsedPrice,
       quantity: parsedQty > 0 ? parsedQty : 1,
       restaurantId: rawRestaurantId?.toString() ?? '',
+      restaurantName: rawRestaurantName?.toString() ?? '',
+      unit: rawUnit?.toString() ?? '',
       imageUrl: rawImageUrl?.toString() ?? '',
     );
   }
