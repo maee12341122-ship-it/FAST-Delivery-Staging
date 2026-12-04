@@ -5495,6 +5495,8 @@ class AppState extends ChangeNotifier {
     String? restaurantId,
     bool isHomeProject = false,
     String? homeProjectName,
+    double? latitude,
+    double? longitude,
     double? pickupLat,
     double? pickupLng,
     double? dropoffLat,
@@ -5616,8 +5618,10 @@ class AppState extends ChangeNotifier {
           .trim();
 
       final coordsFromAddress = extractCoordinatesFromAddress(cleanAddress);
-      final finalDropoffLat = dropoffLat ?? coordsFromAddress?['latitude'];
-      final finalDropoffLng = dropoffLng ?? coordsFromAddress?['longitude'];
+      final finalDropoffLat =
+          dropoffLat ?? latitude ?? coordsFromAddress?['latitude'];
+      final finalDropoffLng =
+          dropoffLng ?? longitude ?? coordsFromAddress?['longitude'];
 
       final resolvedPaymentMethod =
           (paymentMethod != null && paymentMethod.trim().isNotEmpty)
