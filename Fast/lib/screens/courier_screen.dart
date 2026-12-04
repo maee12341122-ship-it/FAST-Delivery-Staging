@@ -47,6 +47,7 @@ class CourierScreen extends StatefulWidget {
 
 class _CourierScreenState extends State<CourierScreen> {
   StreamSubscription<Position>? _locationSubscription;
+  Timer? _storeShiftWatcherTimer;
   bool _isLoadingSession = true;
   final Set<String> _updatingOrderIds = {};
   final Set<String> _pickedUpWassalliOrderIds = {};
@@ -54,11 +55,31 @@ class _CourierScreenState extends State<CourierScreen> {
   bool? _lastSyncedBusyState;
   bool _availabilitySyncScheduled = false;
 
+  bool _isCheckedInToday = false;
+  bool _isUpdatingAttendance = false;
+
+  String get _todayKey {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _verifyAndRestoreCourierSession();
+    });
+
+    // مراقبة أوقات عمل المتجر وتغيّر اليوم لإغلاق الدوام تلقائياً بعد إغلاق المتجر
+    _storeShiftWatcherTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final appState = Provider.of<AppState>(context, listen: false);
+      final courier = appState.currentCourier;
+      if (courier != null) {
+        unawaited(_evaluateDailyAttendance(appState, courier));
+      }
     });
   }
 
@@ -79,6 +100,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
+        unawaited(_evaluateDailyAttendance(appState, appState.currentCourier!));
         if (mounted) setState(() => _isLoadingSession = false);
         return;
       }
@@ -98,6 +120,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
+        unawaited(_evaluateDailyAttendance(appState, courierData));
         if (mounted) setState(() => _isLoadingSession = false);
         return;
       }
@@ -135,6 +158,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
+        unawaited(_evaluateDailyAttendance(appState, courierRes));
         if (mounted) setState(() => _isLoadingSession = false);
       }
     } catch (e) {
@@ -157,8 +181,271 @@ class _CourierScreenState extends State<CourierScreen> {
 
   @override
   void dispose() {
+    _storeShiftWatcherTimer?.cancel();
     _locationSubscription?.cancel();
     super.dispose();
+  }
+
+  bool _isStoreCurrentlyOpen(AppState appState) {
+    return OrderTimeHelper.isWithinStoreHours(
+      appState.startHour,
+      appState.endHour,
+    );
+  }
+
+  Future<void> _evaluateDailyAttendance(
+    AppState appState,
+    Map<String, dynamic> courier,
+  ) async {
+    if (!mounted) return;
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+
+    Map<String, dynamic> latestCourier = courier;
+    final courierKey =
+        (courier['id'] ?? courier['name'] ?? '').toString().trim().toLowerCase();
+    for (final raw in appState.couriers) {
+      if (raw is! Map) continue;
+      final cId = raw['id']?.toString().trim().toLowerCase() ?? '';
+      final cName = (raw['name'] ?? raw['full_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (courierKey.isNotEmpty && (cId == courierKey || cName == courierKey)) {
+        latestCourier = {
+          ...courier,
+          ...Map<String, dynamic>.from(raw),
+        };
+        break;
+      }
+    }
+
+    final attendanceDate = (latestCourier['attendance_date'] ??
+            latestCourier['active_date'] ??
+            '')
+        .toString()
+        .trim();
+    final isSameDay =
+        attendanceDate.isNotEmpty && attendanceDate.startsWith(_todayKey);
+    final hasDbAttendanceFlag = latestCourier['is_available_today'] == true ||
+        latestCourier['is_checked_in'] == true;
+
+    final shouldBeCheckedIn = isStoreOpen && isSameDay && hasDbAttendanceFlag;
+
+    // إغلاق تلقائي إذا انتهى وقت عمل المتجر أو تغيّر اليوم
+    if (!shouldBeCheckedIn && hasDbAttendanceFlag) {
+      await _persistDailyAttendance(
+        appState,
+        latestCourier,
+        turnOn: false,
+        silent: true,
+      );
+    }
+
+    if (mounted && _isCheckedInToday != shouldBeCheckedIn) {
+      setState(() => _isCheckedInToday = shouldBeCheckedIn);
+    }
+  }
+
+  Future<void> _persistDailyAttendance(
+    AppState appState,
+    Map<String, dynamic> courier, {
+    required bool turnOn,
+    bool silent = false,
+  }) async {
+    final isBusy = _isCourierBusyFromOrders(
+      appState.orders.where((o) {
+        final assigned =
+            (o['assigned_courier'] ?? '').toString().trim().toLowerCase();
+        final cName = (courier['name'] ?? '').toString().trim().toLowerCase();
+        final cId = (courier['id'] ?? '').toString().trim().toLowerCase();
+        return (cName.isNotEmpty && assigned == cName) ||
+            (cId.isNotEmpty && assigned == cId);
+      }).toList(),
+    );
+
+    final statusValue = !turnOn
+        ? 'غير مداوم'
+        : (isBusy ? 'مشغول' : 'متاح');
+
+    final payload = <String, dynamic>{
+      'is_available_today': turnOn,
+      'is_checked_in': turnOn,
+      'is_available': turnOn && !isBusy,
+      'is_online': turnOn,
+      'attendance_date': turnOn ? _todayKey : null,
+      'status': statusValue,
+    };
+
+    courier.addAll(payload);
+    if (appState.currentCourier != null) {
+      appState.currentCourier!.addAll(payload);
+    }
+
+    final courierKey =
+        (courier['id'] ?? courier['name'] ?? '').toString().trim().toLowerCase();
+    for (final raw in appState.couriers) {
+      if (raw is! Map) continue;
+      final cId = raw['id']?.toString().trim().toLowerCase() ?? '';
+      final cName = (raw['name'] ?? raw['full_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (courierKey.isNotEmpty && (cId == courierKey || cName == courierKey)) {
+        raw.addAll(payload);
+      }
+    }
+
+    try {
+      if (courier['id'] != null && courier['id'].toString().trim().isNotEmpty) {
+        await Supabase.instance.client
+            .from('couriers')
+            .update(payload)
+            .eq('id', courier['id']);
+      } else if ((courier['name'] ?? '').toString().trim().isNotEmpty) {
+        await Supabase.instance.client
+            .from('couriers')
+            .update(payload)
+            .eq('name', courier['name'].toString().trim());
+      }
+    } catch (e) {
+      if (!silent) rethrow;
+      debugPrint('⚠️ تعذر مزامنة الحضور اليومي مع قاعدة البيانات: $e');
+    }
+  }
+
+  Future<void> _toggleDailyAttendance(
+    AppState appState,
+    Map<String, dynamic> courier,
+    bool turnOn,
+  ) async {
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+
+    if (turnOn && !isStoreOpen) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'المتجر خارج أوقات العمل حالياً (${appState.startHour}:00 - ${appState.endHour}:00)؛ لا يمكن تفعيل الحضور قبل الفتح ⏰'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isUpdatingAttendance = true);
+    try {
+      await _persistDailyAttendance(
+        appState,
+        courier,
+        turnOn: turnOn,
+        silent: false,
+      );
+      if (!mounted) return;
+      setState(() => _isCheckedInToday = turnOn);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(turnOn
+              ? 'تم تسجيل حضورك لليوم ($_todayKey) بنجاح ✅'
+              : 'تم إنهاء حالة الدوام اليومي 🛑'),
+          backgroundColor: turnOn ? Colors.green[700] : Colors.grey[800],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('تعذر تحديث حالة الحضور: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isUpdatingAttendance = false);
+      }
+    }
+  }
+
+  Widget _buildDailyAttendanceCard(
+    AppState appState,
+    Map<String, dynamic> courier,
+    bool isBusy,
+  ) {
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+    final effectiveActive = _isCheckedInToday && isStoreOpen;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: effectiveActive
+              ? Colors.greenAccent.withOpacity(0.55)
+              : Colors.amber.withOpacity(0.45),
+          width: 1.4,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: effectiveActive
+                  ? Colors.green.withOpacity(0.18)
+                  : Colors.amber.withOpacity(0.14),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              effectiveActive ? Icons.verified_user : Icons.schedule,
+              color: effectiveActive ? Colors.greenAccent : Colors.amber,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  effectiveActive
+                      ? 'حضور اليوم مفعّل ($_todayKey) — ${isBusy ? 'مشغول بطلب' : 'متاح للطلبات'}'
+                      : 'غير مداوم اليوم — فعّل حضورك لليوم',
+                  style: TextStyle(
+                    color: effectiveActive ? Colors.greenAccent : Colors.amber,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  !isStoreOpen
+                      ? 'أوقات عمل المتجر (${appState.startHour}:00 - ${appState.endHour}:00)؛ يُغلق الدوام تلقائياً بعد إغلاق المتجر.'
+                      : 'يُفعّل الدوام لليوم الحالي فقط ويُغلق تلقائياً بعد إغلاق المتجر أو مع بداية يوم جديد.',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          _isUpdatingAttendance
+              ? const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.amber,
+                  ),
+                )
+              : Switch(
+                  value: effectiveActive,
+                  activeColor: Colors.greenAccent,
+                  onChanged: (val) =>
+                      _toggleDailyAttendance(appState, courier, val),
+                ),
+        ],
+      ),
+    );
   }
 
   Future<void> _startLiveLocationUpdates(String courierId) async {
@@ -247,8 +534,12 @@ class _CourierScreenState extends State<CourierScreen> {
     _lastSyncedCourierKey = courierKey;
     _lastSyncedBusyState = isBusy;
 
-    final nextStatusLabel = isBusy ? 'مشغول' : 'متاح';
-    courier['is_available'] = !isBusy;
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+    final activeToday = _isCheckedInToday && isStoreOpen;
+    final nextStatusLabel =
+        !activeToday ? 'غير مداوم' : (isBusy ? 'مشغول' : 'متاح');
+
+    courier['is_available'] = activeToday && !isBusy;
     courier['status'] = nextStatusLabel;
 
     for (final c in appState.couriers) {
@@ -259,7 +550,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if ((courierKey.isNotEmpty && cId == courierKey) ||
             (targetName.isNotEmpty &&
                 cName.toLowerCase() == targetName.toLowerCase())) {
-          c['is_available'] = !isBusy;
+          c['is_available'] = activeToday && !isBusy;
           c['status'] = nextStatusLabel;
         }
       }
@@ -1227,6 +1518,9 @@ class _CourierScreenState extends State<CourierScreen> {
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
     final courier = appState.currentCourier;
+    if (courier != null) {
+      unawaited(_evaluateDailyAttendance(appState, courier));
+    }
 
     final pendingOrdersCount = courier != null
         ? appState.orders.where((o) {
@@ -1379,6 +1673,12 @@ class _CourierScreenState extends State<CourierScreen> {
                   icon: const Icon(Icons.logout, color: Colors.redAccent),
                   tooltip: 'تسجيل الخروج',
                   onPressed: () async {
+                    await _persistDailyAttendance(
+                      appState,
+                      courier,
+                      turnOn: false,
+                      silent: true,
+                    );
                     await _locationSubscription?.cancel();
                     final prefs = await SharedPreferences.getInstance();
                     await prefs.remove('saved_courier_session');
@@ -1464,6 +1764,8 @@ class _CourierScreenState extends State<CourierScreen> {
 
     final adminCommission = totalEarnings * 0.20;
     final courierNetEarnings = totalEarnings - adminCommission;
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+    final isActiveToday = _isCheckedInToday && isStoreOpen;
 
     return DefaultTabController(
       length: 3,
@@ -1472,15 +1774,18 @@ class _CourierScreenState extends State<CourierScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _buildDailyAttendanceCard(appState, courier, isBusy),
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: const Color(0xFF1E1E1E),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: isBusy
-                      ? Colors.orangeAccent.withOpacity(0.5)
-                      : Colors.greenAccent.withOpacity(0.45),
+                  color: !isActiveToday
+                      ? Colors.grey.withOpacity(0.4)
+                      : (isBusy
+                          ? Colors.orangeAccent.withOpacity(0.5)
+                          : Colors.greenAccent.withOpacity(0.45)),
                 ),
               ),
               child: Row(
@@ -1508,19 +1813,25 @@ class _CourierScreenState extends State<CourierScreen> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
-                              color: isBusy
-                                  ? Colors.orange.withOpacity(0.2)
-                                  : Colors.green.withOpacity(0.2),
+                              color: !isActiveToday
+                                  ? Colors.grey.withOpacity(0.2)
+                                  : (isBusy
+                                      ? Colors.orange.withOpacity(0.2)
+                                      : Colors.green.withOpacity(0.2)),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
-                              isBusy
-                                  ? 'حالتك الآن: مشغول بطلب'
-                                  : 'حالتك الآن: متاح لاستقبال الطلبات',
+                              !isActiveToday
+                                  ? 'حالتك الآن: غير مداوم اليوم'
+                                  : (isBusy
+                                      ? 'حالتك الآن: مشغول بطلب'
+                                      : 'حالتك الآن: متاح لاستقبال الطلبات'),
                               style: TextStyle(
-                                color: isBusy
-                                    ? Colors.orangeAccent
-                                    : Colors.greenAccent,
+                                color: !isActiveToday
+                                    ? Colors.grey
+                                    : (isBusy
+                                        ? Colors.orangeAccent
+                                        : Colors.greenAccent),
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
