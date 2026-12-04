@@ -5071,12 +5071,13 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  // إضافة طلب مخصص / خدمة إلى السلة (يدعم customName و title و description)
+  // إضافة طلب مخصص / خدمة إلى السلة (يدعم customName و title و description و estimatedPrice)
   void addCustomOrderToCart({
     String? customName,
     String? title,
     String description = '',
-    double price = 0.0,
+    double? price,
+    double? estimatedPrice,
     int quantity = 1,
     String restaurantName = 'طلب خاص',
     String restaurantId = '',
@@ -5084,12 +5085,13 @@ class AppState extends ChangeNotifier {
     String imageUrl = '',
   }) {
     final resolvedTitle = (customName ?? title ?? 'طلب خاص').trim();
+    final resolvedPrice = price ?? estimatedPrice ?? 0.0;
     final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
     addToCart(CartItemModel(
       id: id,
       name: resolvedTitle,
       description: description.trim(),
-      price: price < 0 ? 0.0 : price,
+      price: resolvedPrice < 0 ? 0.0 : resolvedPrice,
       quantity: quantity < 1 ? 1 : quantity,
       restaurantId: restaurantId.trim(),
       restaurantName: restaurantName.trim(),
@@ -5486,6 +5488,7 @@ class AppState extends ChangeNotifier {
     List<CartItemModel>? items,
     double? customTotal,
     double? productsTotal,
+    String? paymentMethod,
     String? category,
     String? restaurantName,
     String? restaurantId,
@@ -5615,6 +5618,11 @@ class AppState extends ChangeNotifier {
       final finalDropoffLat = dropoffLat ?? coordsFromAddress?['latitude'];
       final finalDropoffLng = dropoffLng ?? coordsFromAddress?['longitude'];
 
+      final resolvedPaymentMethod =
+          (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+              ? paymentMethod.trim()
+              : 'cash';
+
       final orderPayload = <String, dynamic>{
         'customer_name': cleanCustomerName,
         'phone': cleanPhone,
@@ -5622,6 +5630,7 @@ class AppState extends ChangeNotifier {
         'items_description': itemsSummary,
         'items_desc': itemsSummary,
         'notes': cleanDesc,
+        'payment_method': resolvedPaymentMethod,
         'products_total': productsAmount,
         'delivery_fee': 0.0,
         'total_price': productsAmount,
@@ -6007,15 +6016,13 @@ class AppState extends ChangeNotifier {
   }
 
   // اعتماد سعر المنتجات من المندوب (يدعم الوسيطين الموضعيين أو المسميين)
-  Future<void> courierSubmitProductsPrice([
+  Future<void> courierSubmitProductsPrice(
     dynamic positionalOrderId,
-    double? positionalProductsPrice,
-    {
+    double? positionalProductsPrice, {
     dynamic orderId,
     double? productsPrice,
     double? deliveryFeeAmount,
-  }
-  ]) async {
+  }) async {
     final resolvedOrderId = orderId ?? positionalOrderId;
     final resolvedProductsPrice = productsPrice ?? positionalProductsPrice ?? 0.0;
     if (resolvedOrderId == null) {
@@ -6963,8 +6970,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // يقبل إما Map للإشعار أو String للمعرّف مباشرة
-  void markNotificationAsRead(dynamic notifOrId) {
+  // يقبل إما Map للإشعار أو String للمعرّف مباشرة ويُرجع Future<void>
+  Future<void> markNotificationAsRead(dynamic notifOrId) async {
     final id = notifOrId is Map
         ? (notifOrId['id'] ?? '').toString()
         : (notifOrId ?? '').toString();
@@ -6973,19 +6980,17 @@ class AppState extends ChangeNotifier {
     final idx = notifications.indexWhere((n) => n['id'].toString() == id);
     if (idx != -1) {
       notifications[idx]['is_read'] = true;
-      unawaited(_persistNotificationsForCurrentRole());
+      await _persistNotificationsForCurrentRole();
       _safeNotifyListeners();
       final intId = int.tryParse(id);
       if (intId != null) {
-        unawaited(() async {
-          try {
-            await supabase
-                .from('notifications')
-                .update({'is_read': true})
-                .eq('id', intId)
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {}
-        }());
+        try {
+          await supabase
+              .from('notifications')
+              .update({'is_read': true})
+              .eq('id', intId)
+              .timeout(_fastNetworkTimeout);
+        } catch (_) {}
       }
     }
   }
