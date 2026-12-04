@@ -5489,6 +5489,7 @@ class AppState extends ChangeNotifier {
     double? customTotal,
     double? productsTotal,
     String? paymentMethod,
+    String? paymentAccount,
     String? category,
     String? restaurantName,
     String? restaurantId,
@@ -5622,6 +5623,10 @@ class AppState extends ChangeNotifier {
           (paymentMethod != null && paymentMethod.trim().isNotEmpty)
               ? paymentMethod.trim()
               : 'cash';
+      final resolvedPaymentAccount =
+          (paymentAccount != null && paymentAccount.trim().isNotEmpty)
+              ? paymentAccount.trim()
+              : '';
 
       final orderPayload = <String, dynamic>{
         'customer_name': cleanCustomerName,
@@ -5631,6 +5636,8 @@ class AppState extends ChangeNotifier {
         'items_desc': itemsSummary,
         'notes': cleanDesc,
         'payment_method': resolvedPaymentMethod,
+        if (resolvedPaymentAccount.isNotEmpty)
+          'payment_account': resolvedPaymentAccount,
         'products_total': productsAmount,
         'delivery_fee': 0.0,
         'total_price': productsAmount,
@@ -6015,16 +6022,19 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // اعتماد سعر المنتجات من المندوب (يدعم الوسيطين الموضعيين أو المسميين)
+  // اعتماد سعر المنتجات من المندوب (يدعم الوسيطين الموضعيين أو المسميين و fixedProductsPrice)
   Future<void> courierSubmitProductsPrice(
     dynamic positionalOrderId,
     double? positionalProductsPrice, {
     dynamic orderId,
     double? productsPrice,
+    double? fixedProductsPrice,
     double? deliveryFeeAmount,
   }) async {
     final resolvedOrderId = orderId ?? positionalOrderId;
-    final resolvedProductsPrice = productsPrice ?? positionalProductsPrice ?? 0.0;
+    final dynamicProductsPrice = productsPrice ?? positionalProductsPrice ?? 0.0;
+    final resolvedProductsPrice =
+        dynamicProductsPrice + (fixedProductsPrice ?? 0.0);
     if (resolvedOrderId == null) {
       throw Exception('رقم الطلب غير محدد.');
     }
