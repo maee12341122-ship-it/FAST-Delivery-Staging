@@ -12,6 +12,32 @@ import 'chat_screen.dart';
 import 'order_tracking_screen.dart';
 import 'home_screen.dart';
 
+String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
+  final cleanId = (rawOrderId ?? '').toString().trim();
+  if (cleanId.isEmpty) return 'طلب';
+
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  int hash = 2166136261;
+  for (final codeUnit in cleanId.codeUnits) {
+    hash ^= codeUnit;
+    hash = (hash * 16777619) & 0x7fffffff;
+  }
+
+  final buf = StringBuffer();
+  int current = hash;
+  for (int i = 0; i < 4; i++) {
+    buf.write(chars[current % chars.length]);
+    current ~/= chars.length;
+    if (current == 0) current = hash + (i + 1) * 31;
+  }
+
+  final unifiedCode = buf.toString();
+  if (isAdmin) {
+    return '#$unifiedCode (#$cleanId)';
+  }
+  return '#$unifiedCode';
+}
+
 class CourierScreen extends StatefulWidget {
   const CourierScreen({super.key});
 
@@ -269,7 +295,8 @@ class _CourierScreenState extends State<CourierScreen> {
     bool preferPinSearch = false,
   }) async {
     final appState = Provider.of<AppState>(context, listen: false);
-    final coords = explicitCoords ?? appState.extractCoordinatesFromAddress(address);
+    final coords =
+        explicitCoords ?? appState.extractCoordinatesFromAddress(address);
 
     if (coords != null) {
       final lat = coords['latitude']!;
@@ -305,8 +332,8 @@ class _CourierScreenState extends State<CourierScreen> {
         .replaceAll(RegExp(r'\([^\)]*\)'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    final query = Uri.encodeComponent(
-        cleanText.isNotEmpty ? cleanText : 'Taiz, Yemen');
+    final query =
+        Uri.encodeComponent(cleanText.isNotEmpty ? cleanText : 'Taiz, Yemen');
     final googleMapsUrl = preferPinSearch
         ? Uri.parse('https://www.google.com/maps/search/?api=1&query=$query')
         : Uri.parse(
@@ -434,6 +461,7 @@ class _CourierScreenState extends State<CourierScreen> {
     final itemsDesc =
         (order['items_description'] ?? order['items_desc'] ?? '').toString();
     final hasExistingFixedPrice = existingFixedProductsPrice > 0;
+    final orderLabel = formatUnifiedOrderCode(orderId, isAdmin: false);
 
     await showDialog(
       context: context,
@@ -462,8 +490,8 @@ class _CourierScreenState extends State<CourierScreen> {
                     Expanded(
                       child: Text(
                         hasExistingFixedPrice
-                            ? 'تسعير الأصناف الإضافية للطلب #$orderId'
-                            : 'تسعير منتجات طلب #$orderId',
+                            ? 'تسعير الأصناف الإضافية للطلب $orderLabel'
+                            : 'تسعير منتجات طلب $orderLabel',
                         style: const TextStyle(
                           color: Colors.amber,
                           fontSize: 16,
@@ -879,7 +907,8 @@ class _CourierScreenState extends State<CourierScreen> {
                       child: Text(
                         'الخطوة 1 (أولاً): التوجه إلى نقطة الاستلام وأخذ الغرض',
                         style: TextStyle(
-                          color: isPickupDone ? Colors.greenAccent : Colors.white,
+                          color:
+                              isPickupDone ? Colors.greenAccent : Colors.white,
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
@@ -964,9 +993,7 @@ class _CourierScreenState extends State<CourierScreen> {
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                color: isOnDeliveryLeg
-                    ? Colors.cyanAccent
-                    : Colors.white24,
+                color: isOnDeliveryLeg ? Colors.cyanAccent : Colors.white24,
               ),
             ),
             child: Column(
@@ -984,9 +1011,8 @@ class _CourierScreenState extends State<CourierScreen> {
                       child: Text(
                         'الخطوة 2 (ثانياً): التوجه إلى موقع التسليم لإيصال الغرض',
                         style: TextStyle(
-                          color: isOnDeliveryLeg
-                              ? Colors.cyanAccent
-                              : Colors.white70,
+                          color:
+                              isOnDeliveryLeg ? Colors.cyanAccent : Colors.white70,
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
@@ -1019,9 +1045,7 @@ class _CourierScreenState extends State<CourierScreen> {
                         ),
                         icon: Icon(
                           Icons.flag,
-                          color: isOnDeliveryLeg
-                              ? Colors.cyanAccent
-                              : Colors.grey,
+                          color: isOnDeliveryLeg ? Colors.cyanAccent : Colors.grey,
                           size: 15,
                         ),
                         label: Text(
@@ -1050,8 +1074,8 @@ class _CourierScreenState extends State<CourierScreen> {
                         explicitCoords: dropoffCoords,
                         preferPinSearch: true,
                       ),
-                      icon: const Icon(Icons.place,
-                          color: Colors.amber, size: 15),
+                      icon:
+                          const Icon(Icons.place, color: Colors.amber, size: 15),
                       label: const Text(
                         'دبوس الخريطة',
                         style: TextStyle(
@@ -1176,7 +1200,7 @@ class _CourierScreenState extends State<CourierScreen> {
                           ),
                           subtitle: orderRef.isNotEmpty
                               ? Text(
-                                  'طلب #$orderRef',
+                                  'طلب ${formatUnifiedOrderCode(orderRef, isAdmin: false)}',
                                   style: const TextStyle(
                                     color: Colors.white54,
                                     fontSize: 11,
@@ -1690,6 +1714,8 @@ class _CourierScreenState extends State<CourierScreen> {
       itemBuilder: (context, index) {
         final order = ordersList[index] as Map;
         final orderId = order['id'].toString();
+        final courierOrderLabel =
+            formatUnifiedOrderCode(orderId, isAdmin: false);
         final customerAddress = order['address']?.toString() ?? '';
         final orderStatus = order['status']?.toString().trim() ?? '';
         final isUpdating = _updatingOrderIds.contains(orderId);
@@ -1742,7 +1768,7 @@ class _CourierScreenState extends State<CourierScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('طلب #$orderId',
+                      Text('طلب $courierOrderLabel',
                           style: const TextStyle(
                               color: Colors.amber,
                               fontWeight: FontWeight.bold,
@@ -1774,8 +1800,7 @@ class _CourierScreenState extends State<CourierScreen> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 6),
                               minimumSize: Size.zero,
-                              tapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 side: BorderSide(
