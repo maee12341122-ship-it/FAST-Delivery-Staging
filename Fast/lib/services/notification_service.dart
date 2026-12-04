@@ -27,6 +27,7 @@ class NotificationService {
   static String? currentUserRole;
   static String? activeUserPhone;
   static String? activeUserRole;
+  static String? activeRecipientId;
   static String? activeCourierName;
   static String? activeCourierId;
   static bool isAdminActive = false;
@@ -45,6 +46,7 @@ class NotificationService {
   static void setActiveContext({
     String? phone,
     String? role,
+    String? recipientId,
     String? courierName,
     String? courierId,
     bool? isAdmin,
@@ -54,6 +56,7 @@ class NotificationService {
       activeUserRole = role;
       currentUserRole = role;
     }
+    if (recipientId != null) activeRecipientId = recipientId;
     if (courierName != null) activeCourierName = courierName;
     if (courierId != null) activeCourierId = courierId;
     if (isAdmin != null) isAdminActive = isAdmin;
@@ -207,16 +210,40 @@ class NotificationService {
     return _syntheticNotificationCounter;
   }
 
-  static Future<void> showLocalNotification({
+  static Future<void> showLocalNotification([
+    String? positionalTitle,
+    String? positionalBody,
+    Map<String, dynamic>? positionalPayload,
+  ]) async {
+    await _showNotificationInternal(
+      title: positionalTitle,
+      body: positionalBody,
+      payload: positionalPayload,
+    );
+  }
+
+  static Future<void> showLocalNotificationNamed({
     String? title,
     String? body,
     Map<String, dynamic>? payload,
     String? dedupeKey,
-    String? positionalTitle,
-    String? positionalBody,
   }) async {
-    final resolvedTitle = (title ?? positionalTitle ?? 'تنبيه جديد 🔔').trim();
-    final resolvedBody = (body ?? positionalBody ?? '').trim();
+    await _showNotificationInternal(
+      title: title,
+      body: body,
+      payload: payload,
+      dedupeKey: dedupeKey,
+    );
+  }
+
+  static Future<void> _showNotificationInternal({
+    String? title,
+    String? body,
+    Map<String, dynamic>? payload,
+    String? dedupeKey,
+  }) async {
+    final resolvedTitle = (title ?? 'تنبيه جديد 🔔').trim();
+    final resolvedBody = (body ?? '').trim();
 
     if (!_isInitialized) {
       await initialize();
