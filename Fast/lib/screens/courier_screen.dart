@@ -59,7 +59,7 @@ class _CourierScreenState extends State<CourierScreen> {
   bool _isUpdatingAttendance = false;
 
   String get _todayKey {
-    final now = DateTime.now();
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
     final m = now.month.toString().padLeft(2, '0');
     final d = now.day.toString().padLeft(2, '0');
     return '${now.year}-$m-$d';
@@ -187,10 +187,11 @@ class _CourierScreenState extends State<CourierScreen> {
   }
 
   bool _isStoreCurrentlyOpen(AppState appState) {
-    return OrderTimeHelper.isWithinStoreHours(
-      appState.startHour,
-      appState.endHour,
-    );
+    return appState.isStoreOpen ||
+        OrderTimeHelper.isWithinStoreHours(
+          appState.startHour,
+          appState.endHour,
+        );
   }
 
   Future<void> _evaluateDailyAttendance(
@@ -220,14 +221,17 @@ class _CourierScreenState extends State<CourierScreen> {
     }
 
     final attendanceDate = (latestCourier['attendance_date'] ??
+            latestCourier['last_active_date'] ??
             latestCourier['active_date'] ??
             '')
         .toString()
         .trim();
     final isSameDay =
         attendanceDate.isNotEmpty && attendanceDate.startsWith(_todayKey);
-    final hasDbAttendanceFlag = latestCourier['is_available_today'] == true ||
-        latestCourier['is_checked_in'] == true;
+    final hasDbAttendanceFlag = latestCourier['is_present_today'] == true ||
+        latestCourier['is_available_today'] == true ||
+        latestCourier['is_checked_in'] == true ||
+        latestCourier['is_online'] == true;
 
     final shouldBeCheckedIn = isStoreOpen && isSameDay && hasDbAttendanceFlag;
 
@@ -268,11 +272,13 @@ class _CourierScreenState extends State<CourierScreen> {
         : (isBusy ? 'مشغول' : 'متاح');
 
     final payload = <String, dynamic>{
+      'is_present_today': turnOn,
       'is_available_today': turnOn,
       'is_checked_in': turnOn,
       'is_available': turnOn && !isBusy,
       'is_online': turnOn,
       'attendance_date': turnOn ? _todayKey : null,
+      'last_active_date': turnOn ? _todayKey : null,
       'status': statusValue,
     };
 
@@ -306,6 +312,11 @@ class _CourierScreenState extends State<CourierScreen> {
             .from('couriers')
             .update(payload)
             .eq('name', courier['name'].toString().trim());
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (appState.currentCourier != null) {
+        await prefs.setString(
+            'saved_courier_session', jsonEncode(appState.currentCourier));
       }
     } catch (e) {
       if (!silent) rethrow;
@@ -539,7 +550,13 @@ class _CourierScreenState extends State<CourierScreen> {
     final nextStatusLabel =
         !activeToday ? 'غير مداوم' : (isBusy ? 'مشغول' : 'متاح');
 
+    courier['is_present_today'] = activeToday;
+    courier['is_available_today'] = activeToday;
+    courier['is_checked_in'] = activeToday;
+    courier['is_online'] = activeToday;
     courier['is_available'] = activeToday && !isBusy;
+    courier['attendance_date'] = activeToday ? _todayKey : null;
+    courier['last_active_date'] = activeToday ? _todayKey : null;
     courier['status'] = nextStatusLabel;
 
     for (final c in appState.couriers) {
@@ -550,7 +567,13 @@ class _CourierScreenState extends State<CourierScreen> {
         if ((courierKey.isNotEmpty && cId == courierKey) ||
             (targetName.isNotEmpty &&
                 cName.toLowerCase() == targetName.toLowerCase())) {
+          c['is_present_today'] = activeToday;
+          c['is_available_today'] = activeToday;
+          c['is_checked_in'] = activeToday;
+          c['is_online'] = activeToday;
           c['is_available'] = activeToday && !isBusy;
+          c['attendance_date'] = activeToday ? _todayKey : null;
+          c['last_active_date'] = activeToday ? _todayKey : null;
           c['status'] = nextStatusLabel;
         }
       }
@@ -560,7 +583,16 @@ class _CourierScreenState extends State<CourierScreen> {
       unawaited(
         Supabase.instance.client
             .from('couriers')
-            .update({'status': nextStatusLabel})
+            .update({
+              'status': nextStatusLabel,
+              'is_present_today': activeToday,
+              'is_available_today': activeToday,
+              'is_checked_in': activeToday,
+              'is_online': activeToday,
+              'is_available': activeToday && !isBusy,
+              'attendance_date': activeToday ? _todayKey : null,
+              'last_active_date': activeToday ? _todayKey : null,
+            })
             .eq('id', courier['id'])
             .then((_) {}, onError: (_) {}),
       );
