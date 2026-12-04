@@ -8,8 +8,12 @@ import 'services/notification_service.dart';
 import 'providers/app_state.dart';
 import 'screens/splash_screen.dart';
 import 'screens/onboarding_screen.dart';
+import 'screens/home_screen.dart';
 import 'screens/order_tracking_screen.dart';
 import 'screens/chat_screen.dart';
+import 'screens/courier_screen.dart';
+import 'screens/admin_screen.dart';
+import 'screens/notifications_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -46,49 +50,191 @@ void main() async {
     String title,
     String body,
   ) {
-    final String rawOrderId =
-        (data['order_id'] ?? data['related_id'] ?? '').toString().trim();
+    final String rawOrderId = (data['order_id'] ??
+            data['orderId'] ??
+            data['related_id'] ??
+            '')
+        .toString()
+        .trim();
     final String? orderId = rawOrderId.isNotEmpty
         ? rawOrderId
         : _extractOrderIdFromNotification(title, body);
 
-    if (orderId != null && orderId.isNotEmpty) {
-      final String eventType = (data['type'] ?? data['event_type'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final String chatId =
-          (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
-      final bool isChatNotification = eventType == 'chat' ||
-          eventType == 'chat_message' ||
-          chatId.isNotEmpty ||
-          title.contains('رسالة جديدة');
+    final String eventType = (data['type'] ??
+            data['event_type'] ??
+            data['screen'] ??
+            data['route'] ??
+            data['target'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
 
-      if (isChatNotification) {
-        final String role = appState.isAdminLoggedIn
+    final String chatId =
+        (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
+
+    final String explicitRole =
+        (data['user_role'] ?? data['userRole'] ?? data['role'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+    final String resolvedRole = explicitRole.isNotEmpty
+        ? explicitRole
+        : (appState.isAdminLoggedIn
             ? 'admin'
-            : (appState.currentCourier != null ? 'courier' : 'customer');
-        final String targetChat =
-            (data['target_chat']?.toString().trim().isNotEmpty == true)
-                ? data['target_chat'].toString().trim()
-                : (role == 'courier' ? 'admin_courier' : 'unified_order_chat');
-        pushRouteSafely(
-          MaterialPageRoute(
-            builder: (context) => ChatScreen(
-              orderId: orderId,
-              userRole: role,
-              targetChat: targetChat,
-            ),
+            : (appState.currentCourier != null ? 'courier' : 'customer'));
+
+    final String combinedText = '$title $body'.toLowerCase();
+
+    final bool isChatNotification = eventType.contains('chat') ||
+        eventType.contains('message') ||
+        chatId.isNotEmpty ||
+        title.contains('رسالة جديدة') ||
+        body.contains('رسالة جديدة');
+
+    if (isChatNotification &&
+        ((orderId != null && orderId.isNotEmpty) || chatId.isNotEmpty)) {
+      final String targetChat =
+          (data['target_chat']?.toString().trim().isNotEmpty == true)
+              ? data['target_chat'].toString().trim()
+              : (resolvedRole == 'courier'
+                  ? 'admin_courier'
+                  : 'unified_order_chat');
+      pushRouteSafely(
+        MaterialPageRoute(
+          builder: (context) => ChatScreen(
+            orderId:
+                (orderId != null && orderId.isNotEmpty) ? orderId : chatId,
+            userRole: resolvedRole,
+            targetChat: targetChat,
           ),
+        ),
+      );
+      return;
+    }
+
+    final bool isPricingNotification = eventType.contains('pricing') ||
+        eventType.contains('price') ||
+        eventType.contains('quote') ||
+        combinedText.contains('تسعير') ||
+        combinedText.contains('سعر') ||
+        combinedText.contains('رسوم التوصيل');
+
+    final bool isCourierTarget = eventType.contains('courier') ||
+        eventType.contains('delivery') ||
+        resolvedRole == 'courier' ||
+        combinedText.contains('مندوب');
+
+    final bool isAdminTarget = eventType.contains('admin') ||
+        resolvedRole == 'admin' ||
+        combinedText.contains('مشرف') ||
+        combinedText.contains('إدارة');
+
+    final bool isTrackingNotification = eventType.contains('track') ||
+        eventType.contains('on_the_way') ||
+        eventType.contains('ontheway') ||
+        eventType.contains('arrived') ||
+        combinedText.contains('في الطريق') ||
+        combinedText.contains('وصل المندوب') ||
+        combinedText.contains('تتبع');
+
+    // 1. إشعار التسعير:
+    if (isPricingNotification) {
+      if (resolvedRole == 'admin') {
+        pushRouteSafely(
+          MaterialPageRoute(builder: (context) => const AdminScreen()),
         );
-      } else {
+        return;
+      }
+      if (resolvedRole == 'courier') {
+        pushRouteSafely(
+          MaterialPageRoute(builder: (context) => const CourierScreen()),
+        );
+        return;
+      }
+      // للعميل: التوجه إلى تبويب "طلباتي" في HomeScreen ليراجع ويوافق على التسعيرة
+      pushRouteSafely(
+        MaterialPageRoute(
+          builder: (context) => const HomeScreen(initialTabIndex: 2),
+        ),
+      );
+      return;
+    }
+
+    // 2. توجيه حسب الدور أو نوع الإشعار عند وجود رقم طلب:
+    if (orderId != null && orderId.isNotEmpty) {
+      if (isTrackingNotification) {
         pushRouteSafely(
           MaterialPageRoute(
             builder: (context) => OrderTrackingScreen(orderIdParam: orderId),
           ),
         );
+        return;
       }
+
+      if (resolvedRole == 'admin' || isAdminTarget) {
+        pushRouteSafely(
+          MaterialPageRoute(builder: (context) => const AdminScreen()),
+        );
+        return;
+      }
+
+      if (resolvedRole == 'courier' || isCourierTarget) {
+        pushRouteSafely(
+          MaterialPageRoute(builder: (context) => const CourierScreen()),
+        );
+        return;
+      }
+
+      // للعميل في إشعارات الطلبات/التحديثات العامة: يفتح "طلباتي" (تبويب 2)
+      pushRouteSafely(
+        MaterialPageRoute(
+          builder: (context) => const HomeScreen(initialTabIndex: 2),
+        ),
+      );
+      return;
     }
+
+    // 3. إذا لم يوجد رقم طلب ولكن الإشعار موجه لدور معين أو شاشة:
+    if (resolvedRole == 'admin' || isAdminTarget) {
+      pushRouteSafely(
+        MaterialPageRoute(builder: (context) => const AdminScreen()),
+      );
+      return;
+    }
+
+    if (resolvedRole == 'courier' || isCourierTarget) {
+      pushRouteSafely(
+        MaterialPageRoute(builder: (context) => const CourierScreen()),
+      );
+      return;
+    }
+
+    if (eventType.contains('orders') ||
+        eventType.contains('my_orders') ||
+        combinedText.contains('طلباتي')) {
+      pushRouteSafely(
+        MaterialPageRoute(
+          builder: (context) => const HomeScreen(initialTabIndex: 2),
+        ),
+      );
+      return;
+    }
+
+    if (eventType.contains('cart') || combinedText.contains('السلة')) {
+      pushRouteSafely(
+        MaterialPageRoute(
+          builder: (context) => const HomeScreen(initialTabIndex: 1),
+        ),
+      );
+      return;
+    }
+
+    // 4. أي إشعار آخر بدون رقم طلب يفتح شاشة الإشعارات:
+    pushRouteSafely(
+      MaterialPageRoute(builder: (context) => const NotificationsScreen()),
+    );
   }
 
   try {
