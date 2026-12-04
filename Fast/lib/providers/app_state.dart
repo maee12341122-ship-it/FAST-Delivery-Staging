@@ -1168,13 +1168,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // تسجيل الإشعارات القادمة من FCM أو الإشعارات الخارجية (مطلوب في main.dart)
+  // تسجيل الإشعارات القادمة من FCM أو الإشعارات الخارجية (يقبل كلا التسميتين data و extraData)
   void recordExternalPushNotification({
     required String title,
     required String body,
     String? type,
     String? orderId,
     String? chatId,
+    Map<String, dynamic>? data,
     Map<String, dynamic>? extraData,
     bool showSystemLocal = false,
   }) {
@@ -1182,18 +1183,19 @@ class AppState extends ChangeNotifier {
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final resolvedOrderId = (orderId ??
-            extraData?['order_id'] ??
-            extraData?['orderId'] ??
-            '')
-        .toString()
-        .trim();
-    final resolvedType = (type ??
-            extraData?['event_type'] ??
-            extraData?['type'] ??
-            'general')
-        .toString()
-        .trim();
+    final merged = <String, dynamic>{
+      if (extraData != null) ...extraData,
+      if (data != null) ...data,
+    };
+
+    final resolvedOrderId =
+        (orderId ?? merged['order_id'] ?? merged['orderId'] ?? '')
+            .toString()
+            .trim();
+    final resolvedType =
+        (type ?? merged['event_type'] ?? merged['type'] ?? 'general')
+            .toString()
+            .trim();
 
     if (resolvedType == 'chat_message' && _isChatCurrentlyOpen(resolvedOrderId)) {
       return;
@@ -1355,7 +1357,10 @@ class AppState extends ChangeNotifier {
   String? selectedCategory;
 
   bool isRestaurantOrder(Map order) {
-    final cat = (order['category'] ?? order['section'] ?? order['service_type'] ?? '')
+    final cat = (order['category'] ??
+            order['section'] ??
+            order['service_type'] ??
+            '')
         .toString()
         .trim()
         .toLowerCase();
@@ -3831,8 +3836,9 @@ class AppState extends ChangeNotifier {
       final cDate = (c['attendance_date'] ?? c['last_active_date'] ?? '')
           .toString()
           .trim();
-      final bool staleDate =
-          cDate.isNotEmpty && cDate.length >= 10 && cDate.substring(0, 10) != todayKey;
+      final bool staleDate = cDate.isNotEmpty &&
+          cDate.length >= 10 &&
+          cDate.substring(0, 10) != todayKey;
 
       if (dayChanged || staleDate || storeJustClosed) {
         final wasPresent = isCourierPresentToday(c);
@@ -5065,9 +5071,10 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  // إضافة طلب مخصص / خدمة إلى السلة (مطلوب في home_screen.dart)
+  // إضافة طلب مخصص / خدمة إلى السلة (يدعم customName و title و description)
   void addCustomOrderToCart({
-    required String title,
+    String? customName,
+    String? title,
     String description = '',
     double price = 0.0,
     int quantity = 1,
@@ -5076,10 +5083,11 @@ class AppState extends ChangeNotifier {
     String unit = '',
     String imageUrl = '',
   }) {
+    final resolvedTitle = (customName ?? title ?? 'طلب خاص').trim();
     final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
     addToCart(CartItemModel(
       id: id,
-      name: title.trim(),
+      name: resolvedTitle,
       description: description.trim(),
       price: price < 0 ? 0.0 : price,
       quantity: quantity < 1 ? 1 : quantity,
@@ -5102,8 +5110,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // تعديل كمية عنصر في السلة بقيمة دلتا أو كمية مطلقة (مطلوب في home_screen.dart)
-  void updateQuantity(String productId, int deltaOrQuantity, {bool isAbsolute = false}) {
+  void updateQuantity(
+    String productId,
+    int deltaOrQuantity, {
+    bool isAbsolute = false,
+  }) {
     final index = _cartItems.indexWhere((element) => element.id == productId);
     if (index < 0) return;
     final nextQty = isAbsolute
@@ -5474,6 +5485,7 @@ class AppState extends ChangeNotifier {
     String? itemsDesc,
     List<CartItemModel>? items,
     double? customTotal,
+    double? productsTotal,
     String? category,
     String? restaurantName,
     String? restaurantId,
@@ -5578,9 +5590,12 @@ class AppState extends ChangeNotifier {
       final bool isCourierPricedRequest =
           hasUnpricedKeyword || isPriceLaterByCategory;
 
+      final resolvedOverrideTotal = productsTotal ?? customTotal;
       final double productsAmount = isCourierPricedRequest
           ? 0.0
-          : (customTotal != null && customTotal > 0 ? customTotal : subtotal);
+          : (resolvedOverrideTotal != null && resolvedOverrideTotal > 0
+              ? resolvedOverrideTotal
+              : subtotal);
 
       final itemsSummary = <String>[
         if (itemLines.isNotEmpty) itemLines.join(' / '),
@@ -5991,16 +6006,30 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // اعتماد سعر المنتجات من المندوب (مطلوب في courier_screen.dart)
-  Future<void> courierSubmitProductsPrice({
-    required dynamic orderId,
-    required double productsPrice,
+  // اعتماد سعر المنتجات من المندوب (يدعم الوسيطين الموضعيين أو المسميين)
+  Future<void> courierSubmitProductsPrice([
+    dynamic positionalOrderId,
+    double? positionalProductsPrice,
+    {
+    dynamic orderId,
+    double? productsPrice,
     double? deliveryFeeAmount,
-  }) async {
-    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+  }
+  ]) async {
+    final resolvedOrderId = orderId ?? positionalOrderId;
+    final resolvedProductsPrice = productsPrice ?? positionalProductsPrice ?? 0.0;
+    if (resolvedOrderId == null) {
+      throw Exception('رقم الطلب غير محدد.');
+    }
+    final idx = orders
+        .indexWhere((o) => o['id'].toString() == resolvedOrderId.toString());
     final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
     final fee = deliveryFeeAmount ?? getOrderDeliveryFee(existing);
-    await setFinalOrderPricingByCourier(orderId, productsPrice, fee);
+    await setFinalOrderPricingByCourier(
+      resolvedOrderId,
+      resolvedProductsPrice,
+      fee,
+    );
   }
 
   Future<void> approveOrderPricingByCustomer(dynamic orderId) async {
@@ -6062,7 +6091,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // دوال توافقية لأسماء الاستدعاء في home_screen.dart و order_tracking_screen.dart
   Future<void> customerApprovePricing(dynamic orderId) =>
       approveOrderPricingByCustomer(orderId);
 
@@ -6363,8 +6391,7 @@ class AppState extends ChangeNotifier {
                 '')
             .toString()
             .trim();
-        final resolvedStore =
-            rawStore.isNotEmpty ? rawStore : 'متجر عام';
+        final resolvedStore = rawStore.isNotEmpty ? rawStore : 'متجر عام';
         final rawSubCat = (pMap['sub_category'] ??
                 pMap['subCategory'] ??
                 pMap['section_name'] ??
@@ -6561,7 +6588,6 @@ class AppState extends ChangeNotifier {
     await fetchProductsFromSupabase();
   }
 
-  // دوال توافقية لإدارة المنتجات في admin_products_screen.dart
   Future<void> upsertProduct(ProductModel product) async {
     final exists = _products.any((p) => p.id == product.id) &&
         int.tryParse(product.id) != null;
@@ -6937,7 +6963,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void markNotificationAsRead(String id) {
+  // يقبل إما Map للإشعار أو String للمعرّف مباشرة
+  void markNotificationAsRead(dynamic notifOrId) {
+    final id = notifOrId is Map
+        ? (notifOrId['id'] ?? '').toString()
+        : (notifOrId ?? '').toString();
+    if (id.isEmpty) return;
+
     final idx = notifications.indexWhere((n) => n['id'].toString() == id);
     if (idx != -1) {
       notifications[idx]['is_read'] = true;
