@@ -1168,6 +1168,49 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // تسجيل الإشعارات القادمة من FCM أو الإشعارات الخارجية (مطلوب في main.dart)
+  void recordExternalPushNotification({
+    required String title,
+    required String body,
+    String? type,
+    String? orderId,
+    String? chatId,
+    Map<String, dynamic>? extraData,
+    bool showSystemLocal = false,
+  }) {
+    final cleanTitle = title.trim();
+    final cleanBody = body.trim();
+    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
+
+    final resolvedOrderId = (orderId ??
+            extraData?['order_id'] ??
+            extraData?['orderId'] ??
+            '')
+        .toString()
+        .trim();
+    final resolvedType = (type ??
+            extraData?['event_type'] ??
+            extraData?['type'] ??
+            'general')
+        .toString()
+        .trim();
+
+    if (resolvedType == 'chat_message' && _isChatCurrentlyOpen(resolvedOrderId)) {
+      return;
+    }
+
+    _addNotificationToFeed(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      title: cleanTitle,
+      body: cleanBody,
+      type: resolvedType,
+      orderId: resolvedOrderId.isNotEmpty ? resolvedOrderId : null,
+      isRead: false,
+      createdAt: DateTime.now().toIso8601String(),
+      showSystemLocal: showSystemLocal,
+    );
+  }
+
   Future<void> fetchPopularStats() async {
     final Map<String, int> prodCounts = {};
     final Map<String, int> stCounts = {};
@@ -1310,6 +1353,32 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> categoriesList = [];
   List<Map<String, dynamic>> homeProjectsList = [];
   String? selectedCategory;
+
+  bool isRestaurantOrder(Map order) {
+    final cat = (order['category'] ?? order['section'] ?? order['service_type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (cat.contains('مطعم') ||
+        cat.contains('مطاعم') ||
+        cat.contains('restaurant') ||
+        cat.contains('مشروع منزلي') ||
+        cat.contains('مشاريع منزلية')) {
+      return true;
+    }
+    if (order['is_home_project'] == true) return true;
+    final restName = (order['restaurant_name'] ?? order['restaurantName'] ?? '')
+        .toString()
+        .trim();
+    if (restName.isNotEmpty && restName != 'متجر عام') {
+      return restaurantsList.any(
+        (r) =>
+            (r['name'] ?? '').toString().trim().toLowerCase() ==
+            restName.toLowerCase(),
+      );
+    }
+    return false;
+  }
 
   String _extractLogoUrl(Map<String, dynamic> row) {
     const candidateKeys = [
@@ -1739,12 +1808,10 @@ class AppState extends ChangeNotifier {
           if (!isSettled) {
             unsettledFees += fee;
           }
-        } else if (status == 'cancelled' || status != 'cancelledByCustomer') {
-          if (status == 'cancelled' || status == 'cancelledByCustomer') {
-            cancelled++;
-          } else {
-            pending++;
-          }
+        } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
+          cancelled++;
+        } else {
+          pending++;
         }
       }
 
@@ -4998,6 +5065,31 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  // إضافة طلب مخصص / خدمة إلى السلة (مطلوب في home_screen.dart)
+  void addCustomOrderToCart({
+    required String title,
+    String description = '',
+    double price = 0.0,
+    int quantity = 1,
+    String restaurantName = 'طلب خاص',
+    String restaurantId = '',
+    String unit = '',
+    String imageUrl = '',
+  }) {
+    final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    addToCart(CartItemModel(
+      id: id,
+      name: title.trim(),
+      description: description.trim(),
+      price: price < 0 ? 0.0 : price,
+      quantity: quantity < 1 ? 1 : quantity,
+      restaurantId: restaurantId.trim(),
+      restaurantName: restaurantName.trim(),
+      unit: unit.trim(),
+      imageUrl: imageUrl.trim(),
+    ));
+  }
+
   void updateCartQuantity(String productId, int quantity) {
     final index = _cartItems.indexWhere((element) => element.id == productId);
     if (index >= 0) {
@@ -5010,6 +5102,16 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // تعديل كمية عنصر في السلة بقيمة دلتا أو كمية مطلقة (مطلوب في home_screen.dart)
+  void updateQuantity(String productId, int deltaOrQuantity, {bool isAbsolute = false}) {
+    final index = _cartItems.indexWhere((element) => element.id == productId);
+    if (index < 0) return;
+    final nextQty = isAbsolute
+        ? deltaOrQuantity
+        : (_cartItems[index].quantity + deltaOrQuantity);
+    updateCartQuantity(productId, nextQty);
+  }
+
   void incrementProductQuantity(ProductModel product) {
     final index = _cartItems.indexWhere((item) => item.id == product.id);
     if (index >= 0) {
@@ -5018,10 +5120,12 @@ class AppState extends ChangeNotifier {
       _cartItems.add(CartItemModel(
         id: product.id,
         name: product.name,
+        description: product.description,
         price: product.price,
         quantity: 1,
         imageUrl: product.imageUrl,
         restaurantName: product.restaurantName,
+        unit: product.unit,
       ));
     }
     _safeNotifyListeners();
@@ -5367,6 +5471,7 @@ class AppState extends ChangeNotifier {
     required String phone,
     required String address,
     String? notes,
+    String? itemsDesc,
     List<CartItemModel>? items,
     double? customTotal,
     String? category,
@@ -5399,7 +5504,7 @@ class AppState extends ChangeNotifier {
 
     final itemsToUse = items ?? _cartItems;
     final hasItems = itemsToUse.isNotEmpty;
-    final cleanDesc = (notes ?? '').trim();
+    final cleanDesc = (notes ?? itemsDesc ?? '').trim();
 
     if (!hasItems && cleanDesc.isEmpty) {
       throw Exception('الرجاء إضافة منتجات للسلة أو كتابة تفاصيل الطلب.');
@@ -5886,6 +5991,18 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // اعتماد سعر المنتجات من المندوب (مطلوب في courier_screen.dart)
+  Future<void> courierSubmitProductsPrice({
+    required dynamic orderId,
+    required double productsPrice,
+    double? deliveryFeeAmount,
+  }) async {
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+    final fee = deliveryFeeAmount ?? getOrderDeliveryFee(existing);
+    await setFinalOrderPricingByCourier(orderId, productsPrice, fee);
+  }
+
   Future<void> approveOrderPricingByCustomer(dynamic orderId) async {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
@@ -5945,6 +6062,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // دوال توافقية لأسماء الاستدعاء في home_screen.dart و order_tracking_screen.dart
+  Future<void> customerApprovePricing(dynamic orderId) =>
+      approveOrderPricingByCustomer(orderId);
+
+  Future<void> customerConfirmOrder(dynamic orderId) =>
+      approveOrderPricingByCustomer(orderId);
+
   Future<void> rejectOrderPricingByCustomer(dynamic orderId) async {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
@@ -6000,6 +6124,9 @@ class AppState extends ChangeNotifier {
       ));
     }
   }
+
+  Future<void> customerCancelOrder(dynamic orderId) =>
+      rejectOrderPricingByCustomer(orderId);
 
   Future<void> acceptOrderByCourier(dynamic orderId, String courierName) async {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
@@ -6433,6 +6560,20 @@ class AppState extends ChangeNotifier {
         .timeout(_fastNetworkTimeout);
     await fetchProductsFromSupabase();
   }
+
+  // دوال توافقية لإدارة المنتجات في admin_products_screen.dart
+  Future<void> upsertProduct(ProductModel product) async {
+    final exists = _products.any((p) => p.id == product.id) &&
+        int.tryParse(product.id) != null;
+    if (exists) {
+      await updateProductInSupabase(product);
+    } else {
+      await addProductToSupabase(product);
+    }
+  }
+
+  Future<void> removeProduct(String productId) =>
+      deleteProductFromSupabase(productId);
 
   List<Map<String, dynamic>> notifications = [];
   int get unreadNotificationsCount =>
