@@ -122,8 +122,17 @@ class _HomeScreenState extends State<HomeScreen>
   Color _accent(AppState appState) =>
       appState.isDarkMode ? Colors.amber : const Color(0xFF0D47A1);
 
+  String _normalizeYemenDigits(String phone) {
+    var d = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (d.startsWith('00967') && d.length > 9) d = d.substring(5);
+    if (d.startsWith('967') && d.length > 9) d = d.substring(3);
+    if (d.startsWith('0') && d.length > 9) d = d.substring(1);
+    return d.trim();
+  }
+
   bool _isValidYemenMobileDigits(String digits) {
-    return RegExp(r'^(77|73|71|70)\d{7}$').hasMatch(digits);
+    final normalized = _normalizeYemenDigits(digits);
+    return RegExp(r'^(77|78|73|71|70)\d{7}$').hasMatch(normalized);
   }
 
   bool _isWasalliRouteText(String value) {
@@ -2648,7 +2657,7 @@ class _HomeScreenState extends State<HomeScreen>
                                         fontWeight: FontWeight.bold),
                                     validator: (val) {
                                       final t = (val ?? '').trim();
-                                      if (t.isEmpty || t.length < 3) {
+                                      if (t.isEmpty || t.length < 2) {
                                         return 'بيانات الاسم غير مكتملة في الحساب';
                                       }
                                       return null;
@@ -2681,10 +2690,7 @@ class _HomeScreenState extends State<HomeScreen>
                                         color: textColor,
                                         fontWeight: FontWeight.bold),
                                     validator: (val) {
-                                      final digitsOnly = (val ?? '')
-                                          .replaceAll(RegExp(r'[^0-9]'), '');
-                                      if (!_isValidYemenMobileDigits(
-                                          digitsOnly)) {
+                                      if (!_isValidYemenMobileDigits(val ?? '')) {
                                         return 'رقم الهاتف غير صالح أو غير موثق في الحساب';
                                       }
                                       return null;
@@ -2864,7 +2870,7 @@ class _HomeScreenState extends State<HomeScreen>
                                       if (addr.isEmpty) {
                                         return 'الرجاء إدخال العنوان التفصيلي';
                                       }
-                                      if (addr.length < 4) {
+                                      if (addr.length < 3) {
                                         return 'يرجى كتابة عنوان واضح ومفصل';
                                       }
                                       return null;
@@ -3192,22 +3198,31 @@ class _HomeScreenState extends State<HomeScreen>
                                                               lockedName)
                                                           .toString()
                                                           .trim();
-                                                  final verifiedPhone =
+                                                  final rawPhone =
                                                       (appState.userProfile?[
                                                                   'phone'] ??
                                                               lockedPhone)
                                                           .toString()
                                                           .trim();
-                                                  final cleanDigits =
-                                                      verifiedPhone.replaceAll(
-                                                          RegExp(r'[^0-9]'),
-                                                          '');
-                                                  if (verifiedName.length < 3 ||
+                                                  final verifiedPhone =
+                                                      _normalizeYemenDigits(
+                                                          rawPhone);
+                                                  if (verifiedName.length < 2 ||
                                                       !_isValidYemenMobileDigits(
-                                                          cleanDigits)) {
+                                                          verifiedPhone)) {
                                                     _showCleanSnackBar(
-                                                      context,
+                                                      this.context,
                                                       'تعذر إرسال الطلب: الاسم أو رقم الهاتف المسجل في الحساب غير صالح.',
+                                                      backgroundColor:
+                                                          Colors.redAccent,
+                                                    );
+                                                    return;
+                                                  }
+                                                  if (appState
+                                                      .cartItems.isEmpty) {
+                                                    _showCleanSnackBar(
+                                                      this.context,
+                                                      'السلة فارغة، أضف منتجات أولاً.',
                                                       backgroundColor:
                                                           Colors.redAccent,
                                                     );
@@ -3289,20 +3304,30 @@ class _HomeScreenState extends State<HomeScreen>
                                                           _selectedPaymentMethod,
                                                       paymentAccount: 'نقدي',
                                                     );
-                                                    if (!context.mounted) return;
+                                                    if (!mounted) return;
+                                                    if (appState
+                                                        .cartItems.isNotEmpty) {
+                                                      _showCleanSnackBar(
+                                                        this.context,
+                                                        'لم يتم اعتماد الطلب بعد، تأكد من اتصال الإنترنت وحاول مرة أخرى.',
+                                                        backgroundColor:
+                                                            Colors.orange,
+                                                      );
+                                                      return;
+                                                    }
                                                     if (Navigator.canPop(ctx)) {
                                                       Navigator.pop(ctx);
                                                     }
                                                     setState(() =>
                                                         _currentIndex = 2);
                                                     _showCleanSnackBar(
-                                                      context,
+                                                      this.context,
                                                       'تم إرسال الطلب بنجاح. رمز المتابعة: ${appState.lastOrderTrackingCode ?? '—'}',
                                                     );
                                                   } catch (e) {
-                                                    if (context.mounted) {
+                                                    if (mounted) {
                                                       _showCleanSnackBar(
-                                                        context,
+                                                        this.context,
                                                         'تعذر إرسال الطلب: ${e.toString().replaceAll('Exception: ', '')}',
                                                         backgroundColor:
                                                             Colors.redAccent,
@@ -3311,7 +3336,7 @@ class _HomeScreenState extends State<HomeScreen>
                                                   } finally {
                                                     _isSubmittingCheckout =
                                                         false;
-                                                    if (context.mounted) {
+                                                    if (ctx.mounted) {
                                                       setDialogState(() =>
                                                           isSubmittingOrder =
                                                               false);
