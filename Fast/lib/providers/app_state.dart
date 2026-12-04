@@ -165,6 +165,8 @@ class AppState extends ChangeNotifier {
   bool _isManualAuthInProgress = false;
   String? _activeCourierUsernameHint;
   dynamic _activeAdminRowId;
+  String? _lastAttendanceCheckDateKey;
+  bool? _lastAttendanceStoreOpenState;
   final List<String> _seenNotificationOrder = <String>[];
   final Set<String> _seenNotificationKeys = <String>{};
   final Map<String, DateTime> _recentDispatchTimestamps = <String, DateTime>{};
@@ -1011,6 +1013,7 @@ class AppState extends ChangeNotifier {
     _ordersResyncTimer?.cancel();
     _ordersResyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (_isDisposed || !isConnectedToInternet) return;
+      unawaited(resetExpiredCouriersAttendanceIfNeeded());
       unawaited(_silentRefreshOrders());
     });
   }
@@ -3403,6 +3406,7 @@ class AppState extends ChangeNotifier {
         row['timezone'].toString().trim().isNotEmpty) {
       storeTimezone = row['timezone'].toString().trim();
     }
+    unawaited(resetExpiredCouriersAttendanceIfNeeded());
   }
 
   Future<void> fetchStoreSettings() async {
@@ -3437,6 +3441,7 @@ class AppState extends ChangeNotifier {
         }
       }
 
+      unawaited(resetExpiredCouriersAttendanceIfNeeded());
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في الإعدادات: $e');
@@ -3464,6 +3469,7 @@ class AppState extends ChangeNotifier {
           if (data.first['end_hour'] != null) {
             endHour = _parseHourFromTimeValue(data.first['end_hour'], endHour);
           }
+          unawaited(resetExpiredCouriersAttendanceIfNeeded());
           _safeNotifyListeners();
         }
       });
@@ -3546,6 +3552,7 @@ class AppState extends ChangeNotifier {
   Future<void> updateStoreHours(int start, int end) async {
     startHour = start;
     endHour = end;
+    await resetExpiredCouriersAttendanceIfNeeded();
     _safeNotifyListeners();
     try {
       await _persistStoreSettingsToBackendOrSchema(start: start, end: end);
@@ -3571,6 +3578,7 @@ class AppState extends ChangeNotifier {
       end: endHour,
       fee: deliveryFee,
     );
+    await resetExpiredCouriersAttendanceIfNeeded();
     _safeNotifyListeners();
   }
 
@@ -3585,6 +3593,230 @@ class AppState extends ChangeNotifier {
       return currentHour >= startHour || currentHour < endHour;
     }
     return false;
+  }
+
+  // =========================================================================
+  // نظام الحضور اليومي للمندوب والإغلاق التلقائي
+  // =========================================================================
+
+  String _adenDateKey([DateTime? dt]) {
+    final aden = (dt ?? DateTime.now()).toUtc().add(const Duration(hours: 3));
+    final y = aden.year.toString().padLeft(4, '0');
+    final m = aden.month.toString().padLeft(2, '0');
+    final d = aden.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  bool isCourierPresentToday(Map<String, dynamic> courier) {
+    final status = (courier['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'disabled') return false;
+
+    final todayKey = _adenDateKey();
+    final attendanceDate = (courier['attendance_date'] ??
+            courier['last_active_date'] ??
+            '')
+        .toString()
+        .trim();
+
+    if (attendanceDate.isNotEmpty && attendanceDate.length >= 10) {
+      if (attendanceDate.substring(0, 10) != todayKey) {
+        return false;
+      }
+    }
+
+    if (courier.containsKey('is_present_today')) {
+      return LocalStorageService._parseBool(
+        courier['is_present_today'],
+        fallback: false,
+      );
+    }
+
+    return status == 'available' ||
+        status == 'present' ||
+        status == 'active' ||
+        courier['is_logged_in'] == true;
+  }
+
+  Future<void> setCourierDailyAttendance({
+    required String courierId,
+    required bool present,
+  }) async {
+    final cleanId = courierId.trim();
+    if (cleanId.isEmpty) return;
+
+    final todayKey = _adenDateKey();
+    final newStatus = present ? 'available' : 'busy';
+
+    for (final c in couriers) {
+      if (c['id'].toString().trim() == cleanId) {
+        c['is_present_today'] = present;
+        c['attendance_date'] = present ? todayKey : '';
+        c['last_active_date'] = present ? todayKey : '';
+        c['status'] = newStatus;
+      }
+    }
+
+    if (currentCourier != null &&
+        currentCourier!['id'].toString().trim() == cleanId) {
+      currentCourier = {
+        ...currentCourier!,
+        'is_present_today': present,
+        'attendance_date': present ? todayKey : '',
+        'last_active_date': present ? todayKey : '',
+        'status': newStatus,
+      };
+      unawaited(_persistCourierSessionToPrefs(currentCourier!));
+    }
+
+    _safeNotifyListeners();
+
+    try {
+      await supabase
+          .from('couriers')
+          .update({
+            'status': newStatus,
+            'is_present_today': present,
+            'attendance_date': present ? todayKey : null,
+            'last_active_date': present ? todayKey : null,
+          })
+          .eq('id', cleanId)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      try {
+        await supabase
+            .from('couriers')
+            .update({
+              'status': newStatus,
+              'is_present_today': present,
+              'attendance_date': present ? todayKey : null,
+            })
+            .eq('id', cleanId)
+            .timeout(_fastNetworkTimeout);
+      } catch (__) {
+        try {
+          await supabase
+              .from('couriers')
+              .update({'status': newStatus})
+              .eq('id', cleanId)
+              .timeout(_fastNetworkTimeout);
+        } catch (e) {
+          debugPrint('خطأ في تحديث حضور المندوب: $e');
+        }
+      }
+    }
+  }
+
+  Future<void> resetExpiredCouriersAttendanceIfNeeded() async {
+    final todayKey = _adenDateKey();
+    final storeOpenNow = isStoreOpen;
+
+    final bool dayChanged = _lastAttendanceCheckDateKey != null &&
+        _lastAttendanceCheckDateKey != todayKey;
+    final bool storeJustClosed =
+        _lastAttendanceStoreOpenState == true && !storeOpenNow;
+
+    _lastAttendanceCheckDateKey = todayKey;
+    _lastAttendanceStoreOpenState = storeOpenNow;
+
+    if (couriers.isEmpty && currentCourier == null) return;
+
+    bool anyChanged = false;
+    final idsToResetInDb = <String>[];
+
+    for (final c in couriers) {
+      final status = (c['status'] ?? '').toString().trim().toLowerCase();
+      if (status == 'disabled') continue;
+
+      final cDate = (c['attendance_date'] ?? c['last_active_date'] ?? '')
+          .toString()
+          .trim();
+      final bool staleDate =
+          cDate.isNotEmpty && cDate.length >= 10 && cDate.substring(0, 10) != todayKey;
+
+      if (dayChanged || staleDate || storeJustClosed) {
+        final wasPresent = isCourierPresentToday(c);
+        if (wasPresent || status == 'available' || staleDate) {
+          c['is_present_today'] = false;
+          c['attendance_date'] = '';
+          c['last_active_date'] = '';
+          c['status'] = 'busy';
+          anyChanged = true;
+          final idStr = (c['id'] ?? '').toString().trim();
+          if (idStr.isNotEmpty) {
+            idsToResetInDb.add(idStr);
+          }
+        }
+      }
+    }
+
+    if (currentCourier != null) {
+      final curStatus =
+          (currentCourier!['status'] ?? '').toString().trim().toLowerCase();
+      final curDate = (currentCourier!['attendance_date'] ??
+              currentCourier!['last_active_date'] ??
+              '')
+          .toString()
+          .trim();
+      final bool curStaleDate = curDate.isNotEmpty &&
+          curDate.length >= 10 &&
+          curDate.substring(0, 10) != todayKey;
+
+      if (curStatus != 'disabled' &&
+          (dayChanged || curStaleDate || storeJustClosed)) {
+        currentCourier = {
+          ...currentCourier!,
+          'is_present_today': false,
+          'attendance_date': '',
+          'last_active_date': '',
+          'status': 'busy',
+        };
+        anyChanged = true;
+        final curId = (currentCourier!['id'] ?? '').toString().trim();
+        if (curId.isNotEmpty && !idsToResetInDb.contains(curId)) {
+          idsToResetInDb.add(curId);
+        }
+        unawaited(_persistCourierSessionToPrefs(currentCourier!));
+      }
+    }
+
+    if (anyChanged) {
+      _safeNotifyListeners();
+    }
+
+    for (final idStr in idsToResetInDb) {
+      try {
+        await supabase
+            .from('couriers')
+            .update({
+              'status': 'busy',
+              'is_present_today': false,
+              'attendance_date': null,
+              'last_active_date': null,
+            })
+            .eq('id', idStr)
+            .timeout(_fastNetworkTimeout);
+      } catch (_) {
+        try {
+          await supabase
+              .from('couriers')
+              .update({
+                'status': 'busy',
+                'is_present_today': false,
+                'attendance_date': null,
+              })
+              .eq('id', idStr)
+              .timeout(_fastNetworkTimeout);
+        } catch (__) {
+          try {
+            await supabase
+                .from('couriers')
+                .update({'status': 'busy'})
+                .eq('id', idStr)
+                .timeout(_fastNetworkTimeout);
+          } catch (_) {}
+        }
+      }
+    }
   }
 
   bool isAdminLoggedIn = false;
@@ -4173,6 +4405,7 @@ class AppState extends ChangeNotifier {
           ...Map<String, dynamic>.from(row),
           'is_logged_in': true,
         };
+        await resetExpiredCouriersAttendanceIfNeeded();
         _syncNotificationServiceContext();
         unawaited(_persistCourierSessionToPrefs(currentCourier!));
         unawaited(syncFcmTokenForCurrentUsers());
@@ -4274,12 +4507,13 @@ class AppState extends ChangeNotifier {
     try {
       final response = await supabase
           .from('couriers')
-          .select('id, name, phone, username, status, is_logged_in, auth_user_id, fcm_token')
+          .select()
           .timeout(_fastNetworkTimeout);
       couriers = List<Map<String, dynamic>>.from(response);
       if (currentCourier == null && supabase.auth.currentUser != null) {
         await _loadCourierSession(usernameInput: _activeCourierUsernameHint);
       }
+      await resetExpiredCouriersAttendanceIfNeeded();
       unawaited(fetchCourierAverages());
       _safeNotifyListeners();
     } catch (e) {
@@ -4553,6 +4787,7 @@ class AppState extends ChangeNotifier {
         ...Map<String, dynamic>.from(row),
         'is_logged_in': true,
       };
+      await resetExpiredCouriersAttendanceIfNeeded();
       _syncNotificationServiceContext();
       unawaited(_persistCourierSessionToPrefs(currentCourier!));
       await _loadSavedNotificationsForCurrentRole();
@@ -4767,10 +5002,23 @@ class AppState extends ChangeNotifier {
     }
     final courier = await supabase
         .from('couriers')
-        .select('id, name, fcm_token')
+        .select()
         .eq('id', courierId)
         .single()
         .timeout(_fastNetworkTimeout);
+
+    final courierMap = Map<String, dynamic>.from(courier);
+    if (!isStoreOpen) {
+      throw Exception('المتجر مغلق حالياً، لا يمكن إسناد الطلبات.');
+    }
+    if (!isCourierPresentToday(courierMap)) {
+      final cName = (courierMap['name'] ?? '').toString().trim();
+      throw Exception(
+        cName.isNotEmpty
+            ? 'المندوب ($cName) غير مداوم اليوم.'
+            : 'المندوب غير مداوم اليوم.',
+      );
+    }
 
     final currentOrder = orders.firstWhere(
       (o) => o['id'].toString() == orderId,
@@ -5835,32 +6083,48 @@ class AppState extends ChangeNotifier {
         throw Exception('معرف الطلب غير صالح.');
       }
 
+      if (!isStoreOpen) {
+        throw Exception('المتجر مغلق حالياً، لا يمكن إسناد الطلبات.');
+      }
+
       final double cleanFee = fee > 0 ? fee : 0.0;
       final cleanCourierName =
           courierName.trim().isEmpty ? 'مندوب عام' : courierName.trim();
 
-      String? matchedCourierId;
+      Map<String, dynamic>? matchedCourierRow;
       for (final c in couriers) {
         if ((c['name'] ?? '').toString().trim().toLowerCase() ==
             cleanCourierName.toLowerCase()) {
-          matchedCourierId = c['id']?.toString().trim();
+          matchedCourierRow = c;
           break;
         }
       }
+
+      String? matchedCourierId = matchedCourierRow?['id']?.toString().trim();
+
       if ((matchedCourierId == null || matchedCourierId.isEmpty) &&
           cleanCourierName != 'مندوب عام') {
         try {
           final cRow = await supabase
               .from('couriers')
-              .select('id')
+              .select()
               .ilike('name', cleanCourierName)
               .limit(1)
               .maybeSingle()
               .timeout(_fastNetworkTimeout);
-          if (cRow != null && cRow['id'] != null) {
-            matchedCourierId = cRow['id'].toString().trim();
+          if (cRow != null) {
+            matchedCourierRow = Map<String, dynamic>.from(cRow);
+            if (cRow['id'] != null) {
+              matchedCourierId = cRow['id'].toString().trim();
+            }
           }
         } catch (_) {}
+      }
+
+      if (cleanCourierName != 'مندوب عام' &&
+          matchedCourierRow != null &&
+          !isCourierPresentToday(matchedCourierRow)) {
+        throw Exception('المندوب ($cleanCourierName) غير مداوم اليوم.');
       }
 
       final existing = orders.firstWhere(
