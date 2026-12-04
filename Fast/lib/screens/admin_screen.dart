@@ -11,6 +11,32 @@ import 'admin/admin_products_screen.dart';
 import 'admin/admin_reports_screen.dart';
 import 'home_screen.dart';
 
+String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
+  final cleanId = (rawOrderId ?? '').toString().trim();
+  if (cleanId.isEmpty) return 'طلب';
+
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  int hash = 2166136261;
+  for (final codeUnit in cleanId.codeUnits) {
+    hash ^= codeUnit;
+    hash = (hash * 16777619) & 0x7fffffff;
+  }
+
+  final buf = StringBuffer();
+  int current = hash;
+  for (int i = 0; i < 4; i++) {
+    buf.write(chars[current % chars.length]);
+    current ~/= chars.length;
+    if (current == 0) current = hash + (i + 1) * 31;
+  }
+
+  final unifiedCode = buf.toString();
+  if (isAdmin) {
+    return '#$unifiedCode (#$cleanId)';
+  }
+  return '#$unifiedCode';
+}
+
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
 
@@ -113,7 +139,6 @@ class _AdminScreenState extends State<AdminScreen>
     super.dispose();
   }
 
-  /// التحقق الموحد عبر AppState لمعرفة ما إذا كان الطلب يحتوي على أصناف غير مسعّرة
   bool _isCourierPricedCategoryOrder(AppState appState, Map order) {
     return appState.orderHasUnpricedItems(order);
   }
@@ -262,8 +287,6 @@ class _AdminScreenState extends State<AdminScreen>
       MaterialPageRoute(builder: (_) => const NotificationsScreen()),
     );
   }
-
-  // ==================== إدارة البنرات الترويجية ====================
 
   void _showAddOrEditBannerDialog(
     BuildContext context,
@@ -715,7 +738,7 @@ class _AdminScreenState extends State<AdminScreen>
                           ),
                           subtitle: orderRef.isNotEmpty
                               ? Text(
-                                  'طلب #$orderRef',
+                                  'طلب ${formatUnifiedOrderCode(orderRef, isAdmin: true)}',
                                   style: const TextStyle(
                                     color: Colors.white54,
                                     fontSize: 11,
@@ -1761,6 +1784,7 @@ class _AdminScreenState extends State<AdminScreen>
         itemBuilder: (context, index) {
           final order = ordersList[index];
           final orderId = order['id'].toString();
+          final adminOrderLabel = formatUnifiedOrderCode(orderId, isAdmin: true);
           final intOrderId = int.tryParse(orderId);
           final rawStatus = order['status']?.toString().trim() ?? '';
           final arabicStatus = _getArabicStatus(appState, rawStatus);
@@ -1844,11 +1868,11 @@ class _AdminScreenState extends State<AdminScreen>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('طلب #$orderId',
+                        Text('طلب $adminOrderLabel',
                             style: const TextStyle(
                                 color: Colors.amber,
                                 fontWeight: FontWeight.bold,
-                                fontSize: 16)),
+                                fontSize: 15)),
                         Row(
                           children: [
                             IconButton(
@@ -1878,7 +1902,7 @@ class _AdminScreenState extends State<AdminScreen>
                                         ],
                                       ),
                                       content: Text(
-                                          'هل تريد الحذف حقاً للطلب #$orderId؟\n(لن يمكنك التراجع عن هذا الإجراء بعد الحذف).',
+                                          'هل تريد الحذف حقاً للطلب $adminOrderLabel؟\n(لن يمكنك التراجع عن هذا الإجراء بعد الحذف).',
                                           style: const TextStyle(
                                               color: Colors.white70,
                                               fontSize: 13)),
@@ -1909,7 +1933,7 @@ class _AdminScreenState extends State<AdminScreen>
                                                     .showSnackBar(
                                                   SnackBar(
                                                       content: Text(
-                                                          'تم حذف الطلب #$orderId بنجاح ✅'),
+                                                          'تم حذف الطلب $adminOrderLabel بنجاح ✅'),
                                                       backgroundColor:
                                                           Colors.green),
                                                 );
