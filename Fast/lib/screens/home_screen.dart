@@ -27,6 +27,32 @@ import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
 
+String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
+  final cleanId = (rawOrderId ?? '').toString().trim();
+  if (cleanId.isEmpty) return 'طلب';
+
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  int hash = 2166136261;
+  for (final codeUnit in cleanId.codeUnits) {
+    hash ^= codeUnit;
+    hash = (hash * 16777619) & 0x7fffffff;
+  }
+
+  final buf = StringBuffer();
+  int current = hash;
+  for (int i = 0; i < 4; i++) {
+    buf.write(chars[current % chars.length]);
+    current ~/= chars.length;
+    if (current == 0) current = hash + (i + 1) * 31;
+  }
+
+  final unifiedCode = buf.toString();
+  if (isAdmin) {
+    return '#$unifiedCode (#$cleanId)';
+  }
+  return '#$unifiedCode';
+}
+
 /// يمثل صف إدخال فردي داخل قائمة الأصناف التسلسلية (اسم الصنف + وصف/توضيح اختياري)
 class _MultiItemDraftEntry {
   final TextEditingController nameController;
@@ -108,6 +134,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   AppState? _observedAppState;
   bool _postFrameSyncScheduled = false;
+  String _lastSyncedProfileSignature = '';
 
   static const String _supportPhoneDisplay = '775145534';
   static const String _supportPhoneIntl = '967775145534';
@@ -118,6 +145,54 @@ class _HomeScreenState extends State<HomeScreen>
     'فلاورز',
     'دار التحف والهدايا',
     'قصر التحف والهدايا',
+  ];
+
+  static const List<Map<String, String>> _categoriesConfig = [
+    {
+      'title': 'الكل',
+      'image': 'https://images.unsplash.com/photo-1513104890138-7c749659a591',
+      'category': 'الكل'
+    },
+    {
+      'title': 'المطاعم',
+      'image': 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5',
+      'category': 'المطاعم'
+    },
+    {
+      'title': 'البقالات',
+      'image': 'https://images.unsplash.com/photo-1542838132-92c53300491e',
+      'category': 'البقالات'
+    },
+    {
+      'title': 'مشاريع منزلية',
+      'image': 'https://images.unsplash.com/photo-1556910103-1c02745aae4d',
+      'category': 'مشاريع منزلية'
+    },
+    {
+      'title': 'الحلويات',
+      'image': 'https://images.unsplash.com/photo-1551024709-8f23befc6f87',
+      'category': 'حلويات ومعجنات'
+    },
+    {
+      'title': 'خضروات',
+      'image': 'https://images.unsplash.com/photo-1610348725531-843dff563e2c',
+      'category': 'الخضار والفواكه'
+    },
+    {
+      'title': 'الصيدلية',
+      'image': 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae',
+      'category': 'الصيدلية الآمنة'
+    },
+    {
+      'title': 'هدايا واكسسوارات',
+      'image': 'https://images.unsplash.com/photo-1513519245088-0e12902e5a38',
+      'category': 'هدايا واكسسوارات'
+    },
+    {
+      'title': 'أخرى',
+      'image': 'https://images.unsplash.com/photo-1526367460882-16d124185750',
+      'category': 'طلبات أخرى'
+    },
   ];
 
   Color _accent(AppState appState) =>
@@ -163,7 +238,6 @@ class _HomeScreenState extends State<HomeScreen>
     return null;
   }
 
-  /// استخراج الإحداثيات من خريطة بيانات العميل أو العنوان المحفوظ
   LatLng? _extractSavedCustomerLatLng(AppState appState) {
     final profile = appState.userProfile;
     if (profile != null) {
@@ -216,7 +290,6 @@ class _HomeScreenState extends State<HomeScreen>
     return _parseLatLngFromText(_addressDescriptionController.text);
   }
 
-  /// استخراج النص الكامل لعنوان العميل المحفوظ مسبقاً
   String _extractSavedCustomerAddressText(AppState appState) {
     final profile = appState.userProfile;
     if (profile != null) {
@@ -251,16 +324,26 @@ class _HomeScreenState extends State<HomeScreen>
   void _syncLockedProfileControllers(AppState appState,
       {bool forceRefreshAddress = false}) {
     final profile = appState.userProfile;
+    final sig = profile == null
+        ? ''
+        : '${profile['id']}|${profile['name']}|${profile['phone']}|${profile['address']}|${profile['latitude']}|${profile['longitude']}';
+    if (!forceRefreshAddress && sig == _lastSyncedProfileSignature) return;
+    _lastSyncedProfileSignature = sig;
+
     if (profile != null) {
-      _nameController.text = (profile['name'] ?? '').toString().trim();
-      _phoneController.text = (profile['phone'] ?? '').toString().trim();
+      final newName = (profile['name'] ?? '').toString().trim();
+      final newPhone = (profile['phone'] ?? '').toString().trim();
+      if (_nameController.text != newName) _nameController.text = newName;
+      if (_phoneController.text != newPhone) _phoneController.text = newPhone;
     }
 
     final savedAddress = _extractSavedCustomerAddressText(appState);
     if ((forceRefreshAddress ||
             _addressDescriptionController.text.trim().isEmpty) &&
         savedAddress.isNotEmpty) {
-      _addressDescriptionController.text = savedAddress;
+      if (_addressDescriptionController.text != savedAddress) {
+        _addressDescriptionController.text = savedAddress;
+      }
     }
 
     final savedLatLng = _extractSavedCustomerLatLng(appState);
@@ -269,19 +352,42 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  bool _isStoreClosedNow(AppState appState) {
-    if (!appState.isStoreOpen) return true;
-
-    final int nowHour = DateTime.now().hour;
-    final int start = appState.startHour;
-    final int end = appState.endHour;
-    if (start != end) {
-      if (start < end) {
-        if (nowHour < start || nowHour >= end) return true;
-      } else {
-        if (nowHour < start && nowHour >= end) return true;
-      }
+  bool _isWithinWorkingHours(int nowHour, int startHour, int endHour) {
+    final start = ((startHour % 24) + 24) % 24;
+    final end = ((endHour % 24) + 24) % 24;
+    if (start == end) return true;
+    if (start < end) {
+      return nowHour >= start && nowHour < end;
+    } else {
+      // دوام يمتد عبر منتصف الليل (مثال: من 18 مساءً إلى 2 صباحاً)
+      return nowHour >= start || nowHour < end;
     }
+  }
+
+  bool _isStoreOpenStatus(Map<String, dynamic> store, AppState appState) {
+    if (store.containsKey('is_open') && store['is_open'] != null) {
+      final v = store['is_open'];
+      if (v is bool) return v;
+      final str = v.toString().trim().toLowerCase();
+      if (str == 'false' || str == '0' || str == 'closed') return false;
+      if (str == 'true' || str == '1' || str == 'open') return true;
+    }
+    if (store.containsKey('status') && store['status'] != null) {
+      final st = store['status'].toString().trim().toLowerCase();
+      if (st == 'closed' || st == 'مغلق') return false;
+      if (st == 'open' || st == 'مفتوح') return true;
+    }
+    return _isEffectiveStoreOpen(appState);
+  }
+
+  bool _isEffectiveStoreOpen(AppState appState) {
+    if (!appState.isStoreOpen) return false;
+    final int nowHour = DateTime.now().hour;
+    return _isWithinWorkingHours(nowHour, appState.startHour, appState.endHour);
+  }
+
+  bool _isStoreClosedNow(AppState appState) {
+    if (!_isEffectiveStoreOpen(appState)) return true;
 
     for (final item in appState.cartItems) {
       final storeName = item.restaurantId.trim().toLowerCase();
@@ -526,22 +632,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
     _multiItemEntries.first.nameController.clear();
     _multiItemEntries.first.detailsController.clear();
-  }
-
-  bool _isStoreOpenStatus(Map<String, dynamic> store, AppState appState) {
-    if (store.containsKey('is_open') && store['is_open'] != null) {
-      final v = store['is_open'];
-      if (v is bool) return v;
-      final str = v.toString().trim().toLowerCase();
-      if (str == 'false' || str == '0' || str == 'closed') return false;
-      if (str == 'true' || str == '1' || str == 'open') return true;
-    }
-    if (store.containsKey('status') && store['status'] != null) {
-      final st = store['status'].toString().trim().toLowerCase();
-      if (st == 'closed' || st == 'مغلق') return false;
-      if (st == 'open' || st == 'مفتوح') return true;
-    }
-    return appState.isStoreOpen;
   }
 
   Future<List<dynamic>> _fetchActivePromoBanners() async {
@@ -1196,8 +1286,10 @@ class _HomeScreenState extends State<HomeScreen>
         ?.toString()
         .trim();
 
-    final String explicitRole =
-        (payload['user_role'] ?? payload['userRole'] ?? '').toString().trim().toLowerCase();
+    final String explicitRole = (payload['user_role'] ?? payload['userRole'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     final String resolvedRole = explicitRole.isNotEmpty
         ? explicitRole
         : (appState.isAdminLoggedIn
@@ -1215,7 +1307,9 @@ class _HomeScreenState extends State<HomeScreen>
             (chatId != null && chatId.isNotEmpty))) {
       final String targetChat = (payload['target_chat'] ??
               payload['targetChat'] ??
-              (resolvedRole == 'courier' ? 'admin_courier' : 'unified_order_chat'))
+              (resolvedRole == 'courier'
+                  ? 'admin_courier'
+                  : 'unified_order_chat'))
           .toString()
           .trim();
       Navigator.push(
@@ -1318,7 +1412,8 @@ class _HomeScreenState extends State<HomeScreen>
         PageRouteBuilder(
           pageBuilder: (context, animation, secondaryAnimation) =>
               const NotificationsScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          transitionsBuilder:
+              (context, animation, secondaryAnimation, child) {
             return FadeTransition(opacity: animation, child: child);
           },
         ),
@@ -1365,6 +1460,8 @@ class _HomeScreenState extends State<HomeScreen>
           !_shownPricingDialogs.contains(dialogKey)) {
         _shownPricingDialogs.add(dialogKey);
         _isPricingDialogShowing = true;
+        final formattedOrderCode =
+            formatUnifiedOrderCode(orderId, isAdmin: false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!context.mounted) {
             _isPricingDialogShowing = false;
@@ -1397,7 +1494,7 @@ class _HomeScreenState extends State<HomeScreen>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('طلب #$orderId',
+                    Text('طلب $formattedOrderCode',
                         style: TextStyle(
                             color: accent, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
@@ -3395,9 +3492,23 @@ class _HomeScreenState extends State<HomeScreen>
                                                     }
                                                     setState(() =>
                                                         _currentIndex = 2);
+                                                    final rawCreatedRef = appState
+                                                            .lastOrderTrackingCode ??
+                                                        (appState.customerOrders
+                                                                .isNotEmpty
+                                                            ? appState
+                                                                .customerOrders
+                                                                .first['id']
+                                                            : null);
+                                                    final formattedCreatedCode =
+                                                        rawCreatedRef != null
+                                                            ? formatUnifiedOrderCode(
+                                                                rawCreatedRef,
+                                                                isAdmin: false)
+                                                            : '—';
                                                     _showCleanSnackBar(
                                                       this.context,
-                                                      'تم إرسال الطلب بنجاح. رمز المتابعة: ${appState.lastOrderTrackingCode ?? '—'}',
+                                                      'تم إرسال الطلب بنجاح. رمز المتابعة: $formattedCreatedCode',
                                                     );
                                                   } catch (e) {
                                                     if (mounted) {
@@ -3539,6 +3650,8 @@ class _HomeScreenState extends State<HomeScreen>
                               height: 100,
                               width: 100,
                               fit: BoxFit.cover,
+                              memCacheWidth: 220,
+                              memCacheHeight: 220,
                               placeholder: (context, url) => Center(
                                   child: CircularProgressIndicator(
                                       color: accent)),
@@ -3875,7 +3988,19 @@ class _ShopTabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
+    final appState = Provider.of<AppState>(context, listen: false);
+    final isStoreOpen =
+        context.select<AppState, bool>((s) => state._isEffectiveStoreOpen(s));
+    final startHour = context.select<AppState, int>((s) => s.startHour);
+    final endHour = context.select<AppState, int>((s) => s.endHour);
+    final products =
+        context.select<AppState, List<ProductModel>>((s) => s.products);
+    final restaurantsList = context
+        .select<AppState, List<Map<String, dynamic>>>((s) => s.restaurantsList);
+    final homeProjectsList = context.select<AppState, List<Map<String, dynamic>>>(
+        (s) => s.homeProjectsList);
+    final userId =
+        context.select<AppState, String>((s) => s.userProfile?['id'] ?? 'guest');
 
     if (state.selectedCategory == 'طلبات أخرى') {
       return Padding(
@@ -3884,11 +4009,10 @@ class _ShopTabView extends StatelessWidget {
           controller: state._otherOrdersScrollController,
           physics: const BouncingScrollPhysics(),
           children: [
-            _buildStoreHoursStatusBar(appState),
-            _buildWasalliAndOtherOrdersRow(
-                context, appState, appState.userProfile?['id'] ?? 'guest'),
-            _buildCategoriesHorizontalList(appState),
-            _buildBreadcrumbBar(appState),
+            _buildStoreHoursStatusBar(isStoreOpen, startHour, endHour),
+            _buildWasalliAndOtherOrdersRow(context, appState, userId),
+            _buildCategoriesHorizontalList(),
+            _buildBreadcrumbBar(),
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(14),
@@ -3995,7 +4119,7 @@ class _ShopTabView extends StatelessWidget {
     if (isPharmacyDirect) {
       filteredProducts = const [];
     } else if (isCategoryWithShops && state.selectedRestaurantName != null) {
-      filteredProducts = appState.products.where((p) {
+      filteredProducts = products.where((p) {
         final pCat = p.category.trim().toLowerCase();
         final sCat = state.selectedCategory.trim().toLowerCase();
         final matchesCategory = state.selectedCategory == 'الكل' ||
@@ -4017,7 +4141,7 @@ class _ShopTabView extends StatelessWidget {
     } else if (!isCategoryWithShops ||
         state.selectedCategory == 'الكل' ||
         hasActiveSearch) {
-      filteredProducts = appState.products.where((p) {
+      filteredProducts = products.where((p) {
         if (state._isPharmacyCategory(p.category) && !hasActiveSearch) {
           return false;
         }
@@ -4054,15 +4178,14 @@ class _ShopTabView extends StatelessWidget {
         ),
         padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
         children: [
-          _buildStoreHoursStatusBar(appState),
+          _buildStoreHoursStatusBar(isStoreOpen, startHour, endHour),
           _buildIntegratedSearchBar(appState),
-          _buildDynamicPromoBanners(appState),
-          _buildWasalliAndOtherOrdersRow(
-              context, appState, appState.userProfile?['id'] ?? 'guest'),
-          _buildAdBannerWidget(appState),
-          _buildCategoriesHorizontalList(appState),
-          _buildBreadcrumbBar(appState),
-          if (state._isInitialFetching && appState.products.isEmpty) ...[
+          _buildDynamicPromoBanners(),
+          _buildWasalliAndOtherOrdersRow(context, appState, userId),
+          _buildAdBannerWidget(),
+          _buildCategoriesHorizontalList(),
+          _buildBreadcrumbBar(),
+          if (state._isInitialFetching && products.isEmpty) ...[
             _buildLoadingGridSkeleton(),
           ] else if (isPharmacyDirect) ...[
             _buildGiftOrPharmacyOrderForm(context, appState),
@@ -4071,7 +4194,8 @@ class _ShopTabView extends StatelessWidget {
               !hasActiveSearch) ...[
             if (state._isGroceryCategory(state.selectedCategory))
               _buildGiftOrPharmacyOrderForm(context, appState),
-            _buildStoresGridSection(appState),
+            _buildStoresGridSection(
+                appState, products, restaurantsList, homeProjectsList),
           ] else ...[
             if (isCategoryWithShops && state.selectedRestaurantName != null) ...[
               _buildSelectedStoreHeader(appState),
@@ -4101,10 +4225,9 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildStoreHoursStatusBar(AppState appState) {
-    final bool isOpen = appState.isStoreOpen;
+  Widget _buildStoreHoursStatusBar(bool isOpen, int startHour, int endHour) {
     final String hoursText =
-        '${state._formatHourLabel(appState.startHour)} - ${state._formatHourLabel(appState.endHour)}';
+        '${state._formatHourLabel(startHour)} - ${state._formatHourLabel(endHour)}';
     final Color statusColor = isOpen ? Colors.green : Colors.redAccent;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -4151,7 +4274,7 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildDynamicPromoBanners(AppState appState) {
+  Widget _buildDynamicPromoBanners() {
     return FutureBuilder<List<dynamic>>(
       future: state._promoBannersFuture,
       builder: (context, snapshot) {
@@ -4232,7 +4355,7 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildAdBannerWidget(AppState appState) {
+  Widget _buildAdBannerWidget() {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -4450,54 +4573,8 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildCategoriesHorizontalList(AppState appState) {
-    final categoriesList = [
-      {
-        'title': 'الكل',
-        'image': 'https://images.unsplash.com/photo-1513104890138-7c749659a591',
-        'category': 'الكل'
-      },
-      {
-        'title': 'المطاعم',
-        'image': 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5',
-        'category': 'المطاعم'
-      },
-      {
-        'title': 'البقالات',
-        'image': 'https://images.unsplash.com/photo-1542838132-92c53300491e',
-        'category': 'البقالات'
-      },
-      {
-        'title': 'مشاريع منزلية',
-        'image': 'https://images.unsplash.com/photo-1556910103-1c02745aae4d',
-        'category': 'مشاريع منزلية'
-      },
-      {
-        'title': 'الحلويات',
-        'image': 'https://images.unsplash.com/photo-1551024709-8f23befc6f87',
-        'category': 'حلويات ومعجنات'
-      },
-      {
-        'title': 'خضروات',
-        'image': 'https://images.unsplash.com/photo-1610348725531-843dff563e2c',
-        'category': 'الخضار والفواكه'
-      },
-      {
-        'title': 'الصيدلية',
-        'image': 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae',
-        'category': 'الصيدلية الآمنة'
-      },
-      {
-        'title': 'هدايا واكسسوارات',
-        'image': 'https://images.unsplash.com/photo-1513519245088-0e12902e5a38',
-        'category': 'هدايا واكسسوارات'
-      },
-      {
-        'title': 'أخرى',
-        'image': 'https://images.unsplash.com/photo-1526367460882-16d124185750',
-        'category': 'طلبات أخرى'
-      },
-    ];
+  Widget _buildCategoriesHorizontalList() {
+    const categoriesList = _HomeScreenState._categoriesConfig;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -4579,6 +4656,8 @@ class _ShopTabView extends StatelessWidget {
                             width: 34,
                             height: 34,
                             fit: BoxFit.cover,
+                            memCacheWidth: 120,
+                            memCacheHeight: 120,
                             errorWidget: (context, url, error) => Icon(
                               Icons.category_rounded,
                               color: accent,
@@ -4611,7 +4690,7 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildBreadcrumbBar(AppState appState) {
+  Widget _buildBreadcrumbBar() {
     if (state.selectedCategory == 'الكل' &&
         state.selectedRestaurantName == null) {
       return const SizedBox.shrink();
@@ -4732,7 +4811,7 @@ class _ShopTabView extends StatelessWidget {
   Widget _buildIntegratedSearchBar(AppState appState) {
     final matchingStores =
         state._findMatchingStores(appState, state._debouncedSearchQuery);
-    final searchScopes = [
+    const searchScopes = [
       {'key': 'all', 'label': 'الكل', 'icon': Icons.all_inclusive},
       {'key': 'products', 'label': 'المنتجات', 'icon': Icons.fastfood},
       {'key': 'stores', 'label': 'المتاجر', 'icon': Icons.storefront},
@@ -5021,7 +5100,6 @@ class _ShopTabView extends StatelessWidget {
     final isPharmacy = state._isPharmacyCategory(state.selectedCategory);
     final isGrocery = state._isGroceryCategory(state.selectedCategory);
     final isProduce = state._isProduceCategory(state.selectedCategory);
-    final isGift = state._isGiftCategory(state.selectedCategory);
     final sectionLabel = isPharmacy
         ? 'قسم الصيدلية'
         : (isGrocery
@@ -5199,8 +5277,8 @@ class _ShopTabView extends StatelessWidget {
                               ? 'الكمية أو الحجم أو الماركة (اختياري)...'
                               : (isProduce
                                   ? 'الوزن بالكيلو أو طازج/وسط (اختياري)...'
-                                  : isGift
-                                      ? 'اللون أو العبارة أو التغليف (اختياري)...'
+                                  : isPharmacy
+                                      ? ''
                                       : 'أي توضيح أو ملاحظة للمندوب (اختياري)...')),
                       prefixIcon:
                           Icon(Icons.description_outlined, color: accent),
@@ -5331,7 +5409,12 @@ class _ShopTabView extends StatelessWidget {
     );
   }
 
-  Widget _buildStoresGridSection(AppState appState) {
+  Widget _buildStoresGridSection(
+    AppState appState,
+    List<ProductModel> products,
+    List<Map<String, dynamic>> restaurantsList,
+    List<Map<String, dynamic>> homeProjectsList,
+  ) {
     final targetCat = state.selectedCategory.trim().toLowerCase();
     final isHomeProjCat = state._isHomeProjectCategory(targetCat);
     final isGiftCat = state._isGiftCategory(targetCat);
@@ -5372,18 +5455,18 @@ class _ShopTabView extends StatelessWidget {
       }
     }
 
-    for (final r in appState.restaurantsList) {
+    for (final r in restaurantsList) {
       final rCat = (r['category'] ?? r['type'] ?? '').toString();
       if (matchesTargetCategory(rCat)) {
         addOrEnrichStore(Map<String, dynamic>.from(r));
       }
     }
     if (isHomeProjCat) {
-      for (final hp in appState.homeProjectsList) {
+      for (final hp in homeProjectsList) {
         addOrEnrichStore(Map<String, dynamic>.from(hp));
       }
     }
-    for (final p in appState.products) {
+    for (final p in products) {
       if (matchesTargetCategory(p.category) &&
           p.restaurantName.trim().isNotEmpty) {
         addOrEnrichStore({
@@ -5759,6 +5842,8 @@ class _ShopTabView extends StatelessWidget {
                                       imageUrl: product.imageUrl,
                                       width: double.infinity,
                                       fit: BoxFit.cover,
+                                      memCacheWidth: 260,
+                                      memCacheHeight: 260,
                                       placeholder: (context, url) => Center(
                                           child: CircularProgressIndicator(
                                               color: accent, strokeWidth: 2)),
@@ -6015,9 +6100,13 @@ class _CartTabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
+    final appState = Provider.of<AppState>(context, listen: false);
+    final hasUser = context.select<AppState, bool>((s) => s.userProfile != null);
+    final cartItems =
+        context.select<AppState, List<CartItemModel>>((s) => s.cartItems);
+    final totalAmount = context.select<AppState, double>((s) => s.totalAmount);
 
-    if (appState.userProfile == null) {
+    if (!hasUser) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(20.0),
@@ -6067,7 +6156,7 @@ class _CartTabView extends StatelessWidget {
       );
     }
 
-    if (appState.cartItems.isEmpty) {
+    if (cartItems.isEmpty) {
       return EmptyStateWidget(
         icon: Icons.shopping_cart_outlined,
         title: 'سلة المشتريات فارغة!',
@@ -6092,9 +6181,9 @@ class _CartTabView extends StatelessWidget {
           Expanded(
             child: ListView.builder(
               physics: const BouncingScrollPhysics(),
-              itemCount: appState.cartItems.length,
+              itemCount: cartItems.length,
               itemBuilder: (context, index) {
-                final CartItemModel item = appState.cartItems[index];
+                final CartItemModel item = cartItems[index];
                 return Card(
                   color: cardBg,
                   margin: const EdgeInsets.symmetric(vertical: 6),
@@ -6173,7 +6262,7 @@ class _CartTabView extends StatelessWidget {
               Text('إجمالي السلة المجمعة:',
                   style:
                       TextStyle(color: textColor, fontWeight: FontWeight.bold)),
-              Text('${state._formatPrice(appState.totalAmount)} ر.ي',
+              Text('${state._formatPrice(totalAmount)} ر.ي',
                   style: TextStyle(
                       color: accent,
                       fontWeight: FontWeight.bold,
@@ -6200,7 +6289,7 @@ class _CartTabView extends StatelessWidget {
                         context, appState, cardBg, textColor);
                   },
             child: Text(
-                'الانتقال لتأكيد الطلب المجمع (${state._formatPrice(appState.totalAmount)} ر.ي)',
+                'الانتقال لتأكيد الطلب المجمع (${state._formatPrice(totalAmount)} ر.ي)',
                 style: TextStyle(
                     color: isDark ? Colors.black : Colors.white,
                     fontWeight: FontWeight.bold,
@@ -6296,6 +6385,8 @@ class _OrdersTabView extends StatelessWidget {
     final itemsText =
         (order['items_desc'] ?? order['items_description'] ?? '').toString();
     final intOrderId = int.tryParse(order['id']?.toString() ?? '') ?? 0;
+    final formattedOrderCode =
+        formatUnifiedOrderCode(order['id'], isAdmin: false);
     final courierName =
         (order['assigned_courier'] ?? order['courier_name'] ?? 'مندوب التوصيل')
             .toString();
@@ -6337,7 +6428,7 @@ class _OrdersTabView extends StatelessWidget {
                             Icon(Icons.inventory_2_rounded, color: accent),
                             const SizedBox(width: 8),
                             Text(
-                              'حالة الطلب #${order['id']}',
+                              'حالة الطلب $formattedOrderCode',
                               style: TextStyle(
                                 color: accent,
                                 fontWeight: FontWeight.bold,
@@ -6453,8 +6544,9 @@ class _OrdersTabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
-    final customerOrders = appState.customerOrders;
+    final appState = Provider.of<AppState>(context, listen: false);
+    final customerOrders =
+        context.select<AppState, List<dynamic>>((s) => s.customerOrders);
 
     return Column(
       children: [
@@ -6539,6 +6631,9 @@ class _OrdersTabView extends StatelessWidget {
                   itemCount: customerOrders.length,
                   itemBuilder: (context, index) {
                     final order = customerOrders[index];
+                    final rawOrderId = order['id']?.toString() ?? '';
+                    final formattedOrderCode =
+                        formatUnifiedOrderCode(rawOrderId, isAdmin: false);
                     final status = order['status']?.toString() ?? '';
                     final arabicStatus = _getArabicStatus(status);
                     final explanation = _getCustomerStatusExplanation(status);
@@ -6607,7 +6702,7 @@ class _OrdersTabView extends StatelessWidget {
                                 children: [
                                   Row(
                                     children: [
-                                      Text('طلب #${order['id']}',
+                                      Text('طلب $formattedOrderCode',
                                           style: TextStyle(
                                               color: accent,
                                               fontWeight: FontWeight.bold,
@@ -6628,7 +6723,7 @@ class _OrdersTabView extends StatelessWidget {
                                         onPressed: () {
                                           final invoiceText =
                                               '''فاتورة تطبيق FAST - تعز
-رقم الطلب: #${order['id']}
+رقم الطلب: $formattedOrderCode
 المنتجات: ${order['items_desc'] ?? order['items_description']}
 العنوان: $formattedAddress
 سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي
@@ -6965,12 +7060,13 @@ class _ProfileTabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
-    final profile = appState.userProfile;
-    final bool isAdmin = appState.isAdminLoggedIn ||
-        (profile != null && profile['is_admin'] == true);
-    final bool isCourier = appState.currentCourier != null ||
-        (profile != null && profile['is_courier'] == true);
+    final appState = Provider.of<AppState>(context, listen: false);
+    final profile =
+        context.select<AppState, Map<String, dynamic>?>((s) => s.userProfile);
+    final isAdmin = context.select<AppState, bool>((s) =>
+        s.isAdminLoggedIn || (s.userProfile?['is_admin'] == true));
+    final isCourier = context.select<AppState, bool>((s) =>
+        s.currentCourier != null || (s.userProfile?['is_courier'] == true));
 
     return ListView(
       physics: const BouncingScrollPhysics(),
