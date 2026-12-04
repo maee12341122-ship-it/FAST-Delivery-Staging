@@ -5600,7 +5600,9 @@ class AppState extends ChangeNotifier {
     double? longitude,
     String? notes,
   }) async {
-    if (_isCreatingOrder) return;
+    if (_isCreatingOrder) {
+      throw Exception('جاري إرسال طلبك الحالي، يرجى الانتظار قليلاً...');
+    }
     _isCreatingOrder = true;
 
     try {
@@ -5609,11 +5611,23 @@ class AppState extends ChangeNotifier {
             'عذراً، التطبيق مغلق حالياً (أوقات الدوام من $startHour:00 إلى $endHour:00). لا يمكن استقبال طلبات جديدة.');
       }
 
+      if (_cartItems.isEmpty) {
+        throw Exception('السلة فارغة، يرجى إضافة منتجات قبل تأكيد الطلب.');
+      }
+
       final normalizedPhone = _normalizePhone(phone);
+      if (normalizedPhone.isEmpty || normalizedPhone.length < 9) {
+        throw Exception('رقم الهاتف غير صالح، يرجى التحقق من بيانات حسابك.');
+      }
+
       final cleanName = customerName.trim().isNotEmpty
           ? customerName.trim()
           : (userProfile?['name']?.toString().trim() ?? 'عميل');
       final cleanAddress = address.trim();
+      if (cleanAddress.length < 3) {
+        throw Exception('الرجاء إدخال عنوان توصيل واضح ومفصل.');
+      }
+
       final extractedCoords = extractCoordinatesFromAddress(cleanAddress);
       final resolvedLat = latitude ?? extractedCoords?['latitude'];
       final resolvedLng = longitude ?? extractedCoords?['longitude'];
@@ -5624,11 +5638,11 @@ class AppState extends ChangeNotifier {
       if (_lastOrderFingerprint == fingerprint &&
           _lastOrderSentAt != null &&
           now.difference(_lastOrderSentAt!).inSeconds < 20) {
-        debugPrint('تم تجاهل طلب مكرر خلال أقل من 20 ثانية.');
-        return;
+        final remaining = 20 - now.difference(_lastOrderSentAt!).inSeconds;
+        throw Exception(
+          'تم إرسال نفس الطلب للتو، يرجى الانتظار $remaining ثانية قبل إعادة المحاولة.',
+        );
       }
-      _lastOrderFingerprint = fingerprint;
-      _lastOrderSentAt = now;
 
       final clientRequestKey =
           'req_${DateTime.now().microsecondsSinceEpoch}_$normalizedPhone';
@@ -5646,6 +5660,7 @@ class AppState extends ChangeNotifier {
 
       JsonMap order = {};
       var trackingCode = '';
+      String? lastBackendError;
 
       if (_hasConfiguredBackend) {
         try {
@@ -5660,7 +5675,7 @@ class AppState extends ChangeNotifier {
             paymentAccount: paymentAccount,
             clientRequestKey: clientRequestKey,
             token: _accessToken,
-          ).timeout(_fastNetworkTimeout);
+          ).timeout(const Duration(seconds: 25));
 
           if (responseData['order'] is Map) {
             order = Map<String, dynamic>.from(responseData['order']);
@@ -5671,6 +5686,7 @@ class AppState extends ChangeNotifier {
                 .trim();
           }
         } catch (e) {
+          lastBackendError = e.toString().replaceAll('Exception: ', '');
           debugPrint('تعذر إنشاء الطلب عبر Node.js، التحويل إلى Edge Function: $e');
         }
       }
@@ -5697,17 +5713,42 @@ class AppState extends ChangeNotifier {
           if (resolvedLng != null) 'longitude': resolvedLng,
         };
 
-        final edgeRes = await _invokeEdgeFunction('create-order', edgePayload);
-        if (edgeRes['order'] is Map) {
-          order = Map<String, dynamic>.from(edgeRes['order']);
-        } else {
-          order = Map<String, dynamic>.from(edgeRes);
+        try {
+          final edgeRes = await _invokeEdgeFunction(
+            'create-order',
+            edgePayload,
+            timeout: const Duration(seconds: 25),
+          );
+          if (edgeRes['order'] is Map) {
+            order = Map<String, dynamic>.from(edgeRes['order']);
+          } else if (edgeRes['id'] != null ||
+              edgeRes['tracking_code'] != null) {
+            order = Map<String, dynamic>.from(edgeRes);
+          }
+          trackingCode =
+              (edgeRes['tracking_code'] ?? order['tracking_code'] ?? '')
+                  .toString()
+                  .trim();
+        } catch (edgeErr) {
+          final cleanEdgeErr =
+              edgeErr.toString().replaceAll('Exception: ', '');
+          throw Exception(
+            cleanEdgeErr.isNotEmpty
+                ? cleanEdgeErr
+                : (lastBackendError ?? 'تعذر الاتصال بالخادم لإنشاء الطلب.'),
+          );
         }
-        trackingCode =
-            (edgeRes['tracking_code'] ?? order['tracking_code'] ?? '')
-                .toString()
-                .trim();
       }
+
+      if (order.isEmpty && trackingCode.isEmpty) {
+        throw Exception(
+          lastBackendError ??
+              'لم يستجب الخادم بتأكيد الطلب، يرجى التحقق من الإنترنت والمحاولة مرة أخرى.',
+        );
+      }
+
+      _lastOrderFingerprint = fingerprint;
+      _lastOrderSentAt = DateTime.now();
 
       final orderId = order['id'];
       final hasUnpriced = orderHasUnpricedItems(order) ||
