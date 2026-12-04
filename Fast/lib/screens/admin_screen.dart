@@ -6,6 +6,7 @@ import '../providers/app_state.dart';
 import 'order_time_helper.dart';
 import 'order_tracking_screen.dart';
 import 'chat_screen.dart';
+import 'notifications_screen.dart';
 import 'admin/admin_products_screen.dart';
 import 'admin/admin_reports_screen.dart';
 import 'home_screen.dart';
@@ -176,25 +177,90 @@ class _AdminScreenState extends State<AdminScreen>
     );
   }
 
+  String? _extractOrderIdFromText(String text) {
+    final match = RegExp(r'(?:طلب|#)\s*(\d+)').firstMatch(text);
+    return (match != null && match.groupCount >= 1) ? match.group(1) : null;
+  }
+
   void _handleAdminNotificationTap(
       BuildContext context, Map<String, dynamic> notification) {
-    final additionalData = notification['additionalData'];
-    final String? orderId = notification['order_id']?.toString() ??
-        notification['related_id']?.toString() ??
-        (additionalData is Map ? additionalData['order_id']?.toString() : null);
+    final Map<String, dynamic> nestedData = <String, dynamic>{};
+    for (final key in ['data', 'additionalData', 'payload']) {
+      if (notification[key] is Map) {
+        nestedData.addAll(Map<String, dynamic>.from(notification[key] as Map));
+      }
+    }
+    final Map<String, dynamic> merged = <String, dynamic>{
+      ...notification,
+      ...nestedData,
+    };
+
+    final String title = (merged['title'] ?? '').toString().trim();
+    final String body =
+        (merged['body'] ?? merged['message'] ?? '').toString().trim();
+    final String notifType = (merged['type'] ??
+            merged['event_type'] ??
+            merged['screen'] ??
+            merged['route'] ??
+            merged['target'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    final String? chatId = (merged['chat_id'] ??
+            merged['chatId'] ??
+            merged['room_id'] ??
+            merged['roomId'])
+        ?.toString()
+        .trim();
+
+    final String? orderId = (merged['order_id'] ??
+            merged['orderId'] ??
+            merged['related_id'] ??
+            _extractOrderIdFromText('$title $body'))
+        ?.toString()
+        .trim();
+
+    final bool isChat = notifType.contains('chat') ||
+        notifType.contains('message') ||
+        (chatId != null && chatId.isNotEmpty) ||
+        title.contains('رسالة جديدة') ||
+        body.contains('رسالة جديدة');
+
+    if (isChat &&
+        ((orderId != null && orderId.isNotEmpty) ||
+            (chatId != null && chatId.isNotEmpty))) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            orderId: (orderId != null && orderId.isNotEmpty) ? orderId : chatId!,
+            userRole: 'admin',
+            targetChat: (merged['target_chat']?.toString().trim().isNotEmpty ==
+                    true)
+                ? merged['target_chat'].toString().trim()
+                : 'unified_order_chat',
+          ),
+        ),
+      );
+      return;
+    }
 
     if (orderId != null && orderId.isNotEmpty) {
       Navigator.push(
         context,
         MaterialPageRoute(
-            builder: (context) => OrderTrackingScreen(orderIdParam: orderId)),
+          builder: (context) => OrderTrackingScreen(orderIdParam: orderId),
+        ),
       );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('هذا الإشعار غير مرتبط برقم طلب معين 📭')),
-      );
+      return;
     }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+    );
   }
 
   // ==================== إدارة البنرات الترويجية ====================
