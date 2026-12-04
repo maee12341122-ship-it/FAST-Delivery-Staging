@@ -154,28 +154,21 @@ class _AdminScreenState extends State<AdminScreen>
     return appState.getArabicStatus(status);
   }
 
-  bool _isCourierBusy(AppState appState, Map courier) {
-    final courierName = (courier['name'] ?? courier['full_name'] ?? '')
-        .toString()
-        .trim()
-        .toLowerCase();
-    final courierId = courier['id']?.toString().trim() ?? '';
+  String _resolveCourierStatus(AppState appState, Map courier) {
+    final isStoreOpen = appState.isStoreOpen ||
+        OrderTimeHelper.isWithinStoreHours(
+          appState.startHour,
+          appState.endHour,
+        );
+    if (!isStoreOpen) return 'غير مداوم';
+    return appState.resolveCourierEffectiveStatus(
+      Map<String, dynamic>.from(courier),
+      appState.orders,
+    );
+  }
 
-    return appState.orders.any((o) {
-      final assigned =
-          (o['assigned_courier'] ?? '').toString().trim().toLowerCase();
-      final nameField =
-          (o['courier_name'] ?? '').toString().trim().toLowerCase();
-      final matchesCourier = (courierName.isNotEmpty &&
-              (assigned == courierName || nameField == courierName)) ||
-          (courierId.isNotEmpty && assigned == courierId);
-      if (!matchesCourier) return false;
-      final status = o['status']?.toString().trim() ?? '';
-      return status == 'acceptedByCourier' ||
-          status == 'onTheWay' ||
-          status == 'arrivedToCustomer' ||
-          status == 'arrived';
-    });
+  bool _isCourierBusy(AppState appState, Map courier) {
+    return _resolveCourierStatus(appState, courier) == 'مشغول';
   }
 
   /// يتحقق مما إذا كان المندوب قد فعّل حضوره اليوم عبر AppState
@@ -187,7 +180,7 @@ class _AdminScreenState extends State<AdminScreen>
           appState.endHour,
         );
     if (!isStoreOpen) return false;
-    return appState.isCourierPresentToday(Map<String, dynamic>.from(courier));
+    return appState.isCourierCheckedInToday(Map<String, dynamic>.from(courier));
   }
 
   String _formatOrderItemsSummary(Map order) {
