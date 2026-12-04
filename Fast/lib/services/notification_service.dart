@@ -213,19 +213,21 @@ class NotificationService {
   static Future<void> showLocalNotification([
     String? positionalTitle,
     String? positionalBody,
-    Map<String, dynamic>? positionalPayload,
+    Object? payload,
+    String? dedupeKey,
   ]) async {
     await _showNotificationInternal(
       title: positionalTitle,
       body: positionalBody,
-      payload: positionalPayload,
+      payload: payload,
+      dedupeKey: dedupeKey,
     );
   }
 
   static Future<void> showLocalNotificationNamed({
     String? title,
     String? body,
-    Map<String, dynamic>? payload,
+    Object? payload,
     String? dedupeKey,
   }) async {
     await _showNotificationInternal(
@@ -239,7 +241,7 @@ class NotificationService {
   static Future<void> _showNotificationInternal({
     String? title,
     String? body,
-    Map<String, dynamic>? payload,
+    Object? payload,
     String? dedupeKey,
   }) async {
     final resolvedTitle = (title ?? 'تنبيه جديد 🔔').trim();
@@ -249,9 +251,29 @@ class NotificationService {
       await initialize();
     }
 
+    Map<String, dynamic>? payloadMap;
+    if (payload is Map) {
+      payloadMap = Map<String, dynamic>.from(payload);
+    } else if (payload is String && payload.trim().isNotEmpty) {
+      final rawText = payload.trim();
+      try {
+        final decoded = jsonDecode(rawText);
+        if (decoded is Map) {
+          payloadMap = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+      final maybeOrderId = _extractOrderIdFromText(rawText);
+      payloadMap = <String, dynamic>{
+        ...?payloadMap,
+        if (maybeOrderId != null && maybeOrderId.isNotEmpty)
+          'order_id': maybeOrderId,
+        'raw_payload': rawText,
+      };
+    }
+
     final resolvedDedupe = dedupeKey ??
-        payload?['dedupe_key']?.toString() ??
-        payload?['id']?.toString();
+        payloadMap?['dedupe_key']?.toString() ??
+        payloadMap?['id']?.toString();
     if (_isDuplicateKey(resolvedDedupe)) {
       return;
     }
@@ -259,7 +281,7 @@ class NotificationService {
     final Map<String, dynamic> normalizedPayload = <String, dynamic>{
       'title': resolvedTitle,
       'body': resolvedBody,
-      if (payload != null) ...payload,
+      if (payloadMap != null) ...payloadMap,
       if (resolvedDedupe != null && resolvedDedupe.isNotEmpty)
         'dedupe_key': resolvedDedupe,
     };
