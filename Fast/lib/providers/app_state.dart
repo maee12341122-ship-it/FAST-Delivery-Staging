@@ -3625,6 +3625,7 @@ class AppState extends ChangeNotifier {
     final todayKey = _adenDateKey();
     final attendanceDate = (courier['attendance_date'] ??
             courier['last_active_date'] ??
+            courier['active_date'] ??
             '')
         .toString()
         .trim();
@@ -3652,6 +3653,7 @@ class AppState extends ChangeNotifier {
         parseFlag(courier['is_available_today']) ??
         parseFlag(courier['is_checked_in']) ??
         parseFlag(courier['is_online']) ??
+        parseFlag(courier['available_today']) ??
         parseFlag(courier['is_available']);
 
     if (flag != null) {
@@ -4996,35 +4998,50 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  void addCustomOrderToCart({
-    required String customName,
-    required double estimatedPrice,
-  }) {
-    _cartItems.add(CartItemModel(
-      id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-      name: 'طلب خاص: $customName',
-      price: estimatedPrice,
-      quantity: 1,
-      restaurantId: 'خدمة الطلبات الخاصة',
-      imageUrl: '',
-    ));
-    _safeNotifyListeners();
-  }
-
-  void removeFromCart(String id) {
-    _cartItems.removeWhere((item) => item.id == id);
-    _safeNotifyListeners();
-  }
-
-  void updateQuantity(String id, int delta) {
-    final index = _cartItems.indexWhere((item) => item.id == id);
+  void updateCartQuantity(String productId, int quantity) {
+    final index = _cartItems.indexWhere((element) => element.id == productId);
     if (index >= 0) {
-      _cartItems[index].quantity += delta;
-      if (_cartItems[index].quantity <= 0) {
+      if (quantity <= 0) {
+        _cartItems.removeAt(index);
+      } else {
+        _cartItems[index].quantity = quantity;
+      }
+      _safeNotifyListeners();
+    }
+  }
+
+  void incrementProductQuantity(ProductModel product) {
+    final index = _cartItems.indexWhere((item) => item.id == product.id);
+    if (index >= 0) {
+      _cartItems[index].quantity += 1;
+    } else {
+      _cartItems.add(CartItemModel(
+        id: product.id,
+        name: product.name,
+        price: product.price,
+        quantity: 1,
+        imageUrl: product.imageUrl,
+        restaurantName: product.restaurantName,
+      ));
+    }
+    _safeNotifyListeners();
+  }
+
+  void decrementProductQuantity(ProductModel product) {
+    final index = _cartItems.indexWhere((item) => item.id == product.id);
+    if (index >= 0) {
+      if (_cartItems[index].quantity > 1) {
+        _cartItems[index].quantity -= 1;
+      } else {
         _cartItems.removeAt(index);
       }
       _safeNotifyListeners();
     }
+  }
+
+  void removeFromCart(String productId) {
+    _cartItems.removeWhere((element) => element.id == productId);
+    _safeNotifyListeners();
   }
 
   void clearCart() {
@@ -5033,198 +5050,1166 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  Future<void> updateOrderStatus(String id, String status) async {
-    final intId = int.tryParse(id);
-    if (intId == null) {
-      throw Exception('معرف الطلب غير صالح.');
+  void _sortOrders() {
+    orders.sort((a, b) {
+      final idA = int.tryParse(a['id'].toString()) ?? 0;
+      final idB = int.tryParse(b['id'].toString()) ?? 0;
+      return idB.compareTo(idA);
+    });
+  }
+
+  void _upsertOrderInList(Map rawOrder) {
+    final orderMap = _normalizeOrderFinancials(rawOrder);
+    final newId = orderMap['id'].toString();
+    final idx = orders.indexWhere((o) => o['id'].toString() == newId);
+    if (idx >= 0) {
+      orders[idx] = {
+        ...orders[idx],
+        ...orderMap,
+      };
+      orders[idx] = _normalizeOrderFinancials(orders[idx]);
+    } else {
+      orders.add(orderMap);
+    }
+    _sortOrders();
+  }
+
+  String _normalizePhone(String phone) {
+    var clean = phone.trim().replaceAll(RegExp(r'\s+'), '');
+    if (clean.startsWith('+967')) clean = clean.substring(4);
+    if (clean.startsWith('00967')) clean = clean.substring(5);
+    if (clean.startsWith('967')) clean = clean.substring(3);
+    if (clean.startsWith('0')) clean = clean.substring(1);
+    return clean;
+  }
+
+  bool _isOrderRelevantToCurrentCustomer(Map order) {
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return false;
+    final orderPhone = _normalizePhone(order['phone']?.toString() ?? '');
+    return orderPhone.isNotEmpty && orderPhone == myPhone;
+  }
+
+  bool _isOrderRelevantToCurrentCourier(Map order) {
+    if (currentCourier == null) return false;
+    final myName =
+        (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+    final assignedName = (order['assigned_courier'] ?? order['driver_name'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final assignedId =
+        (order['courier_id'] ?? '').toString().trim().toLowerCase();
+
+    final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
+        (myId.isNotEmpty && assignedId == myId);
+    if (matchesMe) return true;
+
+    final status = (order['status'] ?? '').toString().trim();
+    if ((status == 'approvedByCustomer' ||
+            status == 'waitingCourierApproval' ||
+            status == 'waiting_courier_approval') &&
+        assignedName.isEmpty &&
+        assignedId.isEmpty) {
+      return true;
     }
 
-    final cleanStatus = status.trim();
-    JsonMap updated = {};
+    return false;
+  }
+
+  void _notifyForOrderStatusTransition(Map order, {bool isNewInsert = false}) {
+    final orderMap = _normalizeOrderFinancials(order);
+    final orderId = orderMap['id']?.toString() ?? '';
+    if (orderId.isEmpty) return;
+
+    final status = orderMap['status']?.toString().trim() ?? '';
+    final deliveryFee = getOrderDeliveryFee(orderMap);
+    final productsPrice = getOrderProductsTotal(orderMap);
+    final grandTotal = getOrderGrandTotal(orderMap);
+    final hasUnpriced = orderHasUnpricedItems(orderMap);
+    final assignedCourier =
+        (orderMap['assigned_courier'] ?? orderMap['driver_name'] ?? '')
+            .toString()
+            .trim();
+
+    if (isAdminLoggedIn && currentCourier == null) {
+      if (isNewInsert || status == 'waitingForPricing') {
+        if (_isRecentOrderEventNotified('admin', orderId, 'new_order')) return;
+        addLocalNotification(
+          'طلب جديد #$orderId 📦',
+          'العميل: ${orderMap['customer_name'] ?? 'عميل'} • الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي.',
+          type: 'admin_new_order',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (status == 'approvedByCustomer' ||
+          status == 'waitingCourierApproval') {
+        if (_isRecentOrderEventNotified('admin', orderId, 'approved_by_customer')) {
+          return;
+        }
+        addLocalNotification(
+          'وافق العميل على تسعير الطلب #$orderId ✅',
+          'بانتظار إسناده أو قبول المندوب للتوصيل.',
+          type: 'approved_by_customer',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (status == 'rejectedByCourier' || status == 'rejected') {
+        if (_isRecentOrderEventNotified('admin', orderId, 'rejected')) return;
+        addLocalNotification(
+          'رفض المندوب الطلب #$orderId ⚠️',
+          'يرجى إعادة تعيين مندوب آخر للطلب.',
+          type: 'courier_rejected',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (status == 'delivered') {
+        if (_isRecentOrderEventNotified('admin', orderId, 'delivered')) return;
+        addLocalNotification(
+          'تم تسليم الطلب #$orderId بنجاح 🎉',
+          'تم إكمال توصيل الطلب بواسطة ${assignedCourier.isNotEmpty ? assignedCourier : 'المندوب'}.',
+          type: 'order_delivered',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
+        if (_isRecentOrderEventNotified('admin', orderId, 'cancelled')) return;
+        addLocalNotification(
+          'تم إلغاء الطلب #$orderId 🚫',
+          'تم إلغاء الطلب.',
+          type: 'order_cancelled',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      }
+      return;
+    }
+
+    if (currentCourier != null) {
+      final myName =
+          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+      final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+      final assignedName =
+          (orderMap['assigned_courier'] ?? orderMap['driver_name'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+      final assignedId =
+          (orderMap['courier_id'] ?? '').toString().trim().toLowerCase();
+      final isAssignedToMe = (myName.isNotEmpty && assignedName == myName) ||
+          (myId.isNotEmpty && assignedId == myId);
+
+      if (isAssignedToMe &&
+          (status == 'approvedByCustomer' ||
+              status == 'waitingCourierApproval' ||
+              status == 'acceptedByCourier')) {
+        if (_isRecentOrderEventNotified('courier', orderId, 'courier_assigned')) {
+          return;
+        }
+        addLocalNotification(
+          'طلب جديد مُسند إليك #$orderId 🛵',
+          'العنوان: ${orderMap['address'] ?? 'غير محدد'} • رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي.',
+          type: 'courier_assigned',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (isAssignedToMe &&
+          (status == 'cancelled' || status == 'cancelledByCustomer')) {
+        if (_isRecentOrderEventNotified('courier', orderId, 'cancelled')) return;
+        addLocalNotification(
+          'تم إلغاء الطلب #$orderId 🚫',
+          'تم إلغاء الطلب المسند إليك.',
+          type: 'order_cancelled',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      }
+      return;
+    }
+
+    if (!_isOrderRelevantToCurrentCustomer(orderMap)) return;
+
+    if (status == 'pricingSentToCustomer' ||
+        status == 'pricing_sent_to_customer') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'pricing_sent')) {
+        return;
+      }
+      addLocalNotification(
+        'تم تسعير التوصيل للطلب #$orderId 💰',
+        'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.',
+        type: 'pricing_sent',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'finalPricingSentToCustomer' ||
+        status == 'final_pricing_sent_to_customer') {
+      if (_isRecentOrderEventNotified(
+          'customer', orderId, 'final_pricing_sent')) {
+        return;
+      }
+      addLocalNotification(
+        'تم تحديد السعر النهائي للطلب #$orderId 🧾',
+        'المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي • التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي.',
+        type: 'final_pricing_sent',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'acceptedByCourier' ||
+        status == 'accepted' ||
+        status == 'assigned') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'courier_assigned')) {
+        return;
+      }
+      addLocalNotification(
+        'قبل المندوب طلبك #$orderId 🛵',
+        hasUnpriced
+            ? 'يتجه المندوب الآن لتسعير المنتجات وإبلاغك بالسعر النهائي.'
+            : 'المندوب ${assignedCourier.isNotEmpty ? assignedCourier : ''} في طريقه لتجهيز وتوصيل طلبك.',
+        type: 'courier_assigned',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'onTheWay' || status == 'on_the_way') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'on_the_way')) return;
+      addLocalNotification(
+        'المندوب في الطريق إليك #$orderId 🚀',
+        'طلبك الآن في طريقه إلى موقعك.',
+        type: 'on_the_way',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'arrivedToCustomer' || status == 'arrived') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'arrived')) return;
+      addLocalNotification(
+        'وصل المندوب إلى موقعك #$orderId 📍',
+        'المندوب بانتظارك لاستلام الطلب.',
+        type: 'arrived',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'delivered') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'delivered')) return;
+      addLocalNotification(
+        'تم تسليم طلبك #$orderId بنجاح ✅',
+        'نتمنى لك تجربة موفقة، يسعدنا تقييمك للمندوب والمطعم ⭐.',
+        type: 'delivered',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
+      if (_isRecentOrderEventNotified('customer', orderId, 'cancelled')) return;
+      addLocalNotification(
+        'تم إلغاء الطلب #$orderId 🚫',
+        'تم إلغاء الطلب.',
+        type: 'cancelled',
+        orderId: orderId,
+        persistToDb: false,
+      );
+    }
+  }
+
+  void listenToOrdersRealtime() {
+    try {
+      if (_ordersChannel != null) {
+        unawaited(supabase.removeChannel(_ordersChannel!));
+      }
+      _ordersChannel = supabase
+          .channel('public_orders_realtime_channel')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'orders',
+            callback: (payload) {
+              if (_isDisposed) return;
+
+              if (payload.eventType == PostgresChangeEvent.delete) {
+                final deletedId = payload.oldRecord['id'].toString();
+                orders.removeWhere((o) => o['id'].toString() == deletedId);
+                unawaited(fetchPopularStats());
+                if (isAdminLoggedIn) {
+                  unawaited(fetchAdminFinancialReports());
+                }
+                _safeNotifyListeners();
+                return;
+              }
+
+              final updatedRecord = _normalizeOrderFinancials(payload.newRecord);
+              final isNewInsert = payload.eventType == PostgresChangeEvent.insert;
+
+              final bool shouldIncludeInState = isAdminLoggedIn ||
+                  _isOrderRelevantToCurrentCustomer(updatedRecord) ||
+                  _isOrderRelevantToCurrentCourier(updatedRecord);
+
+              if (shouldIncludeInState) {
+                _upsertOrderInList(updatedRecord);
+                _notifyForOrderStatusTransition(
+                  updatedRecord,
+                  isNewInsert: isNewInsert,
+                );
+              }
+
+              unawaited(fetchPopularStats());
+              if (isAdminLoggedIn) {
+                unawaited(fetchAdminFinancialReports());
+              }
+              _safeNotifyListeners();
+            },
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint('خطأ في Realtime الطلبات: $e');
+    }
+  }
+
+  Future<String> createOrder({
+    required String customerName,
+    required String phone,
+    required String address,
+    String? notes,
+    List<CartItemModel>? items,
+    double? customTotal,
+    String? category,
+    String? restaurantName,
+    String? restaurantId,
+    bool isHomeProject = false,
+    String? homeProjectName,
+    double? pickupLat,
+    double? pickupLng,
+    double? dropoffLat,
+    double? dropoffLng,
+  }) async {
+    if (_isCreatingOrder) {
+      throw Exception('جاري إرسال طلبك بالفعل، يرجى الانتظار...');
+    }
+
+    final cleanCustomerName = customerName.trim();
+    final cleanPhone = _normalizePhone(phone);
+    final cleanAddress = address.trim();
+
+    if (cleanCustomerName.isEmpty) {
+      throw Exception('الرجاء إدخال اسم العميل.');
+    }
+    if (cleanPhone.isEmpty) {
+      throw Exception('الرجاء إدخال رقم هاتف صحيح.');
+    }
+    if (cleanAddress.isEmpty) {
+      throw Exception('الرجاء إدخال عنوان التوصيل.');
+    }
+
+    final itemsToUse = items ?? _cartItems;
+    final hasItems = itemsToUse.isNotEmpty;
+    final cleanDesc = (notes ?? '').trim();
+
+    if (!hasItems && cleanDesc.isEmpty) {
+      throw Exception('الرجاء إضافة منتجات للسلة أو كتابة تفاصيل الطلب.');
+    }
+
+    final fingerprint =
+        '$cleanPhone|$cleanAddress|$cleanDesc|${itemsToUse.map((i) => '${i.id}:${i.quantity}:${i.price}').join(',')}';
+    final now = DateTime.now();
+    if (_lastOrderFingerprint == fingerprint &&
+        _lastOrderSentAt != null &&
+        now.difference(_lastOrderSentAt!).inSeconds < 8) {
+      throw Exception('تم إرسال هذا الطلب للتو، يرجى الانتظار قليلاً.');
+    }
+
+    _isCreatingOrder = true;
+    _lastOrderFingerprint = fingerprint;
+    _lastOrderSentAt = now;
+
+    try {
+      double subtotal = 0.0;
+      final itemLines = <String>[];
+      final normalizedItemsPayload = <Map<String, dynamic>>[];
+
+      for (final item in itemsToUse) {
+        final itemTotal = item.price * item.quantity;
+        subtotal += itemTotal;
+        final unitLabel = item.unit.trim().isNotEmpty ? item.unit.trim() : '';
+        final storePrefix = item.restaurantName.trim().isNotEmpty
+            ? '[${item.restaurantName.trim()}] '
+            : '';
+        final unitText = unitLabel.isNotEmpty ? ' ($unitLabel)' : '';
+        itemLines.add(
+          '$storePrefix${item.name}$unitText x${item.quantity} (${itemTotal.toStringAsFixed(0)} ر.ي)',
+        );
+        normalizedItemsPayload.add({
+          'id': item.id,
+          'name': item.name,
+          'price': item.price,
+          'quantity': item.quantity,
+          'unit': item.unit,
+          'restaurant_name': item.restaurantName,
+        });
+      }
+
+      final hasUnpricedKeyword = cleanDesc.contains('يحدد لاحقاً') ||
+          cleanDesc.contains('يحدد لاحقا') ||
+          cleanDesc.contains('يُحدد لاحقاً') ||
+          cleanDesc.contains('يُحدد لاحقا');
+
+      final lowerCat = (category ?? '').trim().toLowerCase();
+      final isPriceLaterByCategory = !hasItems &&
+          !lowerCat.contains('وصل لي') &&
+          !lowerCat.contains('وصللي') &&
+          const [
+            'بقالة',
+            'بقاله',
+            'سوبر ماركت',
+            'صيدلية',
+            'صيدليه',
+            'أدوية',
+            'ادوية',
+            'هدايا',
+            'إكسسوارات',
+            'اكسسوارات',
+            'خضروات',
+            'خضار',
+            'فواكه',
+            'طلب خاص',
+          ].any((k) => lowerCat.contains(k));
+
+      final bool isCourierPricedRequest =
+          hasUnpricedKeyword || isPriceLaterByCategory;
+
+      final double productsAmount = isCourierPricedRequest
+          ? 0.0
+          : (customTotal != null && customTotal > 0 ? customTotal : subtotal);
+
+      final itemsSummary = <String>[
+        if (itemLines.isNotEmpty) itemLines.join(' / '),
+        if (cleanDesc.isNotEmpty) cleanDesc,
+      ].join(' — ');
+
+      final resolvedProjectName = (homeProjectName ??
+              (isHomeProject ? restaurantName : null) ??
+              '')
+          .trim();
+      final resolvedStoreName = (restaurantName ??
+              (itemsToUse.isNotEmpty ? itemsToUse.first.restaurantName : null) ??
+              (resolvedProjectName.isNotEmpty ? resolvedProjectName : ''))
+          .trim();
+
+      final coordsFromAddress = extractCoordinatesFromAddress(cleanAddress);
+      final finalDropoffLat = dropoffLat ?? coordsFromAddress?['latitude'];
+      final finalDropoffLng = dropoffLng ?? coordsFromAddress?['longitude'];
+
+      final orderPayload = <String, dynamic>{
+        'customer_name': cleanCustomerName,
+        'phone': cleanPhone,
+        'address': cleanAddress,
+        'items_description': itemsSummary,
+        'items_desc': itemsSummary,
+        'notes': cleanDesc,
+        'products_total': productsAmount,
+        'delivery_fee': 0.0,
+        'total_price': productsAmount,
+        'total_amount': productsAmount,
+        'status': 'waitingForPricing',
+        if (category != null && category.trim().isNotEmpty)
+          'category': category.trim(),
+        if (resolvedStoreName.isNotEmpty) 'restaurant_name': resolvedStoreName,
+        if (restaurantId != null && restaurantId.trim().isNotEmpty)
+          'restaurant_id': restaurantId.trim(),
+        if (isHomeProject || resolvedProjectName.isNotEmpty)
+          'is_home_project': true,
+        if (resolvedProjectName.isNotEmpty)
+          'home_project_name': resolvedProjectName,
+        if (pickupLat != null) 'pickup_lat': pickupLat,
+        if (pickupLng != null) 'pickup_lng': pickupLng,
+        if (finalDropoffLat != null) 'dropoff_lat': finalDropoffLat,
+        if (finalDropoffLng != null) 'dropoff_lng': finalDropoffLng,
+      };
+
+      Map<String, dynamic>? createdOrder;
+
+      if (_hasConfiguredBackend) {
+        try {
+          final backendRes = await _postBackend(
+            '/api/orders',
+            {
+              ...orderPayload,
+              'items': normalizedItemsPayload,
+              'coupon_code': activeCouponCode,
+              'discount_amount': couponDiscountAmount,
+            },
+            timeout: _fastNetworkTimeout,
+          );
+          if (backendRes['order'] is Map) {
+            createdOrder =
+                Map<String, dynamic>.from(backendRes['order'] as Map);
+          } else if (backendRes['id'] != null) {
+            createdOrder = Map<String, dynamic>.from(backendRes);
+          }
+        } catch (_) {}
+      }
+
+      if (createdOrder == null) {
+        try {
+          createdOrder = await supabase
+              .from('orders')
+              .insert(orderPayload)
+              .select()
+              .single()
+              .timeout(_fastNetworkTimeout);
+        } catch (_) {
+          final minimalPayload = <String, dynamic>{
+            'customer_name': cleanCustomerName,
+            'phone': cleanPhone,
+            'address': cleanAddress,
+            'items_description': itemsSummary,
+            'products_total': productsAmount,
+            'delivery_fee': 0.0,
+            'total_price': productsAmount,
+            'status': 'waitingForPricing',
+          };
+          createdOrder = await supabase
+              .from('orders')
+              .insert(minimalPayload)
+              .select()
+              .single()
+              .timeout(_fastNetworkTimeout);
+        }
+      }
+
+      final createdOrderId = createdOrder['id'].toString();
+      final intOrderId = int.tryParse(createdOrderId);
+
+      if (itemsToUse.isNotEmpty && intOrderId != null) {
+        try {
+          final orderItemsRows = itemsToUse.map((item) {
+            return {
+              'order_id': intOrderId,
+              'product_name': item.name,
+              'quantity': item.quantity,
+              'unit_price': item.price,
+            };
+          }).toList();
+          await supabase
+              .from('order_items')
+              .insert(orderItemsRows)
+              .timeout(_fastNetworkTimeout);
+        } catch (e) {
+          debugPrint('تعذر إدراج تفاصيل order_items: $e');
+        }
+      }
+
+      if (activeCouponCode != null && activeCouponCode!.trim().isNotEmpty) {
+        unawaited(() async {
+          try {
+            final cleanCoupon = activeCouponCode!.trim();
+            final couponRow = await supabase
+                .from('coupons')
+                .select('id, used_count')
+                .ilike('code', cleanCoupon)
+                .maybeSingle()
+                .timeout(_fastNetworkTimeout);
+            if (couponRow != null && couponRow['id'] != null) {
+              final currentUsed =
+                  int.tryParse(couponRow['used_count']?.toString() ?? '0') ?? 0;
+              await supabase
+                  .from('coupons')
+                  .update({'used_count': currentUsed + 1})
+                  .eq('id', couponRow['id'])
+                  .timeout(_fastNetworkTimeout);
+            }
+          } catch (_) {}
+        }());
+      }
+
+      if (userProfile == null) {
+        userProfile = {
+          'phone': cleanPhone,
+          'name': cleanCustomerName,
+          'address': cleanAddress,
+          'city': currentCity,
+        };
+        _syncNotificationServiceContext();
+      } else {
+        userProfile = {
+          ...userProfile!,
+          'phone': cleanPhone,
+          'name': (userProfile?['name']?.toString().trim().isNotEmpty == true)
+              ? userProfile!['name']
+              : cleanCustomerName,
+          'address': cleanAddress,
+        };
+        _syncNotificationServiceContext();
+      }
+      unawaited(_persistUserSessionToPrefs(userProfile!));
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('fast_last_order_id', createdOrderId);
+      final trackingCode = (createdOrder['tracking_code'] ??
+              createdOrder['order_code'] ??
+              createdOrderId)
+          .toString()
+          .trim();
+      if (trackingCode.isNotEmpty) {
+        lastOrderTrackingCode = trackingCode;
+        await prefs.setString('fast_last_tracking_code', trackingCode);
+      }
+
+      _upsertOrderInList(createdOrder);
+
+      if (items == null) {
+        clearCart();
+      }
+
+      unawaited(fetchPopularStats());
+      if (isAdminLoggedIn) {
+        unawaited(fetchAdminFinancialReports());
+      }
+      _safeNotifyListeners();
+
+      final orderPriceLabel = isCourierPricedRequest
+          ? 'سيتم تسعير المنتجات من المندوب'
+          : 'الإجمالي: ${productsAmount.toStringAsFixed(0)} ر.ي';
+
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'admin',
+        recipientId: 'all',
+        title: 'طلب جديد #$createdOrderId 📦',
+        body:
+            'العميل: $cleanCustomerName • $orderPriceLabel • العنوان: $cleanAddress.',
+        eventType: 'new_order',
+        orderId: intOrderId ?? createdOrderId,
+      ));
+
+      return createdOrderId;
+    } catch (e) {
+      debugPrint('خطأ في إنشاء الطلب: $e');
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    } finally {
+      _isCreatingOrder = false;
+    }
+  }
+
+  Future<void> setOrderDeliveryFee(
+    dynamic orderId,
+    double deliveryFeeAmount,
+    String? assignedCourier,
+  ) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final cleanCourier = (assignedCourier ?? '').trim();
+
+    Map<String, dynamic>? existingOrder;
+    try {
+      final row = await supabase
+          .from('orders')
+          .select()
+          .eq('id', parsedId)
+          .maybeSingle()
+          .timeout(_fastNetworkTimeout);
+      if (row != null) {
+        existingOrder = Map<String, dynamic>.from(row);
+      }
+    } catch (_) {}
+
+    existingOrder ??= orders.firstWhere(
+      (o) => o['id'].toString() == orderId.toString(),
+      orElse: () => <String, dynamic>{},
+    );
+
+    final currentStatus = existingOrder['status']?.toString().trim() ?? '';
+    final isCourierPriced = orderHasUnpricedItems(existingOrder);
+    final currentProdTotal = getOrderProductsTotal(existingOrder);
+
+    final bool isReassignOnly =
+        currentStatus == 'rejectedByCourier' || currentStatus == 'rejected';
+    final nextStatus = isReassignOnly
+        ? 'approvedByCustomer'
+        : (currentStatus == 'approvedByCustomer' ||
+                currentStatus == 'waitingCourierApproval'
+            ? 'approvedByCustomer'
+            : 'pricingSentToCustomer');
+
+    final newTotal = currentProdTotal + deliveryFeeAmount;
 
     if (_hasConfiguredBackend) {
       try {
-        final res = await ApiService.adminUpdateOrderStatus(
-          _accessToken ?? '',
-          intId,
-          cleanStatus,
-        ).timeout(_fastNetworkTimeout);
-        if (res['order'] is Map) {
-          updated = Map<String, dynamic>.from(res['order']);
-          _upsertOrderInList(updated);
-        } else {
-          unawaited(fetchOrders());
-        }
+        await _postBackend(
+          '/api/admin/orders/$orderId/pricing',
+          {
+            'delivery_fee': deliveryFeeAmount,
+            'total_price': newTotal,
+            'status': nextStatus,
+            'assigned_courier': cleanCourier.isNotEmpty ? cleanCourier : null,
+          },
+          timeout: _fastNetworkTimeout,
+        );
       } catch (_) {}
     }
 
-    if (updated.isEmpty) {
-      final row = await supabase
+    final updateMap = <String, dynamic>{
+      'delivery_fee': deliveryFeeAmount,
+      'products_total': currentProdTotal,
+      'total_price': newTotal,
+      'total_amount': newTotal,
+      'status': nextStatus,
+      if (cleanCourier.isNotEmpty) 'assigned_courier': cleanCourier,
+    };
+
+    try {
+      await supabase
+          .from('orders')
+          .update(updateMap)
+          .eq('id', parsedId)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      await supabase
           .from('orders')
           .update({
-            'status': cleanStatus,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
+            'delivery_fee': deliveryFeeAmount,
+            'total_price': newTotal,
+            'status': nextStatus,
+            if (cleanCourier.isNotEmpty) 'assigned_courier': cleanCourier,
           })
-          .eq('id', intId)
-          .select()
-          .single()
+          .eq('id', parsedId)
           .timeout(_fastNetworkTimeout);
-      updated = Map<String, dynamic>.from(row);
-      _upsertOrderInList(updated);
     }
 
-    unawaited(fetchPopularStats());
+    final updatedOrder = <String, dynamic>{
+      ...existingOrder,
+      ...updateMap,
+      'id': parsedId,
+    };
+    _upsertOrderInList(updatedOrder);
+    _safeNotifyListeners();
+
+    final custPhone = _normalizePhone(updatedOrder['phone']?.toString() ?? '');
+    if (custPhone.isNotEmpty) {
+      final bodyText = isReassignOnly
+          ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك #$orderId.'
+          : isCourierPriced
+              ? 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) للطلب #$orderId. يرجى الموافقة ليبدأ المندوب التسعير.'
+              : 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) • الإجمالي: ${newTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.';
+
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'customer',
+        recipientId: custPhone,
+        title: isReassignOnly
+            ? 'تم تعيين مندوب جديد لطلبك #$orderId 🛵'
+            : 'تم تسعير توصيل طلبك #$orderId 💰',
+        body: bodyText,
+        eventType: isReassignOnly ? 'courier_reassigned' : 'pricing_sent',
+        orderId: parsedId,
+      ));
+    }
+
+    if (cleanCourier.isNotEmpty && nextStatus == 'approvedByCustomer') {
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'courier',
+        recipientId: cleanCourier,
+        title: 'طلب جديد مُسند إليك #$orderId 🛵',
+        body:
+            'العنوان: ${updatedOrder['address'] ?? 'غير محدد'} • رسوم التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي.',
+        eventType: 'courier_assigned',
+        orderId: parsedId,
+      ));
+    }
+  }
+
+  Future<void> setFinalOrderPricingByCourier(
+    dynamic orderId,
+    double productsPrice,
+    double deliveryFeeAmount,
+  ) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final total = productsPrice + deliveryFeeAmount;
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/courier/orders/$orderId/final-pricing',
+          {
+            'products_price': productsPrice,
+            'delivery_fee': deliveryFeeAmount,
+            'total_price': total,
+            'status': 'finalPricingSentToCustomer',
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    final payload = <String, dynamic>{
+      'products_total': productsPrice,
+      'items_price': productsPrice,
+      'delivery_fee': deliveryFeeAmount,
+      'total_price': total,
+      'total_amount': total,
+      'status': 'finalPricingSentToCustomer',
+    };
+
+    try {
+      await supabase
+          .from('orders')
+          .update(payload)
+          .eq('id', parsedId)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      await supabase
+          .from('orders')
+          .update({
+            'delivery_fee': deliveryFeeAmount,
+            'total_price': total,
+            'status': 'finalPricingSentToCustomer',
+          })
+          .eq('id', parsedId)
+          .timeout(_fastNetworkTimeout);
+    }
+
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    Map<String, dynamic> targetOrder = <String, dynamic>{'id': parsedId};
+    if (idx >= 0) {
+      targetOrder = _normalizeOrderFinancials({
+        ...orders[idx],
+        ...payload,
+      });
+      orders[idx] = targetOrder;
+    }
+    _safeNotifyListeners();
+
+    final custPhone = _normalizePhone(targetOrder['phone']?.toString() ?? '');
+    if (custPhone.isNotEmpty) {
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'customer',
+        recipientId: custPhone,
+        title: 'تم تحديد السعر النهائي لطلبك #$orderId 🧾',
+        body:
+            'المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي • التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي • الإجمالي: ${total.toStringAsFixed(0)} ر.ي.',
+        eventType: 'final_pricing_sent',
+        orderId: parsedId,
+      ));
+    }
+  }
+
+  Future<void> approveOrderPricingByCustomer(dynamic orderId) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+    final assignedCourier =
+        (existing['assigned_courier'] ?? existing['driver_name'] ?? '')
+            .toString()
+            .trim();
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/customer/orders/$orderId/approve',
+          {
+            'status': 'approvedByCustomer',
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    await supabase
+        .from('orders')
+        .update({'status': 'approvedByCustomer'})
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
+
+    if (idx >= 0) {
+      orders[idx] = _normalizeOrderFinancials({
+        ...orders[idx],
+        'status': 'approvedByCustomer',
+      });
+    }
+    _safeNotifyListeners();
+
+    unawaited(_dispatchUnifiedPushEvent(
+      recipientType: 'admin',
+      recipientId: 'all',
+      title: 'وافق العميل على تسعير الطلب #$orderId ✅',
+      body: assignedCourier.isNotEmpty
+          ? 'المندوب المعين: $assignedCourier.'
+          : 'بانتظار إسناد الطلب للمندوب.',
+      eventType: 'approved_by_customer',
+      orderId: parsedId,
+    ));
+
+    if (assignedCourier.isNotEmpty) {
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'courier',
+        recipientId: assignedCourier,
+        title: 'طلب جاهز للتوصيل #$orderId 🛵',
+        body:
+            'وافق العميل على التسعير • العنوان: ${existing['address'] ?? 'غير محدد'}.',
+        eventType: 'courier_assigned',
+        orderId: parsedId,
+      ));
+    }
+  }
+
+  Future<void> rejectOrderPricingByCustomer(dynamic orderId) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+    final assignedCourier =
+        (existing['assigned_courier'] ?? existing['driver_name'] ?? '')
+            .toString()
+            .trim();
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/customer/orders/$orderId/cancel',
+          {
+            'status': 'cancelled',
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    await supabase
+        .from('orders')
+        .update({'status': 'cancelled'})
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
+
+    if (idx >= 0) {
+      orders[idx] = _normalizeOrderFinancials({
+        ...orders[idx],
+        'status': 'cancelled',
+      });
+    }
+    _safeNotifyListeners();
+
+    unawaited(_dispatchUnifiedPushEvent(
+      recipientType: 'admin',
+      recipientId: 'all',
+      title: 'رفض/ألغى العميل الطلب #$orderId 🚫',
+      body: 'تم إلغاء الطلب من قِبل العميل.',
+      eventType: 'order_cancelled',
+      orderId: parsedId,
+    ));
+
+    if (assignedCourier.isNotEmpty) {
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'courier',
+        recipientId: assignedCourier,
+        title: 'تم إلغاء الطلب #$orderId 🚫',
+        body: 'قام العميل بإلغاء الطلب.',
+        eventType: 'order_cancelled',
+        orderId: parsedId,
+      ));
+    }
+  }
+
+  Future<void> acceptOrderByCourier(dynamic orderId, String courierName) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final cleanCourier = courierName.trim();
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/courier/orders/$orderId/accept',
+          {
+            'courier_name': cleanCourier,
+            'status': 'acceptedByCourier',
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    final courierId = (currentCourier?['id'] ?? '').toString().trim();
+    final payload = <String, dynamic>{
+      'status': 'acceptedByCourier',
+      'assigned_courier': cleanCourier,
+      'driver_name': cleanCourier,
+      if (courierId.isNotEmpty) 'courier_id': courierId,
+    };
+
+    try {
+      await supabase
+          .from('orders')
+          .update(payload)
+          .eq('id', parsedId)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      await supabase
+          .from('orders')
+          .update({
+            'status': 'acceptedByCourier',
+            'assigned_courier': cleanCourier,
+          })
+          .eq('id', parsedId)
+          .timeout(_fastNetworkTimeout);
+    }
+
+    if (idx >= 0) {
+      orders[idx] = _normalizeOrderFinancials({
+        ...orders[idx],
+        ...payload,
+      });
+    }
+    _safeNotifyListeners();
+
+    final custPhone = _normalizePhone(existing['phone']?.toString() ?? '');
+    if (custPhone.isNotEmpty) {
+      unawaited(_dispatchUnifiedPushEvent(
+        recipientType: 'customer',
+        recipientId: custPhone,
+        title: 'قبل المندوب طلبك #$orderId 🛵',
+        body: 'المندوب $cleanCourier في طريقه لتجهيز وتوصيل طلبك.',
+        eventType: 'courier_assigned',
+        orderId: parsedId,
+      ));
+    }
+
+    unawaited(_dispatchUnifiedPushEvent(
+      recipientType: 'admin',
+      recipientId: 'all',
+      title: 'قبل المندوب $cleanCourier الطلب #$orderId ✅',
+      body: 'بدأ المندوب العمل على الطلب.',
+      eventType: 'courier_accepted',
+      orderId: parsedId,
+    ));
+  }
+
+  Future<void> rejectOrderByCourier(dynamic orderId, String courierName) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final cleanCourier = courierName.trim();
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/courier/orders/$orderId/reject',
+          {
+            'courier_name': cleanCourier,
+            'status': 'rejectedByCourier',
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    await supabase
+        .from('orders')
+        .update({
+          'status': 'rejectedByCourier',
+          'assigned_courier': null,
+          'courier_id': null,
+        })
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
+
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    if (idx >= 0) {
+      orders[idx] = _normalizeOrderFinancials({
+        ...orders[idx],
+        'status': 'rejectedByCourier',
+        'assigned_courier': null,
+        'courier_id': null,
+      });
+    }
+    _safeNotifyListeners();
+
+    unawaited(_dispatchUnifiedPushEvent(
+      recipientType: 'admin',
+      recipientId: 'all',
+      title: 'رفض المندوب $cleanCourier الطلب #$orderId ⚠️',
+      body: 'يرجى إعادة إسناد الطلب لمندوب آخر.',
+      eventType: 'courier_rejected',
+      orderId: parsedId,
+    ));
+  }
+
+  Future<void> updateOrderStatus(dynamic orderId, String newStatus) async {
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    final cleanStatus = newStatus.trim();
+    final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
+    final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/orders/$orderId/status',
+          {
+            'status': cleanStatus,
+          },
+          timeout: _fastNetworkTimeout,
+        );
+      } catch (_) {}
+    }
+
+    await supabase
+        .from('orders')
+        .update({'status': cleanStatus})
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
+
+    if (idx >= 0) {
+      orders[idx] = _normalizeOrderFinancials({
+        ...orders[idx],
+        'status': cleanStatus,
+      });
+    }
     if (isAdminLoggedIn) {
       unawaited(fetchAdminFinancialReports());
     }
     _safeNotifyListeners();
 
-    unawaited(() async {
-      final existing = orders.firstWhere(
-        (o) => o['id'].toString() == intId.toString(),
-        orElse: () => <String, dynamic>{},
-      );
-      final custPhone = _normalizePhone(
-        (updated['phone'] ?? existing['phone'] ?? '').toString(),
-      );
-      if (custPhone.isNotEmpty) {
-        await _dispatchUnifiedPushEvent(
+    final custPhone = _normalizePhone(existing['phone']?.toString() ?? '');
+    if (custPhone.isNotEmpty) {
+      String? title;
+      String? body;
+      String eventType = cleanStatus;
+
+      if (cleanStatus == 'onTheWay' || cleanStatus == 'on_the_way') {
+        title = 'المندوب في الطريق إليك #$orderId 🚀';
+        body = 'طلبك الآن في طريقه إلى موقعك.';
+        eventType = 'on_the_way';
+      } else if (cleanStatus == 'arrivedToCustomer' ||
+          cleanStatus == 'arrived') {
+        title = 'وصل المندوب إلى موقعك #$orderId 📍';
+        body = 'المندوب بانتظارك لاستلام الطلب.';
+        eventType = 'arrived';
+      } else if (cleanStatus == 'delivered') {
+        title = 'تم تسليم طلبك #$orderId بنجاح ✅';
+        body = 'نتمنى لك تجربة موفقة، يسعدنا تقييمك للمندوب والمطعم ⭐.';
+        eventType = 'delivered';
+      } else if (cleanStatus == 'cancelled' ||
+          cleanStatus == 'cancelledByCustomer') {
+        title = 'تم إلغاء الطلب #$orderId 🚫';
+        body = 'تم إلغاء الطلب.';
+        eventType = 'cancelled';
+      }
+
+      if (title != null && body != null) {
+        unawaited(_dispatchUnifiedPushEvent(
           recipientType: 'customer',
           recipientId: custPhone,
-          title: 'تحديث طلبك #$intId',
-          body: 'الحالة الجديدة: ${getArabicStatus(cleanStatus)}',
-          eventType: cleanStatus,
-          orderId: intId,
-        );
+          title: title,
+          body: body,
+          eventType: eventType,
+          orderId: parsedId,
+        ));
       }
-    }());
-  }
-
-  Future<void> assignOrderToCourier(String orderId, String courierId) async {
-    final intOrderId = int.tryParse(orderId);
-    if (intOrderId == null) {
-      throw Exception('معرف الطلب غير صالح.');
-    }
-    final courier = await supabase
-        .from('couriers')
-        .select()
-        .eq('id', courierId)
-        .single()
-        .timeout(_fastNetworkTimeout);
-
-    final courierMap = Map<String, dynamic>.from(courier);
-    if (!isStoreOpen) {
-      throw Exception('المتجر مغلق حالياً، لا يمكن إسناد الطلبات.');
-    }
-    if (!isCourierPresentToday(courierMap)) {
-      final cName = (courierMap['name'] ?? '').toString().trim();
-      throw Exception(
-        cName.isNotEmpty
-            ? 'المندوب ($cName) غير مداوم اليوم.'
-            : 'المندوب غير مداوم اليوم.',
-      );
     }
 
-    final currentOrder = orders.firstWhere(
-      (o) => o['id'].toString() == orderId,
-      orElse: () => <String, dynamic>{},
-    );
-    final currentFee =
-        double.tryParse(currentOrder['delivery_fee']?.toString() ?? '0') ?? 0.0;
-
-    final courierName = courier['name']?.toString() ?? '';
-    await setOrderDeliveryFee(
-      intOrderId,
-      currentFee,
-      courierName,
-    );
-
-    final resolvedCourierId =
-        (courier['id']?.toString().trim().isNotEmpty == true)
-            ? courier['id'].toString().trim()
-            : courierName;
-    if (resolvedCourierId.isNotEmpty) {
+    if (cleanStatus == 'delivered') {
       unawaited(_dispatchUnifiedPushEvent(
-        recipientType: 'courier',
-        recipientId: resolvedCourierId,
-        title: 'طلب جديد مخصص لك #$intOrderId',
-        body: 'تم إسناد الطلب #$intOrderId إليك، يرجى مراجعته.',
-        eventType: 'courier_assigned',
-        orderId: intOrderId,
+        recipientType: 'admin',
+        recipientId: 'all',
+        title: 'تم تسليم الطلب #$orderId بنجاح 🎉',
+        body: 'تم إكمال توصيل الطلب.',
+        eventType: 'order_delivered',
+        orderId: parsedId,
       ));
     }
   }
 
-  Future<void> addProduct(ProductModel product) async {
-    await upsertProduct(product);
-  }
-
-  Future<void> removeProduct(String id) async {
-    if (_hasConfiguredBackend) {
-      try {
-        await _postBackend(
-          '/api/admin/products/${Uri.encodeComponent(id)}/delete',
-          {},
-          timeout: _fastNetworkTimeout,
-        );
-        unawaited(fetchProductsFromSupabase());
-        _safeNotifyListeners();
-        return;
-      } catch (_) {}
-    }
-
-    await supabase
-        .from('products')
-        .delete()
-        .eq('id', id)
-        .timeout(_fastNetworkTimeout);
-    unawaited(fetchProductsFromSupabase());
-    _safeNotifyListeners();
-  }
-
-  Future<void> upsertProduct(ProductModel product) async {
-    final payload = {
-      'id': product.id.isEmpty
-          ? 'prod_${DateTime.now().millisecondsSinceEpoch}'
-          : product.id,
-      'name': product.name.trim(),
-      'description': product.description.trim(),
-      'restaurant_name': product.restaurantName.trim(),
-      'price': product.price,
-      'category': product.category,
-      'sub_category': product.subCategory.trim(),
-      'available': product.available,
-      'image_url': product.imageUrl,
-      'unit': product.unit,
-      'is_variable_price': product.isVariablePrice,
-    };
-
-    if (_hasConfiguredBackend) {
-      try {
-        await _postBackend(
-          '/api/admin/products/upsert',
-          payload,
-          timeout: _fastNetworkTimeout,
-        );
-        unawaited(fetchProductsFromSupabase());
-        _safeNotifyListeners();
-        return;
-      } catch (_) {}
-    }
-
-    await supabase
-        .from('products')
-        .upsert(payload)
-        .timeout(_fastNetworkTimeout);
-    unawaited(fetchProductsFromSupabase());
-    _safeNotifyListeners();
-  }
-
   List<ProductModel> _products = [];
   List<ProductModel> get products => List.unmodifiable(_products);
-  set products(List<ProductModel> value) {
-    _products = List<ProductModel>.from(value);
-  }
 
   Future<void> fetchProductsFromSupabase() async {
     try {
@@ -5232,38 +6217,224 @@ class AppState extends ChangeNotifier {
           .from('products')
           .select()
           .timeout(_fastNetworkTimeout);
-      final mapped = response.map((p) {
+      final listData = List<dynamic>.from(response);
+
+      unawaited(_localStorage.cacheProducts(listData));
+
+      _products = listData.map((p) {
+        final pMap = Map<String, dynamic>.from(p);
+        final rawCat =
+            (pMap['category'] ?? pMap['section'] ?? 'المطاعم').toString().trim();
+        final normalizedCat =
+            (rawCat == 'المشاريع المنزلية' || rawCat == 'home_projects')
+                ? 'مشاريع منزلية'
+                : rawCat;
+        final rawStore = (pMap['restaurant_name'] ??
+                pMap['restaurantName'] ??
+                pMap['store_name'] ??
+                pMap['project_name'] ??
+                '')
+            .toString()
+            .trim();
+        final resolvedStore =
+            rawStore.isNotEmpty ? rawStore : 'متجر عام';
+        final rawSubCat = (pMap['sub_category'] ??
+                pMap['subCategory'] ??
+                pMap['section_name'] ??
+                pMap['food_type'] ??
+                '')
+            .toString()
+            .trim();
+        final rawImg = _extractLogoUrl(pMap).isNotEmpty
+            ? _extractLogoUrl(pMap)
+            : _resolveFallbackLogoForName(resolvedStore);
+
+        bool? parseOptionalBool(dynamic v) {
+          if (v == null) return null;
+          if (v is bool) return v;
+          if (v is num) return v != 0;
+          final s = v.toString().trim().toLowerCase();
+          if (s == 'true' || s == '1' || s == 'yes') return true;
+          if (s == 'false' || s == '0' || s == 'no') return false;
+          return null;
+        }
+
+        final isVarPrice = parseOptionalBool(pMap['is_variable_price']) ??
+            parseOptionalBool(pMap['isVariablePrice']) ??
+            false;
+
         return ProductModel(
-          id: p['id'].toString(),
-          name: p['name'] ?? '',
-          description: p['description'] ?? '',
-          restaurantName: p['restaurant_name'] ?? 'متجر عام',
-          price: double.tryParse(p['price'].toString()) ?? 0.0,
-          category: p['category'] ?? 'المطاعم',
-          subCategory: p['sub_category']?.toString().trim() ?? '',
-          available: p['available'] ?? true,
-          imageUrl: p['image_url'] ?? '',
-          unit: p['unit'] ?? 'حبة',
-          isVariablePrice: p['is_variable_price'] ?? false,
+          id: pMap['id'].toString(),
+          name: (pMap['name'] ?? '').toString().trim(),
+          description: (pMap['description'] ?? '').toString().trim(),
+          restaurantName: resolvedStore,
+          price: double.tryParse(pMap['price']?.toString() ?? '') ?? 0.0,
+          category: normalizedCat,
+          subCategory: rawSubCat,
+          available:
+              LocalStorageService._parseBool(pMap['available'], fallback: true),
+          imageUrl: rawImg,
+          unit: (pMap['unit'] ?? 'حبة').toString().trim(),
+          isVariablePrice: isVarPrice,
         );
       }).toList();
-      _products = mapped;
 
-      unawaited(_localStorage.cacheProducts(response));
-      unawaited(fetchPopularStats());
+      _products.sort(
+          (a, b) => getProductOrderScore(b).compareTo(getProductOrderScore(a)));
+
       _safeNotifyListeners();
     } catch (e) {
-      debugPrint('خطأ في جلب المنتجات: $e');
-      final localProducts = await _localStorage.getCachedProducts();
-      if (localProducts.isNotEmpty) {
-        _products = localProducts;
+      debugPrint('خطأ في جلب المنتجات من السحابة، جاري جلب المحلي: $e');
+      final cached = await _localStorage.getCachedProducts();
+      if (cached.isNotEmpty) {
+        _products = cached;
+        _products.sort((a, b) =>
+            getProductOrderScore(b).compareTo(getProductOrderScore(a)));
         _safeNotifyListeners();
       }
     }
   }
 
-  List<Map<String, dynamic>> notifications = [];
+  Future<void> addProductToSupabase(ProductModel product) async {
+    final cleanCat = (product.category == 'المشاريع المنزلية')
+        ? 'مشاريع منزلية'
+        : product.category;
+    final cleanSubCat = product.subCategory.trim();
 
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/admin/products',
+          {
+            'name': product.name.trim(),
+            'description': product.description.trim(),
+            'restaurant_name': product.restaurantName.trim(),
+            'price': product.price,
+            'category': cleanCat,
+            'sub_category': cleanSubCat,
+            'available': product.available,
+            'image_url': product.imageUrl.trim(),
+            'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
+            'is_variable_price': product.isVariablePrice,
+          },
+          timeout: _fastNetworkTimeout,
+        );
+        await fetchProductsFromSupabase();
+        return;
+      } catch (_) {}
+    }
+
+    final payload = <String, dynamic>{
+      'name': product.name.trim(),
+      'description': product.description.trim(),
+      'restaurant_name': product.restaurantName.trim(),
+      'price': product.price,
+      'category': cleanCat,
+      'available': product.available,
+      'image_url': product.imageUrl.trim(),
+      'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
+      'is_variable_price': product.isVariablePrice,
+      if (cleanSubCat.isNotEmpty) 'sub_category': cleanSubCat,
+    };
+
+    try {
+      await supabase
+          .from('products')
+          .insert(payload)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      payload.remove('sub_category');
+      await supabase
+          .from('products')
+          .insert(payload)
+          .timeout(_fastNetworkTimeout);
+    }
+
+    await fetchProductsFromSupabase();
+  }
+
+  Future<void> updateProductInSupabase(ProductModel product) async {
+    final cleanCat = (product.category == 'المشاريع المنزلية')
+        ? 'مشاريع منزلية'
+        : product.category;
+    final cleanSubCat = product.subCategory.trim();
+
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/admin/products/${Uri.encodeComponent(product.id)}/update',
+          {
+            'name': product.name.trim(),
+            'description': product.description.trim(),
+            'restaurant_name': product.restaurantName.trim(),
+            'price': product.price,
+            'category': cleanCat,
+            'sub_category': cleanSubCat,
+            'available': product.available,
+            'image_url': product.imageUrl.trim(),
+            'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
+            'is_variable_price': product.isVariablePrice,
+          },
+          timeout: _fastNetworkTimeout,
+        );
+        await fetchProductsFromSupabase();
+        return;
+      } catch (_) {}
+    }
+
+    final payload = <String, dynamic>{
+      'name': product.name.trim(),
+      'description': product.description.trim(),
+      'restaurant_name': product.restaurantName.trim(),
+      'price': product.price,
+      'category': cleanCat,
+      'available': product.available,
+      'image_url': product.imageUrl.trim(),
+      'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
+      'is_variable_price': product.isVariablePrice,
+      if (cleanSubCat.isNotEmpty) 'sub_category': cleanSubCat,
+    };
+
+    try {
+      await supabase
+          .from('products')
+          .update(payload)
+          .eq('id', int.tryParse(product.id) ?? product.id)
+          .timeout(_fastNetworkTimeout);
+    } catch (_) {
+      payload.remove('sub_category');
+      await supabase
+          .from('products')
+          .update(payload)
+          .eq('id', int.tryParse(product.id) ?? product.id)
+          .timeout(_fastNetworkTimeout);
+    }
+
+    await fetchProductsFromSupabase();
+  }
+
+  Future<void> deleteProductFromSupabase(String productId) async {
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/admin/products/${Uri.encodeComponent(productId)}/delete',
+          {},
+          timeout: _fastNetworkTimeout,
+        );
+        await fetchProductsFromSupabase();
+        return;
+      } catch (_) {}
+    }
+
+    await supabase
+        .from('products')
+        .delete()
+        .eq('id', int.tryParse(productId) ?? productId)
+        .timeout(_fastNetworkTimeout);
+    await fetchProductsFromSupabase();
+  }
+
+  List<Map<String, dynamic>> notifications = [];
   int get unreadNotificationsCount =>
       notifications.where((n) => n['is_read'] != true).length;
 
@@ -5274,340 +6445,60 @@ class AppState extends ChangeNotifier {
   }
 
   String _currentRecipientId() {
-    if (isAdminLoggedIn && currentCourier == null) {
-      return (_activeAdminRowId ?? 'admin').toString().trim();
+    final role = _currentRecipientRole();
+    if (role == 'admin') {
+      final adminRowStr = (_activeAdminRowId ?? '').toString().trim();
+      return adminRowStr.isNotEmpty ? adminRowStr : 'admin';
     }
-    if (currentCourier != null) {
-      return (currentCourier?['id'] ??
-              currentCourier?['auth_user_id'] ??
-              currentCourier?['name'] ??
-              '')
-          .toString()
-          .trim();
+    if (role == 'courier') {
+      final courierId = (currentCourier?['id'] ?? '').toString().trim();
+      if (courierId.isNotEmpty) return courierId;
+      return (currentCourier?['name'] ?? '').toString().trim();
     }
     return _normalizePhone(userProfile?['phone']?.toString() ?? '');
   }
 
-  String _notificationsStorageKey() {
+  String _notificationsStorageKeyForCurrentRole() {
     final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
+    final id = _currentRecipientId().trim();
     if (role == 'admin') {
-      return 'fast_notifications_admin_${recipientId.isNotEmpty ? recipientId : "default"}';
+      return id.isNotEmpty && id != 'admin'
+          ? 'fast_notifications_v2_admin_$id'
+          : 'fast_notifications_v2_admin_all';
     }
     if (role == 'courier') {
-      return 'fast_notifications_courier_${recipientId.isNotEmpty ? recipientId : "default"}';
+      return 'fast_notifications_v2_courier_${id.isNotEmpty ? id : 'guest'}';
     }
-    if (recipientId.isNotEmpty) {
-      return 'fast_notifications_customer_$recipientId';
-    }
-    return 'fast_notifications_guest';
-  }
-
-  String _buildNotificationDedupeKey(Map<String, dynamic> notif) {
-    final existing = notif['dedupe_key']?.toString().trim() ?? '';
-    if (existing.isNotEmpty) return existing;
-    final role = (notif['recipient_role'] ?? _currentRecipientRole()).toString();
-    final recId = (notif['recipient_id'] ?? _currentRecipientId()).toString();
-    final orderId = (notif['order_id'] ?? '').toString().trim();
-    final eventType =
-        (notif['event_type'] ?? notif['type'] ?? '').toString().trim();
-    final eventGroup = _canonicalEventGroup(eventType);
-    if (orderId.isNotEmpty &&
-        eventGroup.isNotEmpty &&
-        eventGroup != 'chat_message' &&
-        eventGroup != 'general' &&
-        eventGroup != 'push') {
-      return '$role|$recId|$orderId|$eventGroup';
-    }
-    final title = (notif['title'] ?? '').toString().trim();
-    final body = (notif['body'] ?? '').toString().trim();
-    return '$role|$recId|$orderId||$title|$body';
-  }
-
-  bool _isDuplicateNotification(Map<String, dynamic> notif) {
-    final key = _buildNotificationDedupeKey(notif);
-    if (_seenNotificationKeys.contains(key)) return true;
-    final idStr = notif['id']?.toString().trim() ?? '';
-    if (idStr.isNotEmpty &&
-        notifications.any((n) => n['id']?.toString().trim() == idStr)) {
-      return true;
-    }
-    return false;
-  }
-
-  void _registerSeenNotificationKey(Map<String, dynamic> notif) {
-    final key = _buildNotificationDedupeKey(notif);
-    if (key.isEmpty) return;
-    if (_seenNotificationKeys.contains(key)) return;
-
-    _seenNotificationKeys.add(key);
-    _seenNotificationOrder.add(key);
-
-    while (_seenNotificationOrder.length > 300) {
-      final oldest = _seenNotificationOrder.removeAt(0);
-      _seenNotificationKeys.remove(oldest);
-    }
-  }
-
-  Map<String, dynamic> _normalizeNotificationItem(Map<String, dynamic> raw) {
-    final map = Map<String, dynamic>.from(raw);
-    map['is_read'] = map['is_read'] == true;
-    final rawTime = map['created_at'] ?? map['time'];
-    if (rawTime is DateTime) {
-      map['time'] = rawTime;
-      map['created_at'] = rawTime.toIso8601String();
-    } else if (rawTime is String && rawTime.trim().isNotEmpty) {
-      final parsed = DateTime.tryParse(rawTime);
-      if (parsed != null) {
-        map['time'] = parsed;
-      }
-    }
-    return map;
-  }
-
-  Future<void> fetchNotificationsFromSupabase() async {
-    _syncNotificationServiceContext();
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-    if (recipientId.isEmpty && role != 'admin') return;
-
-    try {
-      var query = supabase
-          .from('notifications')
-          .select()
-          .eq('recipient_role', role);
-
-      if (role == 'customer' && recipientId.isNotEmpty) {
-        final clean = _normalizePhone(recipientId);
-        if (clean.isNotEmpty) {
-          query = query.or(
-            'recipient_id.eq.$clean,recipient_id.eq.+967$clean,recipient_id.eq.0$clean',
-          );
-        } else {
-          query = query.eq('recipient_id', recipientId);
-        }
-      } else if (role == 'courier' && recipientId.isNotEmpty) {
-        final courierName = (currentCourier?['name'] ?? '').toString().trim();
-        if (courierName.isNotEmpty && courierName != recipientId) {
-          query = query.or(
-            'recipient_id.eq.$recipientId,recipient_id.eq.$courierName',
-          );
-        } else {
-          query = query.eq('recipient_id', recipientId);
-        }
-      } else if (role != 'admin' && recipientId.isNotEmpty) {
-        query = query.eq('recipient_id', recipientId);
-      }
-
-      final rows = await query
-          .order('created_at', ascending: false)
-          .limit(100)
-          .timeout(_fastNetworkTimeout);
-
-      final normalized = <Map<String, dynamic>>[];
-      final seenInBatch = <String>{};
-
-      for (final row in rows) {
-        final item = _normalizeNotificationItem(Map<String, dynamic>.from(row));
-        final key = _buildNotificationDedupeKey(item);
-        if (seenInBatch.contains(key)) continue;
-        seenInBatch.add(key);
-        _registerSeenNotificationKey(item);
-        normalized.add(item);
-      }
-
-      notifications = normalized;
-      await _persistNotificationsForCurrentRole();
-      _safeNotifyListeners();
-    } catch (e) {
-      debugPrint('تعذر جلب الإشعارات من Supabase: $e');
-      await _loadSavedNotificationsForCurrentRole();
-    }
-  }
-
-  Future<void> markNotificationAsRead(Map<String, dynamic> notif) async {
-    final id = notif['id']?.toString().trim() ?? '';
-    final key = _buildNotificationDedupeKey(notif);
-    var changed = false;
-
-    for (final item in notifications) {
-      final sameId = id.isNotEmpty && item['id']?.toString().trim() == id;
-      final sameKey = _buildNotificationDedupeKey(item) == key;
-      if (sameId || sameKey) {
-        if (item['is_read'] != true) {
-          item['is_read'] = true;
-          item['read_at'] = DateTime.now().toIso8601String();
-          changed = true;
-        }
-      }
-    }
-
-    if (changed) {
-      await _persistNotificationsForCurrentRole();
-      _safeNotifyListeners();
-    }
-
-    if (id.isNotEmpty) {
-      try {
-        await supabase
-            .from('notifications')
-            .update({
-              'is_read': true,
-              'read_at': DateTime.now().toUtc().toIso8601String(),
-            })
-            .eq('id', id)
-            .timeout(_fastNetworkTimeout);
-      } catch (e) {
-        debugPrint('تعذر تحديث حالة القراءة في Supabase: $e');
-      }
-    }
-  }
-
-  Future<void> markAllNotificationsAsRead() async {
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-    var changed = false;
-
-    for (final item in notifications) {
-      if (item['is_read'] != true) {
-        item['is_read'] = true;
-        item['read_at'] = DateTime.now().toIso8601String();
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await _persistNotificationsForCurrentRole();
-      _safeNotifyListeners();
-    }
-
-    try {
-      var query = supabase
-          .from('notifications')
-          .update({
-            'is_read': true,
-            'read_at': DateTime.now().toUtc().toIso8601String(),
-          })
-          .eq('recipient_role', role)
-          .eq('is_read', false);
-
-      if (role != 'admin' && recipientId.isNotEmpty) {
-        query = query.eq('recipient_id', recipientId);
-      }
-
-      await query.timeout(_fastNetworkTimeout);
-    } catch (e) {
-      debugPrint('تعذر تحديث الكل كمقروء في Supabase: $e');
-    }
-  }
-
-  void listenToNotificationsRealtime() {
-    try {
-      if (_notificationsChannel != null) {
-        unawaited(supabase.removeChannel(_notificationsChannel!));
-      }
-
-      _syncNotificationServiceContext();
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-
-      _notificationsChannel = supabase
-          .channel('public_notifications_realtime_${role}_$recipientId')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.insert,
-            schema: 'public',
-            table: 'notifications',
-            callback: (payload) {
-              if (_isDisposed) return;
-              final row = Map<String, dynamic>.from(payload.newRecord);
-              final rowRole = (row['recipient_role'] ?? '').toString().trim();
-              final rowRecipientId =
-                  (row['recipient_id'] ?? '').toString().trim();
-
-              if (!_matchesActiveRecipient(rowRole, rowRecipientId)) return;
-
-              final normalized = _normalizeNotificationItem(row);
-              final orderIdStr =
-                  (normalized['order_id'] ?? '').toString().trim();
-              final eventGroup = _canonicalEventGroup(
-                (normalized['event_type'] ?? '').toString(),
-              );
-              final isChatEvent = eventGroup == 'chat_message';
-              final isOpenChat =
-                  isChatEvent && _isChatCurrentlyOpen(orderIdStr);
-
-              if (isOpenChat) {
-                normalized['is_read'] = true;
-              }
-
-              if (_isDuplicateNotification(normalized)) return;
-              if (!isChatEvent &&
-                  _isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
-                _registerSeenNotificationKey(normalized);
-                return;
-              }
-
-              _registerSeenNotificationKey(normalized);
-              notifications.insert(0, normalized);
-              unawaited(_persistNotificationsForCurrentRole());
-
-              if (isOpenChat) {
-                final notifId = normalized['id']?.toString().trim() ?? '';
-                if (notifId.isNotEmpty) {
-                  unawaited(markNotificationAsRead(normalized));
-                }
-                _safeNotifyListeners();
-                return;
-              }
-
-              final notifTitle = (normalized['title'] ?? '').toString().trim();
-              final notifBody = (normalized['body'] ?? '').toString().trim();
-              if (notifTitle.isNotEmpty || notifBody.isNotEmpty) {
-                final systemDedupeKey = !isChatEvent &&
-                        orderIdStr.isNotEmpty &&
-                        eventGroup.isNotEmpty &&
-                        eventGroup != 'general' &&
-                        eventGroup != 'push'
-                    ? 'order_event|$role|$orderIdStr|$eventGroup'
-                    : 'chat_or_general|$role|$orderIdStr|${notifTitle.hashCode}|${notifBody.hashCode}';
-                unawaited(NotificationService.showLocalNotification(
-                  notifTitle.isNotEmpty ? notifTitle : 'إشعار جديد 🔔',
-                  notifBody,
-                  payload: orderIdStr.isNotEmpty ? orderIdStr : null,
-                  dedupeKey: systemDedupeKey,
-                ));
-              }
-
-              _safeNotifyListeners();
-            },
-          )
-          .subscribe();
-    } catch (e) {
-      debugPrint('خطأ في Realtime الإشعارات: $e');
-    }
+    return 'fast_notifications_v2_customer_${id.isNotEmpty ? id : 'guest'}';
   }
 
   Future<void> _persistNotificationsForCurrentRole() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final key = _notificationsStorageKey();
-      final trimmed = notifications.take(100).map((item) {
-        final copy = Map<String, dynamic>.from(item);
-        if (copy['time'] is DateTime) {
-          copy['time'] = (copy['time'] as DateTime).toIso8601String();
-        }
-        return copy;
-      }).toList();
-      await prefs.setString(key, jsonEncode(trimmed));
+      final key = _notificationsStorageKeyForCurrentRole();
+      final encoded = jsonEncode(
+        notifications.take(50).map((n) {
+          return {
+            'id': n['id'],
+            'title': (n['title'] ?? '').toString(),
+            'body': (n['body'] ?? '').toString(),
+            'type': (n['type'] ?? 'general').toString(),
+            'order_id': n['order_id']?.toString() ?? '',
+            'is_read': n['is_read'] == true,
+            'created_at': (n['created_at'] ?? '').toString(),
+          };
+        }).toList(),
+      );
+      await prefs.setString(key, encoded);
     } catch (e) {
-      debugPrint('تعذر حفظ الإشعارات محلياً: $e');
+      debugPrint('تعذر حفظ إشعارات الجلسة: $e');
     }
   }
 
   Future<void> _loadSavedNotificationsForCurrentRole() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final key = _notificationsStorageKey();
+      final key = _notificationsStorageKeyForCurrentRole();
       final raw = prefs.getString(key);
       if (raw == null || raw.trim().isEmpty) {
         notifications = [];
@@ -5617,1123 +6508,338 @@ class AppState extends ChangeNotifier {
       final decoded = jsonDecode(raw);
       if (decoded is List) {
         final loaded = <Map<String, dynamic>>[];
-        for (final entry in decoded) {
-          if (entry is Map) {
-            final map = _normalizeNotificationItem(
-              Map<String, dynamic>.from(entry),
-            );
-            _registerSeenNotificationKey(map);
-            loaded.add(map);
+        for (final item in decoded) {
+          if (item is! Map) continue;
+          final map = Map<String, dynamic>.from(item);
+          final title = (map['title'] ?? '').toString().trim();
+          final body = (map['body'] ?? '').toString().trim();
+          final oid = (map['order_id'] ?? '').toString().trim();
+          if (title.isEmpty && body.isEmpty) continue;
+          final dedupe =
+              '${_currentRecipientRole()}|${_currentRecipientId()}|$oid|$title|$body';
+          if (!_seenNotificationKeys.contains(dedupe)) {
+            _seenNotificationKeys.add(dedupe);
+            _seenNotificationOrder.add(dedupe);
+            if (_seenNotificationOrder.length > 200) {
+              final oldest = _seenNotificationOrder.removeAt(0);
+              _seenNotificationKeys.remove(oldest);
+            }
           }
+          loaded.add(map);
         }
         notifications = loaded;
         _safeNotifyListeners();
       }
     } catch (e) {
-      debugPrint('تعذر استرجاع الإشعارات المحفوظة: $e');
+      debugPrint('تعذر تحميل إشعارات الجلسة: $e');
     }
   }
 
-  void recordExternalPushNotification({
+  void _registerSeenNotificationKey(String key) {
+    if (key.isEmpty) return;
+    if (_seenNotificationKeys.contains(key)) return;
+    _seenNotificationKeys.add(key);
+    _seenNotificationOrder.add(key);
+    if (_seenNotificationOrder.length > 200) {
+      final oldest = _seenNotificationOrder.removeAt(0);
+      _seenNotificationKeys.remove(oldest);
+    }
+  }
+
+  void _addNotificationToFeed({
+    required String id,
     required String title,
     required String body,
-    Map<String, dynamic>? data,
+    required String type,
+    String? orderId,
+    bool isRead = false,
+    String? createdAt,
+    bool showSystemLocal = false,
+    String? systemDedupeKey,
   }) {
-    final cleanTitle = title.trim().isNotEmpty ? title.trim() : 'إشعار جديد 🔔';
+    final cleanTitle = title.trim();
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    _syncNotificationServiceContext();
-    final targetRole = (data?['target_role'] ??
-            data?['recipient_role'] ??
-            data?['recipient_type'] ??
-            '')
-        .toString()
-        .trim()
-        .toLowerCase();
-    final targetId = (data?['recipient_id'] ??
-            data?['courier_id'] ??
-            data?['customer_id'] ??
-            '')
-        .toString()
-        .trim();
+    final cleanOrderId = (orderId ?? '').toString().trim();
+    final role = _currentRecipientRole();
+    final recipientId = _currentRecipientId();
 
-    if (targetRole.isNotEmpty &&
-        !_matchesActiveRecipient(targetRole, targetId)) {
+    final contentSig = cleanOrderId.isNotEmpty && type != 'chat_message'
+        ? '$role|$recipientId|$cleanOrderId|${_canonicalEventGroup(type)}'
+        : '$role|$recipientId|$cleanOrderId|$cleanTitle|$cleanBody';
+
+    final alreadyInFeed = notifications.any((n) {
+      if (n['id']?.toString() == id) return true;
+      final existingOrder = (n['order_id'] ?? '').toString().trim();
+      final existingType = (n['type'] ?? '').toString().trim();
+      final existingSig = existingOrder.isNotEmpty && existingType != 'chat_message'
+          ? '$role|$recipientId|$existingOrder|${_canonicalEventGroup(existingType)}'
+          : '$role|$recipientId|$existingOrder|${(n['title'] ?? '').toString().trim()}|${(n['body'] ?? '').toString().trim()}';
+      return existingSig == contentSig;
+    });
+
+    if (alreadyInFeed) return;
+
+    final isFirstTimeSeen = !_seenNotificationKeys.contains(contentSig);
+    _registerSeenNotificationKey(contentSig);
+
+    notifications.insert(0, {
+      'id': id,
+      'title': cleanTitle,
+      'body': cleanBody,
+      'type': type,
+      if (cleanOrderId.isNotEmpty) 'order_id': cleanOrderId,
+      'is_read': isRead,
+      'created_at': createdAt ?? DateTime.now().toIso8601String(),
+    });
+
+    if (notifications.length > 50) {
+      notifications = notifications.take(50).toList();
+    }
+
+    unawaited(_persistNotificationsForCurrentRole());
+    _safeNotifyListeners();
+
+    final shouldShowSystem = showSystemLocal &&
+        isFirstTimeSeen &&
+        !isRead &&
+        !(type == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId));
+
+    if (shouldShowSystem) {
+      unawaited(NotificationService.showLocalNotification(
+        cleanTitle,
+        cleanBody,
+        payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
+        dedupeKey: systemDedupeKey ?? contentSig,
+      ));
+    }
+  }
+
+  Future<void> fetchNotificationsFromSupabase() async {
+    final role = _currentRecipientRole();
+    final recipientId = _currentRecipientId();
+
+    if (role == 'customer' && recipientId.isEmpty) {
+      notifications = [];
+      _safeNotifyListeners();
       return;
     }
 
-    final currentRole = _currentRecipientRole();
-    final orderId =
-        (data?['order_id'] ?? data?['related_id'] ?? data?['orderId'])
-            ?.toString()
-            .trim();
-    final eventType =
-        (data?['type'] ?? data?['event_type'] ?? 'push').toString();
-    final isOpenChat = _canonicalEventGroup(eventType) == 'chat_message' &&
-        orderId != null &&
-        _isChatCurrentlyOpen(orderId);
+    try {
+      List<dynamic> rows = [];
+      if (role == 'admin') {
+        try {
+          rows = await supabase
+              .from('notifications')
+              .select()
+              .eq('recipient_role', 'admin')
+              .order('created_at', ascending: false)
+              .limit(30)
+              .timeout(_fastNetworkTimeout);
+        } catch (_) {
+          rows = await supabase
+              .from('notifications')
+              .select()
+              .order('created_at', ascending: false)
+              .limit(30)
+              .timeout(_fastNetworkTimeout);
+        }
+      } else if (role == 'courier') {
+        final courierId = (currentCourier?['id'] ?? '').toString().trim();
+        final courierName = (currentCourier?['name'] ?? '').toString().trim();
+        final filterVals = <String>{
+          if (courierId.isNotEmpty) courierId,
+          if (courierName.isNotEmpty) courierName,
+        };
+        if (filterVals.isEmpty) return;
 
-    final item = _normalizeNotificationItem({
-      'recipient_role': currentRole,
-      'recipient_id': _currentRecipientId(),
-      'title': cleanTitle,
-      'body': cleanBody,
-      'time': DateTime.now(),
-      'created_at': DateTime.now().toIso8601String(),
-      'type': eventType,
-      'event_type': eventType,
-      'is_read': isOpenChat,
-      if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
-      if (data != null && data.isNotEmpty) 'additionalData': data,
-    });
+        rows = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'courier')
+            .inFilter('recipient_id', filterVals.toList())
+            .order('created_at', ascending: false)
+            .limit(30)
+            .timeout(_fastNetworkTimeout);
+      } else {
+        final formattedPhone = '+967$recipientId';
+        final zeroPhone = '0$recipientId';
+        rows = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'customer')
+            .inFilter('recipient_id', [recipientId, formattedPhone, zeroPhone])
+            .order('created_at', ascending: false)
+            .limit(30)
+            .timeout(_fastNetworkTimeout);
+      }
 
-    if (_isDuplicateNotification(item)) return;
-    _registerSeenNotificationKey(item);
-    notifications.insert(0, item);
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
+      for (final raw in rows.reversed) {
+        if (raw is! Map) continue;
+        final map = Map<String, dynamic>.from(raw);
+        final nRole = (map['recipient_role'] ?? role).toString().trim();
+        final nRecipient = (map['recipient_id'] ?? '').toString().trim();
+        if (!_matchesActiveRecipient(nRole, nRecipient)) continue;
+
+        final nId = (map['id'] ?? DateTime.now().millisecondsSinceEpoch).toString();
+        final nTitle = (map['title'] ?? 'إشعار جديد').toString();
+        final nBody = (map['body'] ?? map['message'] ?? '').toString();
+        final nType =
+            (map['event_type'] ?? map['type'] ?? 'general').toString();
+        final nOrderId = (map['order_id'] ?? '').toString().trim();
+        final nIsRead = map['is_read'] == true;
+        final nCreatedAt = map['created_at']?.toString();
+
+        _addNotificationToFeed(
+          id: nId,
+          title: nTitle,
+          body: nBody,
+          type: nType,
+          orderId: nOrderId.isNotEmpty ? nOrderId : null,
+          isRead: nIsRead,
+          createdAt: nCreatedAt,
+          showSystemLocal: false,
+        );
+      }
+    } catch (e) {
+      debugPrint('تعذر جلب إشعارات الجلسة من Supabase: $e');
+    }
   }
 
-  String _normalizePhone(String phone) {
-    var clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (clean.startsWith('+967')) {
-      clean = clean.substring(4);
-    } else if (clean.startsWith('+')) {
-      clean = clean.substring(1);
-    }
-    if (clean.startsWith('00967')) {
-      clean = clean.substring(5);
-    }
-    if (clean.startsWith('0')) {
-      clean = clean.substring(1);
-    }
-    if (clean.startsWith('967') && clean.length > 9) {
-      clean = clean.substring(3);
-    }
-    return clean;
-  }
+  void listenToNotificationsRealtime() {
+    try {
+      if (_notificationsChannel != null) {
+        unawaited(supabase.removeChannel(_notificationsChannel!));
+      }
+      _notificationsChannel = supabase
+          .channel('public_notifications_realtime_channel')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'notifications',
+            callback: (payload) {
+              if (_isDisposed) return;
+              final map = Map<String, dynamic>.from(payload.newRecord);
+              final nRole = (map['recipient_role'] ?? '').toString().trim();
+              final nRecipient = (map['recipient_id'] ?? '').toString().trim();
+              if (!_matchesActiveRecipient(nRole, nRecipient)) return;
 
-  List<Map<String, dynamic>> get customerOrders {
-    final phoneStr = userProfile?['phone']?.toString() ?? '';
-    if (phoneStr.isEmpty) {
-      return [];
+              final nId =
+                  (map['id'] ?? DateTime.now().millisecondsSinceEpoch).toString();
+              final nTitle = (map['title'] ?? 'إشعار جديد').toString();
+              final nBody = (map['body'] ?? map['message'] ?? '').toString();
+              final nType =
+                  (map['event_type'] ?? map['type'] ?? 'general').toString();
+              final nOrderId = (map['order_id'] ?? '').toString().trim();
+              final nIsRead = map['is_read'] == true;
+              final nCreatedAt = map['created_at']?.toString();
+
+              _addNotificationToFeed(
+                id: nId,
+                title: nTitle,
+                body: nBody,
+                type: nType,
+                orderId: nOrderId.isNotEmpty ? nOrderId : null,
+                isRead: nIsRead,
+                createdAt: nCreatedAt,
+                showSystemLocal: true,
+              );
+            },
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint('خطأ في Realtime الإشعارات: $e');
     }
-    final myPhone = _normalizePhone(phoneStr);
-
-    return orders.where((o) {
-      final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
-      return orderPhone.isNotEmpty && orderPhone == myPhone;
-    }).toList();
-  }
-
-  void addNotification(String title, String body) {
-    addLocalNotification(title, body);
   }
 
   void addLocalNotification(
     String title,
     String body, {
-    String? type,
+    String type = 'general',
     String? orderId,
-    bool showSystemLocal = false,
-    bool persistToDb = false,
+    bool persistToDb = true,
+    bool? showSystemLocal,
   }) {
-    final now = DateTime.now();
-    _syncNotificationServiceContext();
-    final currentRole = _currentRecipientRole();
-    final cleanOrderId = orderId?.trim() ?? '';
-    final cleanType = (type ?? 'general').trim();
-    final eventGroup = _canonicalEventGroup(cleanType);
-    final isChatEvent = eventGroup == 'chat_message';
-    final isOpenChat = isChatEvent && _isChatCurrentlyOpen(cleanOrderId);
+    final cleanTitle = title.trim();
+    final cleanBody = body.trim();
+    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final item = _normalizeNotificationItem({
-      'recipient_role': currentRole,
-      'recipient_id': _currentRecipientId(),
-      'title': title.trim(),
-      'body': body.trim(),
-      'time': now,
-      'created_at': now.toIso8601String(),
-      'type': cleanType,
-      'event_type': cleanType,
-      'is_read': isOpenChat,
-      if (cleanOrderId.isNotEmpty) 'order_id': cleanOrderId,
-    });
+    final cleanOrderId = (orderId ?? '').toString().trim();
+    final shouldShowSystem = showSystemLocal ??
+        !(type == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId));
 
-    if (_isDuplicateNotification(item)) return;
-    if (!isChatEvent &&
-        cleanOrderId.isNotEmpty &&
-        eventGroup.isNotEmpty &&
-        eventGroup != 'general' &&
-        _isRecentOrderEventNotified(currentRole, cleanOrderId, eventGroup)) {
-      _registerSeenNotificationKey(item);
-      return;
-    }
-
-    _registerSeenNotificationKey(item);
-    notifications.insert(0, item);
-    unawaited(_persistNotificationsForCurrentRole());
+    _addNotificationToFeed(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      title: cleanTitle,
+      body: cleanBody,
+      type: type,
+      orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
+      isRead: false,
+      createdAt: DateTime.now().toIso8601String(),
+      showSystemLocal: shouldShowSystem,
+    );
 
     if (persistToDb) {
-      unawaited(_dispatchUnifiedPushEvent(
-        recipientType: currentRole,
-        recipientId: _currentRecipientId(),
-        title: title.trim(),
-        body: body.trim(),
-        eventType: cleanType,
-        orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-      ));
-    }
-
-    if (showSystemLocal && !isOpenChat) {
-      final systemDedupeKey = !isChatEvent &&
-              cleanOrderId.isNotEmpty &&
-              eventGroup.isNotEmpty &&
-              eventGroup != 'general'
-          ? 'order_event|$currentRole|$cleanOrderId|$eventGroup'
-          : 'chat_or_general|$currentRole|$cleanOrderId|${title.trim().hashCode}|${body.trim().hashCode}';
-      unawaited(NotificationService.showLocalNotification(
-        title.trim(),
-        body.trim(),
-        payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        dedupeKey: systemDedupeKey,
-      ));
-    }
-    _safeNotifyListeners();
-  }
-
-  void _upsertOrderInList(Map rawOrder) {
-    final orderMap = _normalizeOrderFinancials(rawOrder);
-    final idStr = orderMap['id']?.toString() ?? '';
-    final trackStr = orderMap['tracking_code']?.toString() ?? '';
-
-    orders.removeWhere((o) {
-      final oId = o['id']?.toString() ?? '';
-      final oTrack = o['tracking_code']?.toString() ?? '';
-      final sameId = idStr.isNotEmpty && oId == idStr;
-      final sameTrack = trackStr.isNotEmpty && oTrack == trackStr;
-      return sameId || sameTrack;
-    });
-
-    orders.add(orderMap);
-    _sortOrders();
-  }
-
-  void _sortOrders() {
-    orders.sort((a, b) {
-      final timeA = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
-          DateTime.fromMillisecondsSinceEpoch(0);
-      final timeB = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
-          DateTime.fromMillisecondsSinceEpoch(0);
-      if (timeA != timeB) {
-        return timeB.compareTo(timeA);
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
+      if (role == 'admin' || recipientId.isNotEmpty) {
+        unawaited(_dispatchUnifiedPushEvent(
+          recipientType: role,
+          recipientId: role == 'admin' ? 'all' : recipientId,
+          title: cleanTitle,
+          body: cleanBody,
+          eventType: type,
+          orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
+        ));
       }
-      final idA = int.tryParse(a['id']?.toString() ?? '0') ?? 0;
-      final idB = int.tryParse(b['id']?.toString() ?? '0') ?? 0;
-      return idB.compareTo(idA);
-    });
-  }
-
-  void listenToOrdersRealtime() {
-    unawaited(_initOrdersRealtime());
-  }
-
-  Future<void> _initOrdersRealtime() async {
-    try {
-      if (_ordersChannel != null) {
-        await supabase.removeChannel(_ordersChannel!);
-        _ordersChannel = null;
-      }
-
-      if (isAdminLoggedIn || currentCourier != null) {
-        final initialData = await supabase
-            .from('orders')
-            .select()
-            .timeout(_fastNetworkTimeout);
-        orders = List<Map<String, dynamic>>.from(initialData)
-            .map(_normalizeOrderFinancials)
-            .toList();
-        _sortOrders();
-        unawaited(fetchPopularStats());
-        if (isAdminLoggedIn) {
-          unawaited(fetchAdminFinancialReports());
-        }
-        _safeNotifyListeners();
-
-        _ordersChannel = supabase
-            .channel('public_orders_realtime_staff')
-            .onPostgresChanges(
-              event: PostgresChangeEvent.all,
-              schema: 'public',
-              table: 'orders',
-              callback: (payload) {
-                if (_isDisposed) return;
-                if (payload.eventType == PostgresChangeEvent.insert) {
-                  _upsertOrderInList(payload.newRecord);
-                } else if (payload.eventType == PostgresChangeEvent.update) {
-                  _upsertOrderInList(
-                    _normalizeOrderFinancials(payload.newRecord),
-                  );
-                } else if (payload.eventType == PostgresChangeEvent.delete) {
-                  orders.removeWhere((o) =>
-                      o['id'].toString() ==
-                      payload.oldRecord['id'].toString());
-                }
-
-                unawaited(fetchPopularStats());
-                if (isAdminLoggedIn) {
-                  unawaited(fetchAdminFinancialReports());
-                }
-                _safeNotifyListeners();
-              },
-            )
-            .subscribe();
-      } else {
-        final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-        if (myPhone.isEmpty) return;
-
-        orders = await _fetchCustomerOrdersScoped();
-        _sortOrders();
-        _safeNotifyListeners();
-
-        _ordersChannel = supabase
-            .channel('public_orders_realtime_customer_$myPhone')
-            .onPostgresChanges(
-              event: PostgresChangeEvent.all,
-              schema: 'public',
-              table: 'orders',
-              filter: PostgresChangeFilter(
-                type: PostgresChangeFilterType.eq,
-                column: 'phone',
-                value: myPhone,
-              ),
-              callback: (payload) {
-                if (_isDisposed) return;
-                if (payload.eventType == PostgresChangeEvent.insert) {
-                  _upsertOrderInList(payload.newRecord);
-                } else if (payload.eventType == PostgresChangeEvent.update) {
-                  _upsertOrderInList(
-                    _normalizeOrderFinancials(payload.newRecord),
-                  );
-                } else if (payload.eventType == PostgresChangeEvent.delete) {
-                  orders.removeWhere((o) =>
-                      o['id'].toString() ==
-                      payload.oldRecord['id'].toString());
-                }
-                _safeNotifyListeners();
-              },
-            )
-            .subscribe();
-      }
-    } catch (e) {
-      debugPrint('خطأ في Realtime الطلبات: $e');
     }
   }
 
-  bool isRestaurantOrder(Map order) {
-    if (order['is_restaurant'] == true) return true;
-    final restName = order['restaurant_name']?.toString().trim() ?? '';
-    final restId = order['restaurant_id']?.toString().trim() ?? '';
-    return restId.isNotEmpty ||
-        (restName.isNotEmpty &&
-            restName != 'متجر عام' &&
-            restName != 'خدمة الطلبات الخاصة');
-  }
-
-  Future<void> createOrder({
-    required String customerName,
-    required String phone,
-    required String address,
-    required String itemsDesc,
-    required double productsTotal,
-    required String paymentMethod,
-    required String paymentAccount,
-    double? latitude,
-    double? longitude,
-    String? notes,
-  }) async {
-    if (_isCreatingOrder) {
-      throw Exception('جاري إرسال طلبك الحالي، يرجى الانتظار قليلاً...');
-    }
-    _isCreatingOrder = true;
-
-    try {
-      if (!isStoreOpen) {
-        throw Exception(
-            'عذراً، التطبيق مغلق حالياً (أوقات الدوام من $startHour:00 إلى $endHour:00). لا يمكن استقبال طلبات جديدة.');
-      }
-
-      if (_cartItems.isEmpty) {
-        throw Exception('السلة فارغة، يرجى إضافة منتجات قبل تأكيد الطلب.');
-      }
-
-      final normalizedPhone = _normalizePhone(phone);
-      if (normalizedPhone.isEmpty || normalizedPhone.length < 9) {
-        throw Exception('رقم الهاتف غير صالح، يرجى التحقق من بيانات حسابك.');
-      }
-
-      final cleanName = customerName.trim().isNotEmpty
-          ? customerName.trim()
-          : (userProfile?['name']?.toString().trim() ?? 'عميل');
-      final cleanAddress = address.trim();
-      if (cleanAddress.length < 3) {
-        throw Exception('الرجاء إدخال عنوان توصيل واضح ومفصل.');
-      }
-
-      final extractedCoords = extractCoordinatesFromAddress(cleanAddress);
-      final resolvedLat = latitude ?? extractedCoords?['latitude'];
-      final resolvedLng = longitude ?? extractedCoords?['longitude'];
-
-      final now = DateTime.now();
-      final fingerprint =
-          '$normalizedPhone|$cleanAddress|${itemsDesc.trim()}|${productsTotal.toStringAsFixed(0)}';
-      if (_lastOrderFingerprint == fingerprint &&
-          _lastOrderSentAt != null &&
-          now.difference(_lastOrderSentAt!).inSeconds < 20) {
-        final remaining = 20 - now.difference(_lastOrderSentAt!).inSeconds;
-        throw Exception(
-          'تم إرسال نفس الطلب للتو، يرجى الانتظار $remaining ثانية قبل إعادة المحاولة.',
-        );
-      }
-
-      final clientRequestKey =
-          'req_${DateTime.now().microsecondsSinceEpoch}_$normalizedPhone';
-
-      final itemsPayload = _cartItems.map((cartItem) {
-        final isCustom = cartItem.id.startsWith('custom_');
-        return <String, dynamic>{
-          'product_id': cartItem.id,
-          'name': cartItem.name,
-          'quantity': cartItem.quantity,
-          'is_custom': isCustom,
-          if (isCustom || cartItem.price > 0) 'unit_price': cartItem.price,
-        };
-      }).toList();
-
-      JsonMap order = {};
-      var trackingCode = '';
-      String? lastBackendError;
-
-      if (_hasConfiguredBackend) {
-        try {
-          final responseData = await ApiService.createOrder(
-            items: itemsPayload,
-            address: cleanAddress,
-            notes: (notes ?? itemsDesc).trim(),
-            customerName: cleanName,
-            phone: normalizedPhone,
-            couponCode: activeCouponCode,
-            paymentMethod: paymentMethod,
-            paymentAccount: paymentAccount,
-            clientRequestKey: clientRequestKey,
-            token: _accessToken,
-          ).timeout(const Duration(seconds: 25));
-
-          if (responseData['order'] is Map) {
-            order = Map<String, dynamic>.from(responseData['order']);
-            trackingCode = (responseData['tracking_code'] ??
-                    order['tracking_code'] ??
-                    '')
-                .toString()
-                .trim();
-          }
-        } catch (e) {
-          lastBackendError = e.toString().replaceAll('Exception: ', '');
-          debugPrint('تعذر إنشاء الطلب عبر Node.js، التحويل إلى Edge Function: $e');
-        }
-      }
-
-      if (order.isEmpty) {
-        final netProductsTotal =
-            (productsTotal - couponDiscountAmount).clamp(0.0, double.infinity);
-
-        final edgePayload = <String, dynamic>{
-          'customer_name': cleanName,
-          'phone': normalizedPhone,
-          'address': cleanAddress,
-          'items': itemsPayload,
-          'items_description': itemsDesc.trim(),
-          'items_desc': itemsDesc.trim(),
-          'products_total': netProductsTotal,
-          'payment_method': paymentMethod.trim(),
-          'payment_account': paymentAccount.trim(),
-          'notes': (notes ?? itemsDesc).trim(),
-          'client_request_key': clientRequestKey,
-          if (activeCouponCode != null && activeCouponCode!.isNotEmpty)
-            'coupon_code': activeCouponCode,
-          if (resolvedLat != null) 'latitude': resolvedLat,
-          if (resolvedLng != null) 'longitude': resolvedLng,
-        };
-
-        try {
-          final edgeRes = await _invokeEdgeFunction(
-            'create-order',
-            edgePayload,
-            timeout: const Duration(seconds: 25),
-          );
-          if (edgeRes['order'] is Map) {
-            order = Map<String, dynamic>.from(edgeRes['order']);
-          } else if (edgeRes['id'] != null ||
-              edgeRes['tracking_code'] != null) {
-            order = Map<String, dynamic>.from(edgeRes);
-          }
-          trackingCode =
-              (edgeRes['tracking_code'] ?? order['tracking_code'] ?? '')
-                  .toString()
-                  .trim();
-        } catch (edgeErr) {
-          final cleanEdgeErr =
-              edgeErr.toString().replaceAll('Exception: ', '');
-          throw Exception(
-            cleanEdgeErr.isNotEmpty
-                ? cleanEdgeErr
-                : (lastBackendError ?? 'تعذر الاتصال بالخادم لإنشاء الطلب.'),
-          );
-        }
-      }
-
-      if (order.isEmpty && trackingCode.isEmpty) {
-        throw Exception(
-          lastBackendError ??
-              'لم يستجب الخادم بتأكيد الطلب، يرجى التحقق من الإنترنت والمحاولة مرة أخرى.',
-        );
-      }
-
-      _lastOrderFingerprint = fingerprint;
-      _lastOrderSentAt = DateTime.now();
-
-      final orderId = order['id'];
-      final hasUnpriced = orderHasUnpricedItems(order) ||
-          itemsDesc.contains('يحدد لاحقاً') ||
-          itemsDesc.contains('يحدد لاحقا');
-
-      lastOrderTrackingCode = trackingCode.isNotEmpty ? trackingCode : null;
-      userProfile = {
-        ...?_userProfileData,
-        'phone': normalizedPhone,
-        'name': cleanName,
-        'city': currentCity,
-        'address': cleanAddress,
-      };
-      _syncNotificationServiceContext();
-
-      if (order.isNotEmpty) {
-        if (trackingCode.isNotEmpty) {
-          order['tracking_code'] = trackingCode;
-        }
-        _upsertOrderInList(order);
-      }
-
-      _cartItems.clear();
-      removeCoupon();
-
-      addLocalNotification(
-        'تم استلام الطلب #${orderId ?? ''}',
-        hasUnpriced
-            ? 'طلبك بانتظار تحديد رسوم التوصيل من المشرف، ثم سيقوم المندوب بتسعير المنتجات وإرسال إجمالي الطلب إليك.'
-            : 'طلبك بانتظار مراجعة المشرف وتحديد رسوم التوصيل.',
-        type: 'new_order',
-        orderId: orderId?.toString(),
-        showSystemLocal: true,
-        persistToDb: false,
-      );
+  void markNotificationAsRead(String id) {
+    final idx = notifications.indexWhere((n) => n['id'].toString() == id);
+    if (idx != -1) {
+      notifications[idx]['is_read'] = true;
+      unawaited(_persistNotificationsForCurrentRole());
       _safeNotifyListeners();
-
-      unawaited(() async {
-        await _persistUserSessionToPrefs(userProfile!);
-        if (!isAdminLoggedIn && currentCourier == null) {
-          await syncFcmTokenForCurrentUsers();
-        }
-        final prefs = await SharedPreferences.getInstance();
-        if (orderId != null) {
-          await prefs.setString('fast_last_order_id', orderId.toString());
-        }
-        if (trackingCode.isNotEmpty) {
-          await prefs.setString('fast_last_tracking_code', trackingCode);
-        }
-        if (order.isEmpty) {
-          await fetchOrders();
-        }
-        await fetchPopularStats();
-        if (isAdminLoggedIn) {
-          await fetchAdminFinancialReports();
-        }
-
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'admin',
-          recipientId: 'all',
-          title: 'طلب جديد #${orderId ?? ''}',
-          body: 'طلب من $cleanName ($normalizedPhone) بانتظار التسعير.',
-          eventType: 'new_order',
-          orderId: orderId,
-        );
-      }());
-    } catch (e) {
-      debugPrint('خطأ أثناء إرسال الطلب: $e');
-      rethrow;
-    } finally {
-      _isCreatingOrder = false;
+      final intId = int.tryParse(id);
+      if (intId != null) {
+        unawaited(() async {
+          try {
+            await supabase
+                .from('notifications')
+                .update({'is_read': true})
+                .eq('id', intId)
+                .timeout(_fastNetworkTimeout);
+          } catch (_) {}
+        }());
+      }
     }
   }
 
-  Future<void> setOrderDeliveryFee(
-    dynamic orderId,
-    double fee,
-    String courierName,
-  ) async {
-    try {
-      final intOrderId = int.tryParse(orderId.toString());
-      if (intOrderId == null) {
-        throw Exception('معرف الطلب غير صالح.');
-      }
-
-      if (!isStoreOpen) {
-        throw Exception('المتجر مغلق حالياً، لا يمكن إسناد الطلبات.');
-      }
-
-      final double cleanFee = fee > 0 ? fee : 0.0;
-      final cleanCourierName =
-          courierName.trim().isEmpty ? 'مندوب عام' : courierName.trim();
-
-      Map<String, dynamic>? matchedCourierRow;
-      for (final c in couriers) {
-        if ((c['name'] ?? '').toString().trim().toLowerCase() ==
-            cleanCourierName.toLowerCase()) {
-          matchedCourierRow = c;
-          break;
-        }
-      }
-
-      String? matchedCourierId = matchedCourierRow?['id']?.toString().trim();
-
-      if ((matchedCourierId == null || matchedCourierId.isEmpty) &&
-          cleanCourierName != 'مندوب عام') {
-        try {
-          final cRow = await supabase
-              .from('couriers')
-              .select()
-              .ilike('name', cleanCourierName)
-              .limit(1)
-              .maybeSingle()
-              .timeout(_fastNetworkTimeout);
-          if (cRow != null) {
-            matchedCourierRow = Map<String, dynamic>.from(cRow);
-            if (cRow['id'] != null) {
-              matchedCourierId = cRow['id'].toString().trim();
-            }
-          }
-        } catch (_) {}
-      }
-
-      if (cleanCourierName != 'مندوب عام' &&
-          matchedCourierRow != null &&
-          !isCourierPresentToday(matchedCourierRow)) {
-        throw Exception('المندوب ($cleanCourierName) غير مداوم اليوم.');
-      }
-
-      final existing = orders.firstWhere(
-        (o) => o['id'].toString() == intOrderId.toString(),
-        orElse: () => <String, dynamic>{},
-      );
-      final bool hasUnpriced = orderHasUnpricedItems(existing);
-      final double prodTotal = getOrderProductsTotal(existing);
-      final double grandTotal = prodTotal + cleanFee;
-
-      final String targetStatus =
-          hasUnpriced ? 'waitingCourierApproval' : 'pricingSentToCustomer';
-      final String adminMsg = hasUnpriced
-          ? 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي) وإرسال الطلب مباشرة للمندوب لتسعير المنتجات.'
-          : 'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي)، بانتظار موافقتك.';
-
-      JsonMap updatedOrder = {};
-
-      if (_hasConfiguredBackend && !hasUnpriced) {
-        try {
-          final responseData = await ApiService.adminPricingOrder(
-            _accessToken ?? '',
-            intOrderId,
-            cleanFee,
-            cleanCourierName,
-            courierId: matchedCourierId,
-          ).timeout(_fastNetworkTimeout);
-
-          if (responseData['order'] is Map) {
-            updatedOrder = Map<String, dynamic>.from(responseData['order']);
-          }
-        } catch (_) {}
-      }
-
-      if (updatedOrder.isEmpty) {
-        final updateData = <String, dynamic>{
-          'delivery_fee': cleanFee,
-          'assigned_courier': cleanCourierName,
-          'driver_name': cleanCourierName,
-          if (matchedCourierId != null && matchedCourierId.isNotEmpty)
-            'courier_id': matchedCourierId,
-          'status': targetStatus,
-          'is_fee_sent': !hasUnpriced,
-          'products_total': prodTotal,
-          'total_price': grandTotal,
-          'total_amount': grandTotal,
-          'admin_message': adminMsg,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        };
-
-        final row = await supabase
-            .from('orders')
-            .update(updateData)
-            .eq('id', intOrderId)
-            .select()
-            .single()
-            .timeout(_fastNetworkTimeout);
-
-        updatedOrder = Map<String, dynamic>.from(row);
-      }
-
-      if (updatedOrder.isNotEmpty) {
-        _upsertOrderInList(updatedOrder);
-      } else {
-        unawaited(fetchOrders());
-      }
-
-      if (isAdminLoggedIn) {
-        unawaited(fetchAdminFinancialReports());
-      }
-      _safeNotifyListeners();
-
-      unawaited(() async {
-        final courierRecipient =
-            (matchedCourierId != null && matchedCourierId.isNotEmpty)
-                ? matchedCourierId
-                : cleanCourierName;
-
-        if (hasUnpriced) {
-          if (courierRecipient.isNotEmpty && courierRecipient != 'مندوب عام') {
-            await _dispatchUnifiedPushEvent(
-              recipientType: 'courier',
-              recipientId: courierRecipient,
-              title: 'طلب جديد لتسعير المنتجات #$intOrderId 🛒',
-              body:
-                  'تم تحديد رسوم التوصيل (${cleanFee.toStringAsFixed(0)} ر.ي). يرجى إدخال سعر المنتجات وإرساله للعميل.',
-              eventType: 'courier_assigned',
-              orderId: intOrderId,
-            );
-          }
-        } else {
-          final custPhone = _normalizePhone(
-            (updatedOrder['phone'] ?? existing['phone'] ?? '').toString(),
-          );
-          if (custPhone.isNotEmpty) {
-            await _dispatchUnifiedPushEvent(
-              recipientType: 'customer',
-              recipientId: custPhone,
-              title: 'تم تحديد سعر التوصيل للطلب #$intOrderId',
-              body:
-                  'رسوم التوصيل: ${cleanFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.',
-              eventType: 'pricing_sent',
-              orderId: intOrderId,
-            );
-          }
-        }
-      }());
-    } catch (e) {
-      debugPrint('خطأ في تحديد رسوم التوصيل: $e');
-      throw Exception('تعذر تحديد رسوم التوصيل: $e');
+  void markAllNotificationsAsRead() {
+    for (final n in notifications) {
+      n['is_read'] = true;
     }
-  }
-
-  Future<void> _submitCustomerOrderAction(dynamic orderId, String action) async {
-    final intOrderId = int.tryParse(orderId.toString());
-    if (intOrderId == null) {
-      throw Exception('معرف الطلب غير صالح.');
-    }
-
-    final existingOrder = orders.firstWhere(
-      (o) => o['id'].toString() == intOrderId.toString(),
-      orElse: () => <String, dynamic>{},
-    );
-    final currentOrderStatus =
-        (existingOrder['status'] ?? '').toString().trim();
-    final bool isApprovingFinalPrice = action == 'approve' &&
-        (currentOrderStatus == 'finalPricingSentToCustomer' ||
-            currentOrderStatus == 'final_pricing_sent_to_customer');
-
-    final newStatus = action == 'approve'
-        ? (isApprovingFinalPrice ? 'onTheWay' : 'approvedByCustomer')
-        : 'cancelledByCustomer';
-    final statusMessage = action == 'approve'
-        ? (isApprovingFinalPrice
-            ? 'وافق العميل على السعر النهائي (المنتجات + التوصيل)، المندوب في طريقه للتسليم'
-            : 'وافق العميل على رسوم التوصيل، الطلب بانتظار المندوب')
-        : 'ألغى العميل الطلب';
-
-    final orderTrackingCode =
-        (existingOrder['tracking_code'] ?? lastOrderTrackingCode ?? '')
-            .toString()
-            .trim();
-    final customerPhone = _normalizePhone(
-      (existingOrder['phone'] ?? userProfile?['phone'] ?? '').toString(),
-    );
-
-    JsonMap updatedMap = {};
-
-    if (_hasConfiguredBackend && !isApprovingFinalPrice) {
-      try {
-        final responseData = await _postBackend(
-          '/api/orders/$intOrderId/customer-action',
-          {'action': action},
-          timeout: _fastNetworkTimeout,
-        );
-
-        if (responseData['order'] is Map) {
-          updatedMap = Map<String, dynamic>.from(responseData['order']);
-          _upsertOrderInList(updatedMap);
-        }
-      } catch (_) {}
-    }
-
-    if (updatedMap.isEmpty) {
-      final edgeRes = await _invokeEdgeFunction('customer-order-action', {
-        'order_id': intOrderId,
-        'action': action,
-        'status': newStatus,
-        'admin_message': statusMessage,
-        if (orderTrackingCode.isNotEmpty) 'tracking_code': orderTrackingCode,
-        if (customerPhone.isNotEmpty) 'phone': customerPhone,
-      });
-
-      if (edgeRes['order'] is Map) {
-        updatedMap = Map<String, dynamic>.from(edgeRes['order']);
-        _upsertOrderInList(updatedMap);
-      } else {
-        final optimistic = <String, dynamic>{
-          ...existingOrder,
-          'id': intOrderId,
-          'status': newStatus,
-          'admin_message': statusMessage,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        };
-        updatedMap = optimistic;
-        _upsertOrderInList(optimistic);
-      }
-    }
-
-    if (isAdminLoggedIn) {
-      unawaited(fetchAdminFinancialReports());
-    }
+    unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
-
-    unawaited(() async {
-      final existing = orders.firstWhere(
-        (o) => o['id'].toString() == intOrderId.toString(),
-        orElse: () => <String, dynamic>{},
-      );
-      final courierTarget = (updatedMap['courier_id'] ??
-              existing['courier_id'] ??
-              updatedMap['assigned_courier'] ??
-              existing['assigned_courier'] ??
-              '')
-          .toString()
-          .trim();
-      if (action == 'approve' &&
-          courierTarget.isNotEmpty &&
-          courierTarget != 'لم يتم التعيين') {
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'courier',
-          recipientId: courierTarget,
-          title: isApprovingFinalPrice
-              ? 'وافق العميل على السعر النهائي للطلب #$intOrderId ✅'
-              : 'وافق العميل على رسوم التوصيل للطلب #$intOrderId',
-          body: isApprovingFinalPrice
-              ? 'الطلب #$intOrderId جاهز للتسليم مباشرة.'
-              : 'الطلب #$intOrderId جاهز لقبولك وتوصيله.',
-          eventType: isApprovingFinalPrice
-              ? 'final_price_approved_by_customer'
-              : 'approved_by_customer',
-          orderId: intOrderId,
-        );
-      } else if (action != 'approve') {
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'admin',
-          recipientId: 'all',
-          title: 'ألغى العميل الطلب #$intOrderId',
-          body: 'قام العميل بإلغاء الطلب #$intOrderId.',
-          eventType: 'cancelled_by_customer',
-          orderId: intOrderId,
-        );
-      }
-    }());
   }
 
-  Future<void> customerApprovePricing(dynamic orderId) async {
-    await _submitCustomerOrderAction(orderId, 'approve');
-    addLocalNotification(
-      'تأكيد الطلب',
-      'تم تأكيد السعر وإرسال الطلب للمندوب',
-      type: 'approved_by_customer',
-      orderId: orderId?.toString(),
-      showSystemLocal: false,
-      persistToDb: false,
-    );
-  }
-
-  Future<void> customerConfirmOrder(dynamic orderId) async {
-    await customerApprovePricing(orderId);
-  }
-
-  Future<void> customerCancelOrder(dynamic orderId) async {
-    await _submitCustomerOrderAction(orderId, 'cancel');
-    addLocalNotification(
-      'إلغاء الطلب',
-      'تم إلغاء الطلب بناءً على طلبك',
-      type: 'cancelled_by_customer',
-      orderId: orderId?.toString(),
-      showSystemLocal: false,
-      persistToDb: false,
-    );
-  }
-
-  Future<void> _submitCourierOrderAction(dynamic orderId, String action) async {
-    if (currentCourier == null) {
-      throw Exception('جلسة المندوب غير صالحة.');
-    }
-
-    final intOrderId = int.tryParse(orderId.toString());
-    if (intOrderId == null) {
-      throw Exception('معرف الطلب غير صالح.');
-    }
-
-    final String newStatus;
-    if (action == 'accept') {
-      newStatus = 'acceptedByCourier';
-    } else if (action == 'reject') {
-      newStatus = 'rejectedByCourier';
-    } else if (action == 'arrived') {
-      newStatus = 'arrivedToCustomer';
-    } else if (action == 'on_the_way') {
-      newStatus = 'onTheWay';
-    } else {
-      newStatus = 'delivered';
-    }
-
-    final existingOrder = orders.firstWhere(
-      (o) => o['id'].toString() == intOrderId.toString(),
-      orElse: () => <String, dynamic>{},
-    );
-
-    JsonMap updatedMap = {};
-
-    if (_hasConfiguredBackend) {
-      try {
-        final responseData = await ApiService.courierUpdateOrderStatus(
-          _accessToken ?? '',
-          intOrderId,
-          newStatus,
-        ).timeout(_fastNetworkTimeout);
-
-        if (responseData['order'] is Map) {
-          updatedMap = Map<String, dynamic>.from(responseData['order']);
-          _upsertOrderInList(updatedMap);
-        }
-      } catch (_) {}
-    }
-
-    if (updatedMap.isEmpty) {
-      final edgeRes = await _invokeEdgeFunction('courier-update-order', {
-        'order_id': intOrderId,
-        'action': action,
-        'status': newStatus,
-        'courier_id': (currentCourier?['id'] ?? '').toString(),
-        'courier_name': (currentCourier?['name'] ?? '').toString(),
-        if (newStatus == 'delivered') 'payment_status': 'collected',
-      });
-
-      if (edgeRes['order'] is Map) {
-        updatedMap = Map<String, dynamic>.from(edgeRes['order']);
-        _upsertOrderInList(updatedMap);
-      } else {
-        final optimistic = <String, dynamic>{
-          ...existingOrder,
-          'id': intOrderId,
-          'status': newStatus,
-          if (newStatus == 'delivered') 'payment_status': 'collected',
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        };
-        updatedMap = optimistic;
-        _upsertOrderInList(optimistic);
-      }
-    }
-
-    unawaited(fetchPopularStats());
-    if (isAdminLoggedIn) {
-      unawaited(fetchAdminFinancialReports());
-    }
+  void deleteNotification(String id) {
+    notifications.removeWhere((n) => n['id'].toString() == id);
+    unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
-
-    unawaited(() async {
-      final existing = orders.firstWhere(
-        (o) => o['id'].toString() == intOrderId.toString(),
-        orElse: () => <String, dynamic>{},
-      );
-      final custPhone = _normalizePhone(
-        (updatedMap['phone'] ?? existing['phone'] ?? '').toString(),
-      );
-      if (custPhone.isNotEmpty) {
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'customer',
-          recipientId: custPhone,
-          title: 'تحديث طلبك #$intOrderId',
-          body: 'الحالة الجديدة: ${getArabicStatus(newStatus)}',
-          eventType: newStatus,
-          orderId: intOrderId,
-        );
-      }
-
-      if (newStatus == 'rejectedByCourier' || newStatus == 'delivered') {
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'admin',
-          recipientId: 'all',
-          title: 'تحديث من المندوب على الطلب #$intOrderId',
-          body: 'الحالة الجديدة: ${getArabicStatus(newStatus)}',
-          eventType: newStatus,
-          orderId: intOrderId,
-        );
-      }
-    }());
   }
 
-  Future<void> courierRespondToOrder(dynamic orderId, bool accepted) async {
-    await _submitCourierOrderAction(orderId, accepted ? 'accept' : 'reject');
-  }
-
-  Future<void> courierStartDelivery(dynamic orderId) async {
-    await _submitCourierOrderAction(orderId, 'on_the_way');
-  }
-
-  Future<void> courierUpdateArrival(dynamic orderId) async {
-    await _submitCourierOrderAction(orderId, 'arrived');
-  }
-
-  Future<void> courierSubmitProductsPrice(
-    dynamic orderId,
-    double variableProductsPrice, {
-    double? fixedProductsPrice,
-  }) async {
-    if (currentCourier == null) {
-      throw Exception('جلسة المندوب غير صالحة.');
-    }
-    final intOrderId = int.tryParse(orderId.toString());
-    if (intOrderId == null) {
-      throw Exception('معرف الطلب غير صالح.');
-    }
-    if (variableProductsPrice <= 0) {
-      throw Exception('الرجاء إدخال سعر صحيح للمنتجات أكبر من صفر.');
-    }
-
-    final existing = orders.firstWhere(
-      (o) => o['id'].toString() == intOrderId.toString(),
-      orElse: () => <String, dynamic>{},
-    );
-
-    double baseFixedSubtotal = fixedProductsPrice ?? 0.0;
-    if (fixedProductsPrice == null) {
-      try {
-        final itemRows = await supabase
-            .from('order_items')
-            .select('quantity, unit_price, price')
-            .eq('order_id', intOrderId)
-            .timeout(_fastNetworkTimeout);
-        var sumFixed = 0.0;
-        for (final row in itemRows) {
-          final qty = int.tryParse(row['quantity']?.toString() ?? '1') ?? 1;
-          final unitP = _parseNum(row['unit_price'] ?? row['price']);
-          if (unitP > 0) {
-            sumFixed += unitP * (qty > 0 ? qty : 1);
-          }
-        }
-        baseFixedSubtotal = sumFixed;
-      } catch (_) {
-        final status = (existing['status'] ?? '').toString().trim();
-        if (status != 'finalPricingSentToCustomer' &&
-            status != 'final_pricing_sent_to_customer') {
-          baseFixedSubtotal = getOrderProductsTotal(existing);
-        }
-      }
-    }
-
-    final double deliveryFee = getOrderDeliveryFee(existing);
-    final double totalProducts =
-        (baseFixedSubtotal > 0 ? baseFixedSubtotal : 0.0) +
-            variableProductsPrice;
-    final double grandTotal = totalProducts + deliveryFee;
-    final String adminMsg =
-        'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي + رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي = الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي (بانتظار موافقتك).';
-
-    final edgeRes = await _invokeEdgeFunction('courier-update-order', {
-      'order_id': intOrderId,
-      'action': 'submit_pricing',
-      'status': 'finalPricingSentToCustomer',
-      'courier_id': (currentCourier?['id'] ?? '').toString(),
-      'courier_name': (currentCourier?['name'] ?? '').toString(),
-      'products_total': totalProducts,
-      'variable_products_price': variableProductsPrice,
-      'total_price': grandTotal,
-      'total_amount': grandTotal,
-      'admin_message': adminMsg,
-    });
-
-    JsonMap updatedMap;
-    if (edgeRes['order'] is Map) {
-      updatedMap = Map<String, dynamic>.from(edgeRes['order']);
-    } else {
-      updatedMap = <String, dynamic>{
-        ...existing,
-        'id': intOrderId,
-        'products_total': totalProducts,
-        'total_price': grandTotal,
-        'total_amount': grandTotal,
-        'status': 'finalPricingSentToCustomer',
-        'admin_message': adminMsg,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      };
-    }
-
-    _upsertOrderInList(updatedMap);
-    if (isAdminLoggedIn) {
-      unawaited(fetchAdminFinancialReports());
-    }
+  void clearNotifications() {
+    notifications.clear();
+    unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
-
-    unawaited(() async {
-      final custPhone = _normalizePhone(
-        (updatedMap['phone'] ?? existing['phone'] ?? '').toString(),
-      );
-      if (custPhone.isNotEmpty) {
-        await _dispatchUnifiedPushEvent(
-          recipientType: 'customer',
-          recipientId: custPhone,
-          title: 'تفاصيل سعر الطلب #$intOrderId 💰',
-          body:
-              'سعر المنتجات: ${totalProducts.toStringAsFixed(0)} ر.ي | رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي | الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى الموافقة.',
-          eventType: 'final_pricing_sent',
-          orderId: intOrderId,
-        );
-      }
-    }());
   }
 
-  Future<void> markOrderDelivered(dynamic orderId) async {
-    await _submitCourierOrderAction(orderId, 'delivered');
-    addLocalNotification(
-      'تم تسليم الطلب',
-      'تم تأكيد استلام المبلغ النقدي عند التسليم',
-      type: 'delivered',
-      orderId: orderId?.toString(),
-      showSystemLocal: false,
-      persistToDb: false,
-    );
-  }
+  List<Map<String, dynamic>> get ordersHistory => orders;
+  List<Map<String, dynamic>> get customerOrders => orders;
+  List<Map<String, dynamic>> get allOrders => orders;
 }
 
 class _UserMock {
