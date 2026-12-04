@@ -17,6 +17,7 @@ import '../models/address_model.dart';
 import '../models/delivery_model.dart';
 import '../services/notification_service.dart';
 import '../services/fcm_push_service.dart';
+import '../services/reliable_push_service.dart';
 import '../services/api_service.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -980,6 +981,7 @@ class AppState extends ChangeNotifier {
     await _loadUserSession();
     await _checkInitialSessions();
     _syncNotificationServiceContext();
+    unawaited(ReliablePushService.initialize());
     await _loadSavedNotificationsForCurrentRole();
     unawaited(fetchNotificationsFromSupabase());
     unawaited(syncFcmTokenForCurrentUsers());
@@ -1022,6 +1024,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _silentRefreshOrders() async {
+    unawaited(fetchNotificationsFromSupabase());
     try {
       final List<Map<String, dynamic>> list;
       if (isAdminLoggedIn || currentCourier != null) {
