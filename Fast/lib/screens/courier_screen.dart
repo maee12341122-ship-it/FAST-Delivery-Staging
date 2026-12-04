@@ -51,12 +51,15 @@ class _CourierScreenState extends State<CourierScreen> {
   bool _isLoadingSession = true;
   final Set<String> _updatingOrderIds = {};
   final Set<String> _pickedUpWassalliOrderIds = {};
+
   String? _lastSyncedCourierKey;
   bool? _lastSyncedBusyState;
+  bool? _lastSyncedActiveState;
   bool _availabilitySyncScheduled = false;
 
   bool _isCheckedInToday = false;
   bool _isUpdatingAttendance = false;
+  bool _isEvaluatingAttendance = false;
 
   String get _todayKey {
     final now = DateTime.now().toUtc().add(const Duration(hours: 3));
@@ -83,6 +86,59 @@ class _CourierScreenState extends State<CourierScreen> {
     });
   }
 
+  bool _isSameCourier(Map? a, Map? b) {
+    if (a == null || b == null) return false;
+    final idA = (a['id'] ?? '').toString().trim().toLowerCase();
+    final idB = (b['id'] ?? '').toString().trim().toLowerCase();
+    if (idA.isNotEmpty && idB.isNotEmpty) return idA == idB;
+
+    final nameA =
+        (a['name'] ?? a['full_name'] ?? '').toString().trim().toLowerCase();
+    final nameB =
+        (b['name'] ?? b['full_name'] ?? '').toString().trim().toLowerCase();
+    return nameA.isNotEmpty && nameB.isNotEmpty && nameA == nameB;
+  }
+
+  bool _isOrderAssignedToCourier(Map order, Map<String, dynamic> courier) {
+    final assigned =
+        (order['assigned_courier'] ?? '').toString().trim().toLowerCase();
+    if (assigned.isEmpty) return false;
+
+    final cId = (courier['id'] ?? '').toString().trim().toLowerCase();
+    final cName = (courier['name'] ?? courier['full_name'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    return (cId.isNotEmpty && assigned == cId) ||
+        (cName.isNotEmpty && assigned == cName);
+  }
+
+  Map<String, dynamic> _resolveLatestCourier(
+    AppState appState,
+    Map<String, dynamic> courier,
+  ) {
+    Map<String, dynamic> latest = Map<String, dynamic>.from(courier);
+    for (final raw in appState.couriers) {
+      if (raw is Map && _isSameCourier(raw, courier)) {
+        latest = {
+          ...latest,
+          ...Map<String, dynamic>.from(raw),
+        };
+        break;
+      }
+    }
+    return latest;
+  }
+
+  String _computeCourierStatusLabel({
+    required bool activeToday,
+    required bool isBusy,
+  }) {
+    if (!activeToday) return 'غير مداوم';
+    return isBusy ? 'مشغول' : 'متاح';
+  }
+
   Future<void> _verifyAndRestoreCourierSession() async {
     try {
       final appState = Provider.of<AppState>(context, listen: false);
@@ -100,7 +156,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
-        unawaited(_evaluateDailyAttendance(appState, appState.currentCourier!));
+        await _evaluateDailyAttendance(appState, appState.currentCourier!);
         if (mounted) setState(() => _isLoadingSession = false);
         return;
       }
@@ -120,7 +176,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
-        unawaited(_evaluateDailyAttendance(appState, courierData));
+        await _evaluateDailyAttendance(appState, courierData);
         if (mounted) setState(() => _isLoadingSession = false);
         return;
       }
@@ -143,6 +199,8 @@ class _CourierScreenState extends State<CourierScreen> {
           .or('phone.eq.$cleanPhone,phone.eq.$formattedPhone')
           .maybeSingle();
 
+      if (!mounted) return;
+
       if (courierRes == null) {
         _kickOutUnauthorizedUser(
             'عذراً، لا تمتلك صلاحيات مندوب توصيل للوصول إلى هذه اللوحة 🚫');
@@ -158,7 +216,7 @@ class _CourierScreenState extends State<CourierScreen> {
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
-        unawaited(_evaluateDailyAttendance(appState, courierRes));
+        await _evaluateDailyAttendance(appState, courierRes);
         if (mounted) setState(() => _isLoadingSession = false);
       }
     } catch (e) {
@@ -198,55 +256,115 @@ class _CourierScreenState extends State<CourierScreen> {
     AppState appState,
     Map<String, dynamic> courier,
   ) async {
-    if (!mounted) return;
-    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+    if (!mounted || _isEvaluatingAttendance || _isUpdatingAttendance) return;
+    _isEvaluatingAttendance = true;
 
-    Map<String, dynamic> latestCourier = courier;
-    final courierKey =
-        (courier['id'] ?? courier['name'] ?? '').toString().trim().toLowerCase();
-    for (final raw in appState.couriers) {
-      if (raw is! Map) continue;
-      final cId = raw['id']?.toString().trim().toLowerCase() ?? '';
-      final cName = (raw['name'] ?? raw['full_name'] ?? '')
+    try {
+      final isStoreOpen = _isStoreCurrentlyOpen(appState);
+      final latestCourier = _resolveLatestCourier(appState, courier);
+
+      final attendanceDate = (latestCourier['attendance_date'] ??
+              latestCourier['last_active_date'] ??
+              latestCourier['active_date'] ??
+              '')
           .toString()
-          .trim()
-          .toLowerCase();
-      if (courierKey.isNotEmpty && (cId == courierKey || cName == courierKey)) {
-        latestCourier = {
-          ...courier,
-          ...Map<String, dynamic>.from(raw),
-        };
-        break;
+          .trim();
+      final isSameDay =
+          attendanceDate.isNotEmpty && attendanceDate.startsWith(_todayKey);
+      final hasDbAttendanceFlag = latestCourier['is_present_today'] == true ||
+          latestCourier['is_available_today'] == true ||
+          latestCourier['is_checked_in'] == true ||
+          latestCourier['is_online'] == true;
+
+      final shouldBeCheckedIn = isStoreOpen && isSameDay && hasDbAttendanceFlag;
+
+      // إغلاق تلقائي إذا انتهى وقت عمل المتجر أو تغيّر اليوم
+      if (!shouldBeCheckedIn && hasDbAttendanceFlag) {
+        await _persistDailyAttendance(
+          appState,
+          latestCourier,
+          turnOn: false,
+          silent: true,
+        );
+      }
+
+      if (mounted && _isCheckedInToday != shouldBeCheckedIn) {
+        setState(() {
+          _isCheckedInToday = shouldBeCheckedIn;
+          _lastSyncedActiveState = null;
+        });
+      }
+    } finally {
+      _isEvaluatingAttendance = false;
+    }
+  }
+
+  Future<void> _syncCourierStateToBackendAndMemory(
+    AppState appState,
+    Map<String, dynamic> courier, {
+    required bool activeToday,
+    required bool isBusy,
+    bool persistToDb = true,
+    bool silent = false,
+  }) async {
+    final statusLabel = _computeCourierStatusLabel(
+      activeToday: activeToday,
+      isBusy: isBusy,
+    );
+
+    final payload = <String, dynamic>{
+      'is_present_today': activeToday,
+      'is_available_today': activeToday,
+      'is_checked_in': activeToday,
+      'is_online': activeToday,
+      'is_available': activeToday && !isBusy,
+      'attendance_date': activeToday ? _todayKey : null,
+      'last_active_date': activeToday ? _todayKey : null,
+      'status': statusLabel,
+    };
+
+    courier.addAll(payload);
+    if (appState.currentCourier != null &&
+        _isSameCourier(appState.currentCourier, courier)) {
+      appState.currentCourier!.addAll(payload);
+    }
+
+    for (final raw in appState.couriers) {
+      if (raw is Map && _isSameCourier(raw, courier)) {
+        raw.addAll(payload);
       }
     }
 
-    final attendanceDate = (latestCourier['attendance_date'] ??
-            latestCourier['last_active_date'] ??
-            latestCourier['active_date'] ??
-            '')
-        .toString()
-        .trim();
-    final isSameDay =
-        attendanceDate.isNotEmpty && attendanceDate.startsWith(_todayKey);
-    final hasDbAttendanceFlag = latestCourier['is_present_today'] == true ||
-        latestCourier['is_available_today'] == true ||
-        latestCourier['is_checked_in'] == true ||
-        latestCourier['is_online'] == true;
-
-    final shouldBeCheckedIn = isStoreOpen && isSameDay && hasDbAttendanceFlag;
-
-    // إغلاق تلقائي إذا انتهى وقت عمل المتجر أو تغيّر اليوم
-    if (!shouldBeCheckedIn && hasDbAttendanceFlag) {
-      await _persistDailyAttendance(
-        appState,
-        latestCourier,
-        turnOn: false,
-        silent: true,
-      );
+    if (appState.currentCourier != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'saved_courier_session',
+          jsonEncode(appState.currentCourier),
+        );
+      } catch (_) {}
     }
 
-    if (mounted && _isCheckedInToday != shouldBeCheckedIn) {
-      setState(() => _isCheckedInToday = shouldBeCheckedIn);
+    if (!persistToDb) return;
+
+    try {
+      final courierId = courier['id'];
+      final courierName = (courier['name'] ?? '').toString().trim();
+
+      if (courierId != null && courierId.toString().trim().isNotEmpty) {
+        await Supabase.instance.client
+            .from('couriers')
+            .update(payload)
+            .eq('id', courierId);
+      } else if (courierName.isNotEmpty) {
+        await Supabase.instance.client
+            .from('couriers')
+            .update(payload)
+            .eq('name', courierName);
+      }
+    } catch (e) {
+      if (!silent) rethrow;
+      debugPrint('⚠️ تعذر مزامنة حالة المندوب مع قاعدة البيانات: $e');
     }
   }
 
@@ -256,72 +374,24 @@ class _CourierScreenState extends State<CourierScreen> {
     required bool turnOn,
     bool silent = false,
   }) async {
-    final isBusy = _isCourierBusyFromOrders(
-      appState.orders.where((o) {
-        final assigned =
-            (o['assigned_courier'] ?? '').toString().trim().toLowerCase();
-        final cName = (courier['name'] ?? '').toString().trim().toLowerCase();
-        final cId = (courier['id'] ?? '').toString().trim().toLowerCase();
-        return (cName.isNotEmpty && assigned == cName) ||
-            (cId.isNotEmpty && assigned == cId);
-      }).toList(),
+    final myOrders = appState.orders
+        .where((o) => o is Map && _isOrderAssignedToCourier(o, courier))
+        .toList();
+    final isBusy = _isCourierBusyFromOrders(myOrders);
+
+    await _syncCourierStateToBackendAndMemory(
+      appState,
+      courier,
+      activeToday: turnOn,
+      isBusy: isBusy,
+      persistToDb: true,
+      silent: silent,
     );
 
-    final statusValue = !turnOn
-        ? 'غير مداوم'
-        : (isBusy ? 'مشغول' : 'متاح');
-
-    final payload = <String, dynamic>{
-      'is_present_today': turnOn,
-      'is_available_today': turnOn,
-      'is_checked_in': turnOn,
-      'is_available': turnOn && !isBusy,
-      'is_online': turnOn,
-      'attendance_date': turnOn ? _todayKey : null,
-      'last_active_date': turnOn ? _todayKey : null,
-      'status': statusValue,
-    };
-
-    courier.addAll(payload);
-    if (appState.currentCourier != null) {
-      appState.currentCourier!.addAll(payload);
-    }
-
-    final courierKey =
-        (courier['id'] ?? courier['name'] ?? '').toString().trim().toLowerCase();
-    for (final raw in appState.couriers) {
-      if (raw is! Map) continue;
-      final cId = raw['id']?.toString().trim().toLowerCase() ?? '';
-      final cName = (raw['name'] ?? raw['full_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      if (courierKey.isNotEmpty && (cId == courierKey || cName == courierKey)) {
-        raw.addAll(payload);
-      }
-    }
-
-    try {
-      if (courier['id'] != null && courier['id'].toString().trim().isNotEmpty) {
-        await Supabase.instance.client
-            .from('couriers')
-            .update(payload)
-            .eq('id', courier['id']);
-      } else if ((courier['name'] ?? '').toString().trim().isNotEmpty) {
-        await Supabase.instance.client
-            .from('couriers')
-            .update(payload)
-            .eq('name', courier['name'].toString().trim());
-      }
-      final prefs = await SharedPreferences.getInstance();
-      if (appState.currentCourier != null) {
-        await prefs.setString(
-            'saved_courier_session', jsonEncode(appState.currentCourier));
-      }
-    } catch (e) {
-      if (!silent) rethrow;
-      debugPrint('⚠️ تعذر مزامنة الحضور اليومي مع قاعدة البيانات: $e');
-    }
+    _lastSyncedCourierKey =
+        (courier['id'] ?? courier['name'] ?? '').toString().trim();
+    _lastSyncedBusyState = isBusy;
+    _lastSyncedActiveState = turnOn;
   }
 
   Future<void> _toggleDailyAttendance(
@@ -392,8 +462,8 @@ class _CourierScreenState extends State<CourierScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: effectiveActive
-              ? Colors.greenAccent.withOpacity(0.55)
-              : Colors.amber.withOpacity(0.45),
+              ? Colors.greenAccent.withValues(alpha: 0.55)
+              : Colors.amber.withValues(alpha: 0.45),
           width: 1.4,
         ),
       ),
@@ -403,8 +473,8 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(9),
             decoration: BoxDecoration(
               color: effectiveActive
-                  ? Colors.green.withOpacity(0.18)
-                  : Colors.amber.withOpacity(0.14),
+                  ? Colors.green.withValues(alpha: 0.18)
+                  : Colors.amber.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -518,7 +588,13 @@ class _CourierScreenState extends State<CourierScreen> {
     final courierKey =
         (courier['id'] ?? courier['name'] ?? '').toString().trim();
     if (courierKey.isEmpty) return;
-    if (_lastSyncedCourierKey == courierKey && _lastSyncedBusyState == isBusy) {
+
+    final isStoreOpen = _isStoreCurrentlyOpen(appState);
+    final activeToday = _isCheckedInToday && isStoreOpen;
+
+    if (_lastSyncedCourierKey == courierKey &&
+        _lastSyncedBusyState == isBusy &&
+        _lastSyncedActiveState == activeToday) {
       return;
     }
     if (_availabilitySyncScheduled) return;
@@ -539,64 +615,30 @@ class _CourierScreenState extends State<CourierScreen> {
     final courierKey =
         (courier['id'] ?? courier['name'] ?? '').toString().trim();
     if (courierKey.isEmpty) return;
-    if (_lastSyncedCourierKey == courierKey && _lastSyncedBusyState == isBusy) {
-      return;
-    }
-    _lastSyncedCourierKey = courierKey;
-    _lastSyncedBusyState = isBusy;
 
     final isStoreOpen = _isStoreCurrentlyOpen(appState);
     final activeToday = _isCheckedInToday && isStoreOpen;
-    final nextStatusLabel =
-        !activeToday ? 'غير مداوم' : (isBusy ? 'مشغول' : 'متاح');
 
-    courier['is_present_today'] = activeToday;
-    courier['is_available_today'] = activeToday;
-    courier['is_checked_in'] = activeToday;
-    courier['is_online'] = activeToday;
-    courier['is_available'] = activeToday && !isBusy;
-    courier['attendance_date'] = activeToday ? _todayKey : null;
-    courier['last_active_date'] = activeToday ? _todayKey : null;
-    courier['status'] = nextStatusLabel;
-
-    for (final c in appState.couriers) {
-      if (c is Map) {
-        final cId = c['id']?.toString().trim() ?? '';
-        final cName = c['name']?.toString().trim() ?? '';
-        final targetName = courier['name']?.toString().trim() ?? '';
-        if ((courierKey.isNotEmpty && cId == courierKey) ||
-            (targetName.isNotEmpty &&
-                cName.toLowerCase() == targetName.toLowerCase())) {
-          c['is_present_today'] = activeToday;
-          c['is_available_today'] = activeToday;
-          c['is_checked_in'] = activeToday;
-          c['is_online'] = activeToday;
-          c['is_available'] = activeToday && !isBusy;
-          c['attendance_date'] = activeToday ? _todayKey : null;
-          c['last_active_date'] = activeToday ? _todayKey : null;
-          c['status'] = nextStatusLabel;
-        }
-      }
+    if (_lastSyncedCourierKey == courierKey &&
+        _lastSyncedBusyState == isBusy &&
+        _lastSyncedActiveState == activeToday) {
+      return;
     }
 
-    if (courier['id'] != null) {
-      unawaited(
-        Supabase.instance.client
-            .from('couriers')
-            .update({
-              'status': nextStatusLabel,
-              'is_present_today': activeToday,
-              'is_available_today': activeToday,
-              'is_checked_in': activeToday,
-              'is_online': activeToday,
-              'is_available': activeToday && !isBusy,
-              'attendance_date': activeToday ? _todayKey : null,
-              'last_active_date': activeToday ? _todayKey : null,
-            })
-            .eq('id', courier['id'])
-            .then((_) {}, onError: (_) {}),
-      );
-    }
+    _lastSyncedCourierKey = courierKey;
+    _lastSyncedBusyState = isBusy;
+    _lastSyncedActiveState = activeToday;
+
+    unawaited(
+      _syncCourierStateToBackendAndMemory(
+        appState,
+        courier,
+        activeToday: activeToday,
+        isBusy: isBusy,
+        persistToDb: true,
+        silent: true,
+      ),
+    );
   }
 
   void _openChatPickerForOrder(BuildContext context, String orderId) {
@@ -786,122 +828,156 @@ class _CourierScreenState extends State<CourierScreen> {
     final hasExistingFixedPrice = existingFixedProductsPrice > 0;
     final orderLabel = formatUnifiedOrderCode(orderId, isAdmin: false);
 
-    await showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final enteredVariablePrice =
-                double.tryParse(priceController.text.trim()) ?? 0.0;
-            final totalProductsPrice =
-                existingFixedProductsPrice + enteredVariablePrice;
-            final calculatedGrandTotal = totalProductsPrice + deliveryFee;
+    try {
+      await showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogCtx) {
+          return StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              final enteredVariablePrice =
+                  double.tryParse(priceController.text.trim()) ?? 0.0;
+              final totalProductsPrice =
+                  existingFixedProductsPrice + enteredVariablePrice;
+              final calculatedGrandTotal = totalProductsPrice + deliveryFee;
 
-            return Directionality(
-              textDirection: TextDirection.rtl,
-              child: AlertDialog(
-                backgroundColor: const Color(0xFF1E1E1E),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: Colors.amber.withOpacity(0.5)),
-                ),
-                title: Row(
-                  children: [
-                    const Icon(Icons.price_change, color: Colors.amber),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        hasExistingFixedPrice
-                            ? 'تسعير الأصناف الإضافية للطلب $orderLabel'
-                            : 'تسعير منتجات طلب $orderLabel',
-                        style: const TextStyle(
-                          color: Colors.amber,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+              return Directionality(
+                textDirection: TextDirection.rtl,
+                child: AlertDialog(
+                  backgroundColor: const Color(0xFF1E1E1E),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: Colors.amber.withValues(alpha: 0.5)),
+                  ),
+                  title: Row(
+                    children: [
+                      const Icon(Icons.price_change, color: Colors.amber),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          hasExistingFixedPrice
+                              ? 'تسعير الأصناف الإضافية للطلب $orderLabel'
+                              : 'تسعير منتجات طلب $orderLabel',
+                          style: const TextStyle(
+                            color: Colors.amber,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (itemsDesc.isNotEmpty) ...[
+                    ],
+                  ),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (itemsDesc.isNotEmpty) ...[
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.black26,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              'الطلبات: $itemsDesc',
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 12.5),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        Text(
+                          hasExistingFixedPrice
+                              ? 'أدخل سعر الأصناف غير المسعّرة فقط (ر.ي) وسيتم جمعها تلقائياً مع الطلبات المسعّرة مسبقاً:'
+                              : 'أدخل إجمالي سعر المنتجات بعد الاستعلام من المحل (ر.ي):',
+                          style:
+                              const TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: priceController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          autofocus: true,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold),
+                          decoration: InputDecoration(
+                            hintText: 'مثال: 3500',
+                            hintStyle: const TextStyle(color: Colors.grey),
+                            prefixIcon: const Icon(Icons.shopping_cart,
+                                color: Colors.amber),
+                            suffixText: 'ر.ي',
+                            suffixStyle: const TextStyle(color: Colors.amber),
+                            filled: true,
+                            fillColor: const Color(0xFF121212),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(color: Colors.amber),
+                            ),
+                          ),
+                          onChanged: (_) => setDialogState(() {}),
+                        ),
+                        const SizedBox(height: 12),
                         Container(
-                          width: double.infinity,
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: Colors.black26,
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.white12),
                           ),
-                          child: Text(
-                            'الطلبات: $itemsDesc',
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 12.5),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      Text(
-                        hasExistingFixedPrice
-                            ? 'أدخل سعر الأصناف غير المسعّرة فقط (ر.ي) وسيتم جمعها تلقائياً مع الطلبات المسعّرة مسبقاً:'
-                            : 'أدخل إجمالي سعر المنتجات بعد الاستعلام من المحل (ر.ي):',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 13),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: priceController,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        autofocus: true,
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold),
-                        decoration: InputDecoration(
-                          hintText: 'مثال: 3500',
-                          hintStyle: const TextStyle(color: Colors.grey),
-                          prefixIcon: const Icon(Icons.shopping_cart,
-                              color: Colors.amber),
-                          suffixText: 'ر.ي',
-                          suffixStyle: const TextStyle(color: Colors.amber),
-                          filled: true,
-                          fillColor: const Color(0xFF121212),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(color: Colors.amber),
-                          ),
-                        ),
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.black26,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white12),
-                        ),
-                        child: Column(
-                          children: [
-                            if (hasExistingFixedPrice) ...[
+                          child: Column(
+                            children: [
+                              if (hasExistingFixedPrice) ...[
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('الطلبات المسعّرة مسبقاً:',
+                                        style: TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 12.5)),
+                                    Text(
+                                        '${existingFixedProductsPrice.toStringAsFixed(0)} ر.ي',
+                                        style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('سعر الأصناف غير المسعّرة:',
+                                        style: TextStyle(
+                                            color: Colors.orangeAccent,
+                                            fontSize: 12.5)),
+                                    Text(
+                                        '${enteredVariablePrice.toStringAsFixed(0)} ر.ي',
+                                        style: const TextStyle(
+                                            color: Colors.orangeAccent,
+                                            fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                              ],
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Text('الطلبات المسعّرة مسبقاً:',
+                                  const Text('إجمالي سعر المنتجات:',
                                       style: TextStyle(
                                           color: Colors.white70,
                                           fontSize: 12.5)),
                                   Text(
-                                      '${existingFixedProductsPrice.toStringAsFixed(0)} ر.ي',
+                                      '${totalProductsPrice.toStringAsFixed(0)} ر.ي',
                                       style: const TextStyle(
                                           color: Colors.white,
                                           fontWeight: FontWeight.bold)),
@@ -912,118 +988,93 @@ class _CourierScreenState extends State<CourierScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Text('سعر الأصناف غير المسعّرة:',
+                                  const Text('رسوم التوصيل:',
                                       style: TextStyle(
-                                          color: Colors.orangeAccent,
+                                          color: Colors.white70,
                                           fontSize: 12.5)),
-                                  Text(
-                                      '${enteredVariablePrice.toStringAsFixed(0)} ر.ي',
+                                  Text('${deliveryFee.toStringAsFixed(0)} ر.ي',
                                       style: const TextStyle(
-                                          color: Colors.orangeAccent,
+                                          color: Colors.amber,
                                           fontWeight: FontWeight.bold)),
                                 ],
                               ),
-                              const SizedBox(height: 4),
+                              const Divider(color: Colors.white12, height: 12),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text('الإجمالي النهائي للعميل:',
+                                      style: TextStyle(
+                                          color: Colors.greenAccent,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold)),
+                                  Text(
+                                      '${calculatedGrandTotal.toStringAsFixed(0)} ر.ي',
+                                      style: const TextStyle(
+                                          color: Colors.greenAccent,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.bold)),
+                                ],
+                              ),
                             ],
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text('إجمالي سعر المنتجات:',
-                                    style: TextStyle(
-                                        color: Colors.white70, fontSize: 12.5)),
-                                Text(
-                                    '${totalProductsPrice.toStringAsFixed(0)} ر.ي',
-                                    style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold)),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text('رسوم التوصيل:',
-                                    style: TextStyle(
-                                        color: Colors.white70, fontSize: 12.5)),
-                                Text('${deliveryFee.toStringAsFixed(0)} ر.ي',
-                                    style: const TextStyle(
-                                        color: Colors.amber,
-                                        fontWeight: FontWeight.bold)),
-                              ],
-                            ),
-                            const Divider(color: Colors.white12, height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text('الإجمالي النهائي للعميل:',
-                                    style: TextStyle(
-                                        color: Colors.greenAccent,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.bold)),
-                                Text(
-                                    '${calculatedGrandTotal.toStringAsFixed(0)} ر.ي',
-                                    style: const TextStyle(
-                                        color: Colors.greenAccent,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.bold)),
-                              ],
-                            ),
-                          ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogCtx),
+                      child: const Text('إلغاء',
+                          style: TextStyle(color: Colors.grey)),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.amber,
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogCtx),
-                    child: const Text('إلغاء',
-                        style: TextStyle(color: Colors.grey)),
-                  ),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.amber,
-                      foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                      icon: const Icon(Icons.send_rounded, size: 18),
+                      label: const Text(
+                        'إرسال السعر للعميل',
+                        style: TextStyle(fontWeight: FontWeight.bold),
                       ),
-                    ),
-                    icon: const Icon(Icons.send_rounded, size: 18),
-                    label: const Text(
-                      'إرسال السعر للعميل',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    onPressed: () async {
-                      final variablePrice =
-                          double.tryParse(priceController.text.trim());
-                      if (variablePrice == null || variablePrice <= 0) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content:
-                                Text('يرجى إدخال سعر صحيح للمنتجات أولاً ⚠️'),
-                            backgroundColor: Colors.redAccent,
-                          ),
-                        );
-                        return;
-                      }
+                      onPressed: () async {
+                        final variablePrice =
+                            double.tryParse(priceController.text.trim());
+                        if (variablePrice == null || variablePrice <= 0) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'يرجى إدخال سعر صحيح للمنتجات أولاً ⚠️'),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
+                          return;
+                        }
 
-                      Navigator.pop(dialogCtx);
-                      await _submitProductsPricing(
-                        context,
-                        appState,
-                        orderId,
-                        variablePrice,
-                        existingFixedProductsPrice,
-                      );
-                    },
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
+                        Navigator.pop(dialogCtx);
+                        await _submitProductsPricing(
+                          context,
+                          appState,
+                          orderId,
+                          variablePrice,
+                          existingFixedProductsPrice,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      priceController.dispose();
+    }
   }
 
   Future<void> _submitProductsPricing(
@@ -1176,9 +1227,10 @@ class _CourierScreenState extends State<CourierScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.amber.withOpacity(0.08),
+        color: Colors.amber.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber.withOpacity(0.55), width: 1.2),
+        border: Border.all(
+            color: Colors.amber.withValues(alpha: 0.55), width: 1.2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1204,13 +1256,13 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: !isOnDeliveryLeg
-                  ? Colors.amber.withOpacity(0.16)
+                  ? Colors.amber.withValues(alpha: 0.16)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: !isOnDeliveryLeg
                     ? Colors.amber
-                    : Colors.greenAccent.withOpacity(0.5),
+                    : Colors.greenAccent.withValues(alpha: 0.5),
               ),
             ),
             child: Column(
@@ -1312,7 +1364,7 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: isOnDeliveryLeg
-                  ? Colors.cyan.withOpacity(0.14)
+                  ? Colors.cyan.withValues(alpha: 0.14)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
@@ -1334,8 +1386,9 @@ class _CourierScreenState extends State<CourierScreen> {
                       child: Text(
                         'الخطوة 2 (ثانياً): التوجه إلى موقع التسليم لإيصال الغرض',
                         style: TextStyle(
-                          color:
-                              isOnDeliveryLeg ? Colors.cyanAccent : Colors.white70,
+                          color: isOnDeliveryLeg
+                              ? Colors.cyanAccent
+                              : Colors.white70,
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
@@ -1368,7 +1421,8 @@ class _CourierScreenState extends State<CourierScreen> {
                         ),
                         icon: Icon(
                           Icons.flag,
-                          color: isOnDeliveryLeg ? Colors.cyanAccent : Colors.grey,
+                          color:
+                              isOnDeliveryLeg ? Colors.cyanAccent : Colors.grey,
                           size: 15,
                         ),
                         label: Text(
@@ -1452,7 +1506,7 @@ class _CourierScreenState extends State<CourierScreen> {
           backgroundColor: const Color(0xFF1E1E1E),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withOpacity(0.45)),
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.45)),
           ),
           title: Row(
             children: [
@@ -1500,7 +1554,7 @@ class _CourierScreenState extends State<CourierScreen> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.amber.withOpacity(0.15),
+                              color: Colors.amber.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1550,27 +1604,17 @@ class _CourierScreenState extends State<CourierScreen> {
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
     final courier = appState.currentCourier;
-    if (courier != null) {
-      unawaited(_evaluateDailyAttendance(appState, courier));
-    }
 
     final pendingOrdersCount = courier != null
         ? appState.orders.where((o) {
-            final assigned = (o['assigned_courier'] ?? '')
-                .toString()
-                .trim()
-                .toLowerCase();
-            final courierName =
-                (courier['name'] ?? '').toString().trim().toLowerCase();
-            final courierId = (courier['id'] ?? '').toString().trim();
+            if (o is! Map || !_isOrderAssignedToCourier(o, courier)) {
+              return false;
+            }
             final orderStatus = o['status']?.toString().trim() ?? '';
-            final isMyOrder = assigned == courierName ||
-                (courierId.isNotEmpty && assigned == courierId);
-            return isMyOrder &&
-                (orderStatus == 'waitingCourierApproval' ||
-                    orderStatus == 'approvedByCustomer' ||
-                    orderStatus == 'waitingPricing' ||
-                    orderStatus == 'pendingPricing');
+            return orderStatus == 'waitingCourierApproval' ||
+                orderStatus == 'approvedByCustomer' ||
+                orderStatus == 'waitingPricing' ||
+                orderStatus == 'pendingPricing';
           }).length
         : 0;
 
@@ -1628,7 +1672,8 @@ class _CourierScreenState extends State<CourierScreen> {
                                             style:
                                                 TextStyle(color: Colors.grey)))
                                     : ListView.builder(
-                                        itemCount: appState.notifications.length,
+                                        itemCount:
+                                            appState.notifications.length,
                                         itemBuilder: (_, idx) {
                                           final notif =
                                               appState.notifications[idx];
@@ -1745,7 +1790,6 @@ class _CourierScreenState extends State<CourierScreen> {
   Widget _buildCourierOrdersListWithTabs(
       AppState appState, Map<String, dynamic> courier) {
     final courierNameRaw = (courier['name'] ?? '').toString().trim();
-    final courierName = courierNameRaw.toLowerCase();
     final courierId = (courier['id'] ?? '').toString().trim();
 
     final ratingInfo = appState.getCourierRatingInfo(
@@ -1757,12 +1801,9 @@ class _CourierScreenState extends State<CourierScreen> {
     final int totalRatings =
         int.tryParse(ratingInfo?['total']?.toString() ?? '0') ?? 0;
 
-    final myOrders = appState.orders.where((o) {
-      final assigned =
-          (o['assigned_courier'] ?? '').toString().trim().toLowerCase();
-      return assigned == courierName ||
-          (courierId.isNotEmpty && assigned == courierId);
-    }).toList();
+    final myOrders = appState.orders
+        .where((o) => o is Map && _isOrderAssignedToCourier(o, courier))
+        .toList();
 
     final bool isBusy = _isCourierBusyFromOrders(myOrders);
     _scheduleAvailabilitySync(appState, courier, isBusy);
@@ -1814,10 +1855,10 @@ class _CourierScreenState extends State<CourierScreen> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: !isActiveToday
-                      ? Colors.grey.withOpacity(0.4)
+                      ? Colors.grey.withValues(alpha: 0.4)
                       : (isBusy
-                          ? Colors.orangeAccent.withOpacity(0.5)
-                          : Colors.greenAccent.withOpacity(0.45)),
+                          ? Colors.orangeAccent.withValues(alpha: 0.5)
+                          : Colors.greenAccent.withValues(alpha: 0.45)),
                 ),
               ),
               child: Row(
@@ -1846,10 +1887,10 @@ class _CourierScreenState extends State<CourierScreen> {
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: !isActiveToday
-                                  ? Colors.grey.withOpacity(0.2)
+                                  ? Colors.grey.withValues(alpha: 0.2)
                                   : (isBusy
-                                      ? Colors.orange.withOpacity(0.2)
-                                      : Colors.green.withOpacity(0.2)),
+                                      ? Colors.orange.withValues(alpha: 0.2)
+                                      : Colors.green.withValues(alpha: 0.2)),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1890,10 +1931,10 @@ class _CourierScreenState extends State<CourierScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: Colors.amber.withOpacity(0.14),
+                            color: Colors.amber.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                                color: Colors.amber.withOpacity(0.45)),
+                                color: Colors.amber.withValues(alpha: 0.45)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -1940,7 +1981,7 @@ class _CourierScreenState extends State<CourierScreen> {
                 color: const Color(0xFF1E1E1E),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                    color: Colors.green.withOpacity(0.4), width: 1.5),
+                    color: Colors.green.withValues(alpha: 0.4), width: 1.5),
               ),
               child: Column(
                 children: [
@@ -2018,19 +2059,28 @@ class _CourierScreenState extends State<CourierScreen> {
                 children: [
                   RefreshIndicator(
                     color: Colors.amber,
-                    onRefresh: appState.fetchOrders,
+                    onRefresh: () async {
+                      await appState.fetchOrders();
+                      await _evaluateDailyAttendance(appState, courier);
+                    },
                     child: _buildOrdersListView(
                         appState, activeOrders, 'لا توجد طلبات نشطة حالياً 📦'),
                   ),
                   RefreshIndicator(
                     color: Colors.amber,
-                    onRefresh: appState.fetchOrders,
+                    onRefresh: () async {
+                      await appState.fetchOrders();
+                      await _evaluateDailyAttendance(appState, courier);
+                    },
                     child: _buildOrdersListView(
                         appState, completedOrders, 'لا توجد طلبات مكتملة 📭'),
                   ),
                   RefreshIndicator(
                     color: Colors.amber,
-                    onRefresh: appState.fetchOrders,
+                    onRefresh: () async {
+                      await appState.fetchOrders();
+                      await _evaluateDailyAttendance(appState, courier);
+                    },
                     child: _buildOrdersListView(
                         appState, cancelledOrders, 'لا توجد طلبات ملغية 🚫'),
                   ),
@@ -2090,7 +2140,7 @@ class _CourierScreenState extends State<CourierScreen> {
           elevation: 4,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withOpacity(0.2)),
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.2)),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -2120,7 +2170,8 @@ class _CourierScreenState extends State<CourierScreen> {
                         children: [
                           IconButton(
                             style: IconButton.styleFrom(
-                                backgroundColor: Colors.amber.withOpacity(0.2)),
+                                backgroundColor:
+                                    Colors.amber.withValues(alpha: 0.2)),
                             icon: const Icon(Icons.map,
                                 color: Colors.amber, size: 20),
                             tooltip: 'تتبع الطلب',
@@ -2137,7 +2188,8 @@ class _CourierScreenState extends State<CourierScreen> {
                           const SizedBox(width: 6),
                           ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber.withOpacity(0.16),
+                              backgroundColor:
+                                  Colors.amber.withValues(alpha: 0.16),
                               foregroundColor: Colors.amber,
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(
@@ -2147,7 +2199,8 @@ class _CourierScreenState extends State<CourierScreen> {
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 side: BorderSide(
-                                    color: Colors.amber.withOpacity(0.45)),
+                                    color:
+                                        Colors.amber.withValues(alpha: 0.45)),
                               ),
                             ),
                             icon: const Icon(Icons.chat_rounded,
@@ -2312,10 +2365,10 @@ class _CourierScreenState extends State<CourierScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: Colors.orange.withOpacity(0.12),
+                        color: Colors.orange.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
-                            color: Colors.orangeAccent.withOpacity(0.4)),
+                            color: Colors.orangeAccent.withValues(alpha: 0.4)),
                       ),
                       child: const Text(
                         '💡 هذا الطلب يتطلب إدخال التسعيرة أولاً وإرسالها للعميل للموافقة قبل قبول الطلب والبدء بالتوصيل.',
@@ -2367,7 +2420,7 @@ class _CourierScreenState extends State<CourierScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                          color: Colors.orange.withOpacity(0.15),
+                          color: Colors.orange.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(8)),
                       child: Column(
                         children: [
