@@ -22,6 +22,15 @@ class NotificationService {
   static const int _maxRecentDedupeKeys = 300;
   static int _syntheticNotificationCounter = 100000;
 
+  // الخصائص والحالات المشتركة المستخدمة في التطبيق والشاشات والمزود
+  static String? activeChatOrderId;
+  static String? currentUserRole;
+  static String? activeUserPhone;
+  static String? activeUserRole;
+  static String? activeCourierName;
+  static String? activeCourierId;
+  static bool isAdminActive = false;
+
   static const AndroidNotificationChannel _defaultChannel =
       AndroidNotificationChannel(
     'fast_high_importance_channel',
@@ -33,10 +42,43 @@ class NotificationService {
     showBadge: true,
   );
 
+  static void setActiveContext({
+    String? phone,
+    String? role,
+    String? courierName,
+    String? courierId,
+    bool? isAdmin,
+  }) {
+    if (phone != null) activeUserPhone = phone;
+    if (role != null) {
+      activeUserRole = role;
+      currentUserRole = role;
+    }
+    if (courierName != null) activeCourierName = courierName;
+    if (courierId != null) activeCourierId = courierId;
+    if (isAdmin != null) isAdminActive = isAdmin;
+  }
+
+  static Future<void> requestPermissionAndFetchToken() async {
+    if (!_isInitialized) {
+      await initialize();
+      return;
+    }
+    final androidPlugin =
+        _notificationsPlugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      await androidPlugin.createNotificationChannel(_defaultChannel);
+      await androidPlugin.requestNotificationsPermission();
+    }
+  }
+
   static Future<void> initialize({
     void Function(Map<String, dynamic> notification)? onExternalNotification,
   }) async {
-    _onExternalNotification = onExternalNotification;
+    if (onExternalNotification != null) {
+      _onExternalNotification = onExternalNotification;
+    }
 
     if (_isInitialized) {
       return;
@@ -166,24 +208,30 @@ class NotificationService {
   }
 
   static Future<void> showLocalNotification({
-    required String title,
-    required String body,
+    String? title,
+    String? body,
     Map<String, dynamic>? payload,
     String? dedupeKey,
+    String? positionalTitle,
+    String? positionalBody,
   }) async {
+    final resolvedTitle = (title ?? positionalTitle ?? 'تنبيه جديد 🔔').trim();
+    final resolvedBody = (body ?? positionalBody ?? '').trim();
+
     if (!_isInitialized) {
       await initialize();
     }
 
-    final resolvedDedupe =
-        dedupeKey ?? payload?['dedupe_key']?.toString() ?? payload?['id']?.toString();
+    final resolvedDedupe = dedupeKey ??
+        payload?['dedupe_key']?.toString() ??
+        payload?['id']?.toString();
     if (_isDuplicateKey(resolvedDedupe)) {
       return;
     }
 
     final Map<String, dynamic> normalizedPayload = <String, dynamic>{
-      'title': title,
-      'body': body,
+      'title': resolvedTitle,
+      'body': resolvedBody,
       if (payload != null) ...payload,
       if (resolvedDedupe != null && resolvedDedupe.isNotEmpty)
         'dedupe_key': resolvedDedupe,
@@ -196,7 +244,7 @@ class NotificationService {
         .toString()
         .trim();
     if (extractedOrderId.isEmpty) {
-      final fromText = _extractOrderIdFromText('$title $body');
+      final fromText = _extractOrderIdFromText('$resolvedTitle $resolvedBody');
       if (fromText != null && fromText.isNotEmpty) {
         normalizedPayload['order_id'] = fromText;
       }
@@ -229,17 +277,17 @@ class NotificationService {
 
     await _notificationsPlugin.show(
       notificationId,
-      title,
-      body,
+      resolvedTitle,
+      resolvedBody,
       details,
       payload: jsonEncode(normalizedPayload),
     );
 
     _onExternalNotification?.call({
       'id': notificationId,
-      'title': title,
-      'body': body,
-      'message': body,
+      'title': resolvedTitle,
+      'body': resolvedBody,
+      'message': resolvedBody,
       'order_id': normalizedPayload['order_id'],
       'type': normalizedPayload['type'] ?? normalizedPayload['event_type'],
       'additionalData': normalizedPayload,
