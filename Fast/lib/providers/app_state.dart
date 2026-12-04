@@ -148,6 +148,7 @@ class AppState extends ChangeNotifier {
   RealtimeChannel? _ordersChannel;
   RealtimeChannel? _messagesChannel;
   RealtimeChannel? _notificationsChannel;
+  RealtimeChannel? _couriersChannel;
   Timer? _ordersResyncTimer;
 
   static const Duration _fastNetworkTimeout = Duration(seconds: 12);
@@ -211,6 +212,9 @@ class AppState extends ChangeNotifier {
     }
     if (_notificationsChannel != null) {
       unawaited(supabase.removeChannel(_notificationsChannel!));
+    }
+    if (_couriersChannel != null) {
+      unawaited(supabase.removeChannel(_couriersChannel!));
     }
     _httpClient.close();
     super.dispose();
@@ -277,12 +281,10 @@ class AppState extends ChangeNotifier {
     return res;
   }
 
-  /// جلب طلبات العميل فقط دون تحميل جدول الطلبات بالكامل (متوافق مع سياسات RLS)
   Future<List<Map<String, dynamic>>> _fetchCustomerOrdersScoped() async {
     final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
     if (myPhone.isEmpty) return [];
 
-    // 1) المحاولة عبر Edge Function مخصصة لطلبات العميل إذا كانت متوفرة
     try {
       final res = await _invokeEdgeFunction('customer-orders', {
         'phone': myPhone,
@@ -294,7 +296,6 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
 
-    // 2) المحاولة عبر قراءة مفلترة برقم هاتف العميل (إذا سمحت سياسة RLS)
     try {
       final formattedPhone = '+967$myPhone';
       final zeroPhone = '0$myPhone';
@@ -310,7 +311,6 @@ class AppState extends ChangeNotifier {
           .toList();
     } catch (_) {}
 
-    // 3) المحاولة عبر track-order لآخر رمز تتبع محفوظ
     final savedCode = (lastOrderTrackingCode ?? '').trim();
     if (savedCode.isNotEmpty) {
       try {
@@ -972,6 +972,10 @@ class AppState extends ChangeNotifier {
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
+      if (isAdminLoggedIn || currentCourier != null) {
+        unawaited(fetchCouriersFromSupabase());
+        listenToCouriersRealtime();
+      }
       unawaited(syncFcmTokenForCurrentUsers());
       _safeNotifyListeners();
     });
@@ -992,6 +996,7 @@ class AppState extends ChangeNotifier {
     await fetchProductsFromSupabase();
     if (isAdminLoggedIn || currentCourier != null) {
       await fetchCouriersFromSupabase();
+      listenToCouriersRealtime();
     }
     await fetchRestaurantAverages();
     await fetchCourierAverages();
@@ -1013,7 +1018,11 @@ class AppState extends ChangeNotifier {
     _ordersResyncTimer?.cancel();
     _ordersResyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (_isDisposed || !isConnectedToInternet) return;
-      unawaited(resetExpiredCouriersAttendanceIfNeeded());
+      if (isAdminLoggedIn || currentCourier != null) {
+        unawaited(fetchCouriersFromSupabase());
+      } else {
+        unawaited(resetExpiredCouriersAttendanceIfNeeded());
+      }
       unawaited(_silentRefreshOrders());
     });
   }
@@ -1622,6 +1631,9 @@ class AppState extends ChangeNotifier {
       unawaited(syncFcmTokenForCurrentUsers());
       unawaited(fetchNotificationsFromSupabase());
       unawaited(_silentRefreshOrders());
+      if (isAdminLoggedIn || currentCourier != null) {
+        unawaited(fetchCouriersFromSupabase());
+      }
       unawaited(fetchRestaurantsAndCategories());
       unawaited(fetchProductsFromSupabase());
       unawaited(fetchRestaurantAverages());
@@ -1761,7 +1773,6 @@ class AppState extends ChangeNotifier {
       return 'الرجاء إدخال رمز الكوبون';
     }
 
-    // منع الرموز الشاملة (% و _) وأي رموز غير مسموحة في الكوبون
     if (!RegExp(r'^[a-zA-Z0-9_-]{2,32}$').hasMatch(cleanCode)) {
       return 'رمز الكوبون غير صالح';
     }
@@ -3618,20 +3629,37 @@ class AppState extends ChangeNotifier {
         .toString()
         .trim();
 
-    if (attendanceDate.isNotEmpty && attendanceDate.length >= 10) {
-      if (attendanceDate.substring(0, 10) != todayKey) {
-        return false;
-      }
+    final hasTodayDate = attendanceDate.isNotEmpty &&
+        attendanceDate.length >= 10 &&
+        attendanceDate.substring(0, 10) == todayKey;
+
+    if (attendanceDate.isNotEmpty &&
+        attendanceDate.length >= 10 &&
+        !hasTodayDate) {
+      return false;
     }
 
-    if (courier.containsKey('is_present_today')) {
-      return LocalStorageService._parseBool(
-        courier['is_present_today'],
-        fallback: false,
-      );
+    bool? parseFlag(dynamic v) {
+      if (v == null) return null;
+      if (v is bool) return v;
+      final s = v.toString().trim().toLowerCase();
+      if (s == 'true' || s == '1' || s == 'yes') return true;
+      if (s == 'false' || s == '0' || s == 'no') return false;
+      return null;
     }
 
-    return status == 'available' ||
+    final flag = parseFlag(courier['is_present_today']) ??
+        parseFlag(courier['is_available_today']) ??
+        parseFlag(courier['is_checked_in']) ??
+        parseFlag(courier['is_online']) ??
+        parseFlag(courier['is_available']);
+
+    if (flag != null) {
+      return flag && (hasTodayDate || attendanceDate.isEmpty);
+    }
+
+    return hasTodayDate ||
+        status == 'available' ||
         status == 'present' ||
         status == 'active' ||
         courier['is_logged_in'] == true;
@@ -3650,6 +3678,8 @@ class AppState extends ChangeNotifier {
     for (final c in couriers) {
       if (c['id'].toString().trim() == cleanId) {
         c['is_present_today'] = present;
+        c['is_available_today'] = present;
+        c['is_available'] = present;
         c['attendance_date'] = present ? todayKey : '';
         c['last_active_date'] = present ? todayKey : '';
         c['status'] = newStatus;
@@ -3661,6 +3691,8 @@ class AppState extends ChangeNotifier {
       currentCourier = {
         ...currentCourier!,
         'is_present_today': present,
+        'is_available_today': present,
+        'is_available': present,
         'attendance_date': present ? todayKey : '',
         'last_active_date': present ? todayKey : '',
         'status': newStatus,
@@ -3737,6 +3769,8 @@ class AppState extends ChangeNotifier {
         final wasPresent = isCourierPresentToday(c);
         if (wasPresent || status == 'available' || staleDate) {
           c['is_present_today'] = false;
+          c['is_available_today'] = false;
+          c['is_available'] = false;
           c['attendance_date'] = '';
           c['last_active_date'] = '';
           c['status'] = 'busy';
@@ -3766,6 +3800,8 @@ class AppState extends ChangeNotifier {
         currentCourier = {
           ...currentCourier!,
           'is_present_today': false,
+          'is_available_today': false,
+          'is_available': false,
           'attendance_date': '',
           'last_active_date': '',
           'status': 'busy',
@@ -3819,6 +3855,63 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void listenToCouriersRealtime() {
+    try {
+      if (_couriersChannel != null) {
+        unawaited(supabase.removeChannel(_couriersChannel!));
+        _couriersChannel = null;
+      }
+      if (!isAdminLoggedIn && currentCourier == null) return;
+
+      _couriersChannel = supabase
+          .channel('public_couriers_realtime_channel')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'couriers',
+            callback: (payload) {
+              if (_isDisposed) return;
+              if (payload.eventType == PostgresChangeEvent.delete) {
+                final deletedId = payload.oldRecord['id']?.toString() ?? '';
+                couriers.removeWhere((c) => c['id']?.toString() == deletedId);
+                _safeNotifyListeners();
+                return;
+              }
+
+              final updatedRow = Map<String, dynamic>.from(payload.newRecord);
+              final rowId = updatedRow['id']?.toString().trim() ?? '';
+              if (rowId.isEmpty) return;
+
+              final idx = couriers.indexWhere(
+                (c) => c['id']?.toString().trim() == rowId,
+              );
+              if (idx >= 0) {
+                couriers[idx] = {
+                  ...couriers[idx],
+                  ...updatedRow,
+                };
+              } else {
+                couriers.add(updatedRow);
+              }
+
+              if (currentCourier != null &&
+                  currentCourier!['id']?.toString().trim() == rowId) {
+                currentCourier = {
+                  ...currentCourier!,
+                  ...updatedRow,
+                };
+                unawaited(_persistCourierSessionToPrefs(currentCourier!));
+              }
+
+              _safeNotifyListeners();
+            },
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint('خطأ في Realtime المناديب: $e');
+    }
+  }
+
   bool isAdminLoggedIn = false;
 
   Future<bool> loginAdminFromSupabase(String username, String password) async {
@@ -3869,7 +3962,8 @@ class AppState extends ChangeNotifier {
       await _loadSavedNotificationsForCurrentRole();
       unawaited(fetchNotificationsFromSupabase());
       listenToNotificationsRealtime();
-      unawaited(fetchCouriersFromSupabase());
+      await fetchCouriersFromSupabase();
+      listenToCouriersRealtime();
       unawaited(fetchAdminFinancialReports());
       listenToOrdersRealtime();
       _safeNotifyListeners();
@@ -3891,6 +3985,11 @@ class AppState extends ChangeNotifier {
         role: 'admin',
         rowId: prevAdminId,
       );
+
+      if (_couriersChannel != null) {
+        unawaited(supabase.removeChannel(_couriersChannel!));
+        _couriersChannel = null;
+      }
 
       isAdminLoggedIn = false;
       _activeCourierUsernameHint = null;
@@ -4794,6 +4893,7 @@ class AppState extends ChangeNotifier {
       unawaited(fetchNotificationsFromSupabase());
       unawaited(fetchCourierAverages());
       listenToNotificationsRealtime();
+      listenToCouriersRealtime();
 
       unawaited(() async {
         try {
@@ -4846,6 +4946,11 @@ class AppState extends ChangeNotifier {
         } catch (e) {
           debugPrint('خطأ في تحرير جلسة المندوب: $e');
         }
+      }
+
+      if (_couriersChannel != null) {
+        unawaited(supabase.removeChannel(_couriersChannel!));
+        _couriersChannel = null;
       }
 
       currentCourier = null;
@@ -6531,7 +6636,6 @@ class AppState extends ChangeNotifier {
       orElse: () => <String, dynamic>{},
     );
 
-    // منع تضاعف السعر عند إعادة التسعير بحساب الأصناف الثابتة فقط من order_items
     double baseFixedSubtotal = fixedProductsPrice ?? 0.0;
     if (fixedProductsPrice == null) {
       try {
