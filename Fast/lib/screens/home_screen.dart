@@ -43,7 +43,8 @@ class _MultiItemDraftEntry {
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final int initialTabIndex;
+  const HomeScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -186,7 +187,6 @@ class _HomeScreenState extends State<HomeScreen>
       if (fromProfileAddr != null) return fromProfileAddr;
     }
 
-    // البحث في قائمة العناوين المحفوظة داخل AppState إن وُجدت
     try {
       final dynamic savedList = (appState as dynamic).savedAddresses;
       if (savedList is List && savedList.isNotEmpty) {
@@ -269,7 +269,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  /// التحقق مما إذا كان المتجر أو التطبيق مغلقاً حالياً (يدوياً أو خارج ساعات العمل)
   bool _isStoreClosedNow(AppState appState) {
     if (!appState.isStoreOpen) return true;
 
@@ -280,12 +279,10 @@ class _HomeScreenState extends State<HomeScreen>
       if (start < end) {
         if (nowHour < start || nowHour >= end) return true;
       } else {
-        // وردية ليلية تمتد بعد منتصف الليل (مثلاً من 8 صباحاً إلى 2 فجراً)
         if (nowHour < start && nowHour >= end) return true;
       }
     }
 
-    // التحقق من حالة المتاجر المرتبطة بالمنتجات في السلة
     for (final item in appState.cartItems) {
       final storeName = item.restaurantId.trim().toLowerCase();
       if (storeName.isEmpty) continue;
@@ -302,7 +299,6 @@ class _HomeScreenState extends State<HomeScreen>
     return false;
   }
 
-  /// إظهار نافذة تنبيه حاسمة عند محاولة التأكيد والمتجر مغلق أو خارج ساعات العمل
   Future<void> _showStoreClosedAlertDialog(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     final accent = _accent(appState);
@@ -839,6 +835,7 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    _currentIndex = widget.initialTabIndex.clamp(0, 3);
     _promoPageController = PageController(viewportFraction: 0.92);
     _promoBannersFuture = _fetchActivePromoBanners();
     _shopScrollController.addListener(_onShopScroll);
@@ -1136,6 +1133,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     for (final key in [
       'type',
+      'event_type',
       'screen',
       'route',
       'target',
@@ -1167,8 +1165,15 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _handleNotificationTap(
       BuildContext context, Map<String, dynamic> notification) {
+    final appState = Provider.of<AppState>(context, listen: false);
     final payload = _extractNotificationPayload(notification);
+    final String title = (payload['title'] ?? '').toString().trim();
+    final String body =
+        (payload['body'] ?? payload['message'] ?? '').toString().trim();
+    final String combinedText = '$title $body'.toLowerCase();
+
     final String notifType = (payload['type'] ??
+            payload['event_type'] ??
             payload['screen'] ??
             payload['route'] ??
             payload['target'] ??
@@ -1176,32 +1181,41 @@ class _HomeScreenState extends State<HomeScreen>
         .toString()
         .trim()
         .toLowerCase();
+
     final String? chatId = (payload['chat_id'] ??
             payload['chatId'] ??
             payload['room_id'] ??
             payload['roomId'])
         ?.toString()
         .trim();
+
     final String? orderId = (payload['order_id'] ??
             payload['orderId'] ??
             payload['related_id'] ??
-            _extractOrderIdFromText(
-                '${payload['title'] ?? ''} ${payload['message'] ?? ''} ${payload['body'] ?? ''}'))
+            _extractOrderIdFromText('$title $body'))
         ?.toString()
         .trim();
+
+    final String explicitRole =
+        (payload['user_role'] ?? payload['userRole'] ?? '').toString().trim().toLowerCase();
+    final String resolvedRole = explicitRole.isNotEmpty
+        ? explicitRole
+        : (appState.isAdminLoggedIn
+            ? 'admin'
+            : (appState.currentCourier != null ? 'courier' : 'customer'));
+
     final bool isChatNotification = notifType.contains('chat') ||
         notifType.contains('message') ||
-        (chatId != null && chatId.isNotEmpty);
+        (chatId != null && chatId.isNotEmpty) ||
+        title.contains('رسالة جديدة') ||
+        body.contains('رسالة جديدة');
+
     if (isChatNotification &&
         ((orderId != null && orderId.isNotEmpty) ||
             (chatId != null && chatId.isNotEmpty))) {
-      final String userRole =
-          (payload['user_role'] ?? payload['userRole'] ?? 'customer')
-              .toString()
-              .trim();
       final String targetChat = (payload['target_chat'] ??
               payload['targetChat'] ??
-              'admin_customer')
+              (resolvedRole == 'courier' ? 'admin_courier' : 'unified_order_chat'))
           .toString()
           .trim();
       Navigator.push(
@@ -1209,8 +1223,8 @@ class _HomeScreenState extends State<HomeScreen>
         PageRouteBuilder(
           pageBuilder: (context, animation, secondaryAnimation) => ChatScreen(
             orderId: (orderId != null && orderId.isNotEmpty) ? orderId : chatId!,
-            userRole: userRole.isNotEmpty ? userRole : 'customer',
-            targetChat: targetChat.isNotEmpty ? targetChat : 'admin_customer',
+            userRole: resolvedRole,
+            targetChat: targetChat.isNotEmpty ? targetChat : 'unified_order_chat',
           ),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
             return FadeTransition(opacity: animation, child: child);
@@ -1219,18 +1233,86 @@ class _HomeScreenState extends State<HomeScreen>
       );
       return;
     }
+
+    final bool isPricingNotification = notifType.contains('pricing') ||
+        notifType.contains('price') ||
+        notifType.contains('quote') ||
+        combinedText.contains('تسعير') ||
+        combinedText.contains('سعر') ||
+        combinedText.contains('رسوم التوصيل');
+
+    final bool isTrackingNotification = notifType.contains('track') ||
+        notifType.contains('on_the_way') ||
+        notifType.contains('ontheway') ||
+        notifType.contains('arrived') ||
+        combinedText.contains('في الطريق') ||
+        combinedText.contains('وصل المندوب') ||
+        combinedText.contains('تتبع');
+
+    if (isPricingNotification) {
+      if (resolvedRole == 'admin') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const AdminScreen()),
+        );
+        return;
+      }
+      if (resolvedRole == 'courier') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CourierScreen()),
+        );
+        return;
+      }
+      setState(() => _currentIndex = 2);
+      return;
+    }
+
     if (orderId != null && orderId.isNotEmpty) {
-      Navigator.push(
-        context,
-        PageRouteBuilder(
-          pageBuilder: (context, animation, secondaryAnimation) =>
-              OrderTrackingScreen(orderIdParam: orderId),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            return FadeTransition(opacity: animation, child: child);
-          },
-        ),
-      );
+      if (isTrackingNotification) {
+        Navigator.push(
+          context,
+          PageRouteBuilder(
+            pageBuilder: (context, animation, secondaryAnimation) =>
+                OrderTrackingScreen(orderIdParam: orderId),
+            transitionsBuilder:
+                (context, animation, secondaryAnimation, child) {
+              return FadeTransition(opacity: animation, child: child);
+            },
+          ),
+        );
+        return;
+      }
+      if (resolvedRole == 'admin') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const AdminScreen()),
+        );
+        return;
+      }
+      if (resolvedRole == 'courier') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CourierScreen()),
+        );
+        return;
+      }
+      setState(() => _currentIndex = 2);
     } else {
+      if (resolvedRole == 'admin') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const AdminScreen()),
+        );
+        return;
+      }
+      if (resolvedRole == 'courier') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CourierScreen()),
+        );
+        return;
+      }
       Navigator.push(
         context,
         PageRouteBuilder(
@@ -1809,8 +1891,6 @@ class _HomeScreenState extends State<HomeScreen>
       ],
     );
   }
-
-  // --- Dialogs & Sheets ---
 
   void _showContactUsDialog(
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
@@ -2532,13 +2612,11 @@ class _HomeScreenState extends State<HomeScreen>
       BuildContext context, AppState appState, Color cardBg, Color textColor) {
     if (_isSubmittingCheckout) return;
 
-    // 1. إذا كان المتجر مغلقاً أو خارج ساعات العمل، أوقف الفتح فوراً وأظهر تنبيه الإغلاق
     if (_isStoreClosedNow(appState)) {
       _showStoreClosedAlertDialog(context, appState, cardBg, textColor);
       return;
     }
 
-    // 2. ربط وتجهيز عنوان العميل وإحداثيات الخريطة المحفوظة مسبقاً تلقائياً
     _syncLockedProfileControllers(appState, forceRefreshAddress: true);
 
     final String lockedName =
@@ -2824,7 +2902,6 @@ class _HomeScreenState extends State<HomeScreen>
                                                             _addressDescriptionController
                                                                 .text);
                                                   }
-                                                  // تحديث عنوان الحساب في الذاكرة ليبقى مرتبطاً تلقائياً
                                                   if (appState.userProfile !=
                                                           null &&
                                                       _addressDescriptionController
@@ -3170,7 +3247,6 @@ class _HomeScreenState extends State<HomeScreen>
                                                   _isSubmittingCheckout)
                                               ? null
                                               : () async {
-                                                  // التحقق الفوري من إغلاق المتجر قبل إرسال الطلب
                                                   if (_isStoreClosedNow(
                                                       appState)) {
                                                     if (Navigator.canPop(ctx)) {
@@ -3232,7 +3308,6 @@ class _HomeScreenState extends State<HomeScreen>
                                                   setDialogState(() =>
                                                       isSubmittingOrder = true);
 
-                                                  // تحديث إعدادات المتجر من السيرفر للتأكد قبل الاعتماد النهائي
                                                   try {
                                                     await appState
                                                         .fetchStoreSettings();
