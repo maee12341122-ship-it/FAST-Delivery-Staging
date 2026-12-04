@@ -65,12 +65,11 @@ class _AdminScreenState extends State<AdminScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _verifyAdminSecurity();
       final appState = Provider.of<AppState>(context, listen: false);
+      appState.listenToCouriersRealtime();
       unawaited(appState.fetchCourierAverages());
-      if (appState.couriers.isEmpty) {
-        appState.fetchCouriersFromSupabase();
-      }
+      unawaited(appState.fetchCouriersFromSupabase());
       if (appState.orders.isEmpty) {
-        appState.fetchOrders();
+        unawaited(appState.fetchOrders());
       }
     });
   }
@@ -83,6 +82,8 @@ class _AdminScreenState extends State<AdminScreen>
       if (session != null &&
           session.user.appMetadata['role']?.toString() == 'admin') {
         appState.isAdminLoggedIn = true;
+        appState.listenToCouriersRealtime();
+        unawaited(appState.fetchCouriersFromSupabase());
         return;
       }
 
@@ -93,7 +94,11 @@ class _AdminScreenState extends State<AdminScreen>
         return;
       }
 
-      if (appState.isAdminLoggedIn) return;
+      if (appState.isAdminLoggedIn) {
+        appState.listenToCouriersRealtime();
+        unawaited(appState.fetchCouriersFromSupabase());
+        return;
+      }
 
       var cleanPhone = currentPhone.replaceAll(' ', '');
       if (cleanPhone.startsWith('+967')) cleanPhone = cleanPhone.substring(4);
@@ -112,6 +117,8 @@ class _AdminScreenState extends State<AdminScreen>
             'عذراً، لا تمتلك صلاحيات مشرف للوصول إلى هذه اللوحة 🚫');
       } else {
         appState.isAdminLoggedIn = true;
+        appState.listenToCouriersRealtime();
+        unawaited(appState.fetchCouriersFromSupabase());
       }
     } catch (e) {
       debugPrint('❌ خطأ في التحقق الأمني للأدمن: $e');
@@ -171,50 +178,16 @@ class _AdminScreenState extends State<AdminScreen>
     });
   }
 
-  String _todayKey() {
-    final now = DateTime.now();
-    final m = now.month.toString().padLeft(2, '0');
-    final d = now.day.toString().padLeft(2, '0');
-    return '${now.year}-$m-$d';
-  }
-
-  /// يتحقق مما إذا كان المندوب قد فعّل حضوره/جاهزيته لليوم الحالي
-  /// مع التأكد من أن المتجر ضمن أوقات العمل (أو عدم انتهاء الدوام).
+  /// يتحقق مما إذا كان المندوب قد فعّل حضوره اليوم عبر AppState
+  /// مع التأكد من أن المتجر ضمن أوقات العمل.
   bool _isCourierCheckedInToday(AppState appState, Map courier) {
-    final isStoreOpen = OrderTimeHelper.isWithinStoreHours(
-      appState.startHour,
-      appState.endHour,
-    );
+    final isStoreOpen = appState.isStoreOpen ||
+        OrderTimeHelper.isWithinStoreHours(
+          appState.startHour,
+          appState.endHour,
+        );
     if (!isStoreOpen) return false;
-
-    final rawDate = (courier['attendance_date'] ??
-            courier['active_date'] ??
-            courier['last_active_date'] ??
-            '')
-        .toString()
-        .trim();
-    final dateMatchesToday =
-        rawDate.isNotEmpty && rawDate.startsWith(_todayKey());
-
-    final boolFlag = courier['is_available_today'] == true ||
-        courier['is_checked_in'] == true ||
-        courier['is_online'] == true ||
-        courier['available_today'] == true;
-
-    final statusText =
-        (courier['availability_status'] ?? courier['duty_status'] ?? '')
-            .toString()
-            .trim()
-            .toLowerCase();
-    final statusActive = statusText == 'active' ||
-        statusText == 'online' ||
-        statusText == 'available' ||
-        statusText == 'present';
-
-    if (rawDate.isNotEmpty) {
-      return dateMatchesToday && (boolFlag || statusActive || rawDate.isNotEmpty);
-    }
-    return boolFlag || statusActive;
+    return appState.isCourierPresentToday(Map<String, dynamic>.from(courier));
   }
 
   String _formatOrderItemsSummary(Map order) {
@@ -1622,7 +1595,14 @@ class _AdminScreenState extends State<AdminScreen>
         ),
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _selectedNavIndex,
-          onTap: (index) => setState(() => _selectedNavIndex = index),
+          onTap: (index) {
+            setState(() => _selectedNavIndex = index);
+            if (index == 2) {
+              final st = Provider.of<AppState>(context, listen: false);
+              st.listenToCouriersRealtime();
+              unawaited(st.fetchCouriersFromSupabase());
+            }
+          },
           backgroundColor: const Color(0xFF1E1E1E),
           selectedItemColor: Colors.amber,
           unselectedItemColor: Colors.grey,
@@ -2255,6 +2235,9 @@ class _AdminScreenState extends State<AdminScreen>
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
+                              onTap: () {
+                                unawaited(appState.fetchCouriersFromSupabase());
+                              },
                               items: couriersInTurn
                                   .where((c) =>
                                       c['status']?.toString() != 'disabled')
