@@ -26,7 +26,7 @@ int _notifId(String key) {
 }
 
 @pragma('vm:entry-point')
-Future<void> _onBgServiceStart(ServiceInstance service) async {
+Future<void> onBgServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
 
   final localPlugin = FlutterLocalNotificationsPlugin();
@@ -167,6 +167,8 @@ class ReliablePushService {
 
   static Future<void> initialize() async {
     try {
+      await Future.delayed(const Duration(seconds: 2));
+
       final supabase = Supabase.instance.client;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('sb_rest_url', supabase.rest.url);
@@ -180,11 +182,21 @@ class ReliablePushService {
       if (_initialized) return;
       _initialized = true;
 
+      final localPlugin = FlutterLocalNotificationsPlugin();
+      const androidInit =
+          AndroidInitializationSettings('@drawable/ic_stat_notification');
+      await localPlugin
+          .initialize(const InitializationSettings(android: androidInit));
+      final androidImpl = localPlugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await androidImpl?.createNotificationChannel(kFastHighImportanceChannel);
+
       final service = FlutterBackgroundService();
       await service.configure(
         androidConfiguration: AndroidConfiguration(
-          onStart: _onBgServiceStart,
+          onStart: onBgServiceStart,
           autoStart: true,
+          autoStartOnBoot: false,
           isForegroundMode: true,
           notificationChannelId: kFastHighImportanceChannel.id,
           initialNotificationTitle: 'Fast Delivery',
@@ -193,7 +205,7 @@ class ReliablePushService {
         ),
         iosConfiguration: IosConfiguration(
           autoStart: true,
-          onForeground: _onBgServiceStart,
+          onForeground: onBgServiceStart,
         ),
       );
       await service.startService();
