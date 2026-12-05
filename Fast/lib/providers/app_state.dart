@@ -3686,205 +3686,6 @@ class AppState extends ChangeNotifier {
     return '$y-$m-$d';
   }
 
-  /// مفتاح تاريخ اليوم بتوقيت عدن (اليمن UTC+3)
-  String getAdenTodayKey() => _adenDateKey();
-
-  /// دالة موحدة للتحقق مما إذا كان المندوب مداوماً اليوم ومفعّلاً
-  bool isCourierCheckedInToday(Map<String, dynamic> courier) {
-    final todayKey = getAdenTodayKey();
-
-    final rawDate = (courier['attendance_date'] ??
-            courier['last_active_date'] ??
-            courier['active_date'] ??
-            '')
-        .toString()
-        .trim();
-
-    final isSameDay = rawDate.isNotEmpty && rawDate.startsWith(todayKey);
-    if (!isSameDay) return false;
-
-    final hasAttendanceFlag = courier['is_present_today'] == true ||
-        courier['is_available_today'] == true ||
-        courier['is_checked_in'] == true ||
-        courier['is_online'] == true ||
-        courier['is_available'] == true;
-
-    final status = (courier['status'] ?? '').toString().trim().toLowerCase();
-    final isExplicitlyOff = status == 'غير مداوم' ||
-        status == 'offline' ||
-        status == 'disabled' ||
-        status == 'inactive';
-
-    return hasAttendanceFlag && !isExplicitlyOff;
-  }
-
-  /// دالة موحدة لإرجاع الحالة الفعلية للمندوب (متاح / مشغول / غير مداوم)
-  String resolveCourierEffectiveStatus(
-    Map<String, dynamic> courier, [
-    List<dynamic>? customOrders,
-  ]) {
-    if (!isCourierCheckedInToday(courier)) {
-      return 'غير مداوم';
-    }
-
-    final targetOrders = customOrders ?? orders;
-    final cName = (courier['name'] ?? courier['full_name'] ?? '')
-        .toString()
-        .trim()
-        .toLowerCase();
-    final cId = (courier['id'] ?? '').toString().trim().toLowerCase();
-
-    final hasActiveOrder = targetOrders.any((o) {
-      if (o is! Map) return false;
-      final assigned =
-          (o['assigned_courier'] ?? '').toString().trim().toLowerCase();
-      final nameField =
-          (o['courier_name'] ?? '').toString().trim().toLowerCase();
-      final isAssignedToMe = (cName.isNotEmpty &&
-              (assigned == cName || nameField == cName)) ||
-          (cId.isNotEmpty && assigned == cId);
-      if (!isAssignedToMe) return false;
-
-      final orderStatus = (o['status'] ?? '').toString().trim();
-      return orderStatus == 'acceptedByCourier' ||
-          orderStatus == 'onTheWay' ||
-          orderStatus == 'arrivedToCustomer' ||
-          orderStatus == 'arrived';
-    });
-
-    if (hasActiveOrder) {
-      return 'مشغول';
-    }
-
-    return 'متاح';
-  }
-
-  /// توحيد وتصفير حالة حضور المناديب من أيام سابقة تلقائياً في الذاكرة المحلية
-  void normalizeCouriersAttendanceInMemory(List<dynamic> couriersList) {
-    final todayKey = getAdenTodayKey();
-
-    for (final raw in couriersList) {
-      if (raw is! Map) continue;
-      final status = (raw['status'] ?? '').toString().trim().toLowerCase();
-      if (status == 'disabled') continue;
-
-      final rawDate = (raw['attendance_date'] ??
-              raw['last_active_date'] ??
-              raw['active_date'] ??
-              '')
-          .toString()
-          .trim();
-
-      final isSameDay = rawDate.isNotEmpty && rawDate.startsWith(todayKey);
-
-      if (!isSameDay) {
-        raw['is_present_today'] = false;
-        raw['is_available_today'] = false;
-        raw['is_checked_in'] = false;
-        raw['is_online'] = false;
-        raw['is_available'] = false;
-        raw['status'] = 'غير مداوم';
-      } else if (raw['is_present_today'] == true ||
-          raw['is_available_today'] == true ||
-          raw['is_checked_in'] == true ||
-          raw['is_online'] == true ||
-          raw['is_available'] == true) {
-        raw['is_present_today'] = true;
-        raw['is_available_today'] = true;
-        raw['is_checked_in'] = true;
-        raw['is_online'] = true;
-        raw['is_available'] = true;
-        if (status == 'غير مداوم' || status == 'busy' || status.isEmpty) {
-          raw['status'] = 'متاح';
-        }
-      }
-    }
-  }
-
-  /// تحديث حضور المندوب من قِبل المشرف (تفعيل/إيقاف دوام مندوب)
-  Future<void> adminSetCourierAttendance({
-    required Map<String, dynamic> courier,
-    required bool isPresent,
-  }) async {
-    final todayKey = getAdenTodayKey();
-    final statusLabel = isPresent ? 'متاح' : 'غير مداوم';
-
-    final payload = <String, dynamic>{
-      'is_present_today': isPresent,
-      'is_available_today': isPresent,
-      'is_checked_in': isPresent,
-      'is_online': isPresent,
-      'is_available': isPresent,
-      'attendance_date': isPresent ? todayKey : null,
-      'last_active_date': isPresent ? todayKey : null,
-      'status': statusLabel,
-    };
-
-    final cId = (courier['id'] ?? '').toString().trim();
-    final cName = (courier['name'] ?? courier['full_name'] ?? '').toString().trim();
-
-    try {
-      if (cId.isNotEmpty) {
-        await supabase
-            .from('couriers')
-            .update(payload)
-            .eq('id', cId)
-            .timeout(_fastNetworkTimeout);
-      } else if (cName.isNotEmpty) {
-        await supabase
-            .from('couriers')
-            .update(payload)
-            .eq('name', cName)
-            .timeout(_fastNetworkTimeout);
-      }
-    } catch (_) {
-      final fallbackPayload = <String, dynamic>{
-        'is_present_today': isPresent,
-        'attendance_date': isPresent ? todayKey : null,
-        'last_active_date': isPresent ? todayKey : null,
-        'status': isPresent ? 'available' : 'busy',
-      };
-      if (cId.isNotEmpty) {
-        await supabase
-            .from('couriers')
-            .update(fallbackPayload)
-            .eq('id', cId)
-            .timeout(_fastNetworkTimeout);
-      } else if (cName.isNotEmpty) {
-        await supabase
-            .from('couriers')
-            .update(fallbackPayload)
-            .eq('name', cName)
-            .timeout(_fastNetworkTimeout);
-      }
-    }
-
-    courier.addAll(payload);
-    final targetKey =
-        (cId.isNotEmpty ? cId : cName).toLowerCase();
-    for (final item in couriers) {
-      final id = (item['id'] ?? '').toString().trim().toLowerCase();
-      final name = (item['name'] ?? '').toString().trim().toLowerCase();
-      if (targetKey.isNotEmpty && (id == targetKey || name == targetKey)) {
-        item.addAll(payload);
-      }
-    }
-
-    if (currentCourier != null) {
-      final curId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
-      final curName = (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
-      if (targetKey.isNotEmpty && (curId == targetKey || curName == targetKey)) {
-        currentCourier = {
-          ...currentCourier!,
-          ...payload,
-        };
-        unawaited(_persistCourierSessionToPrefs(currentCourier!));
-      }
-    }
-
-    _safeNotifyListeners();
-  }
-
   bool isCourierPresentToday(Map<String, dynamic> courier) {
     final status = (courier['status'] ?? '').toString().trim().toLowerCase();
     if (status == 'disabled') return false;
@@ -4163,7 +3964,6 @@ class AppState extends ChangeNotifier {
               } else {
                 couriers.add(updatedRow);
               }
-              normalizeCouriersAttendanceInMemory(couriers);
 
               if (currentCourier != null &&
                   currentCourier!['id']?.toString().trim() == rowId) {
@@ -4171,7 +3971,6 @@ class AppState extends ChangeNotifier {
                   ...currentCourier!,
                   ...updatedRow,
                 };
-                normalizeCouriersAttendanceInMemory([currentCourier!]);
                 unawaited(_persistCourierSessionToPrefs(currentCourier!));
               }
 
@@ -4881,7 +4680,6 @@ class AppState extends ChangeNotifier {
           .select()
           .timeout(_fastNetworkTimeout);
       couriers = List<Map<String, dynamic>>.from(response);
-      normalizeCouriersAttendanceInMemory(couriers);
       if (currentCourier == null && supabase.auth.currentUser != null) {
         await _loadCourierSession(usernameInput: _activeCourierUsernameHint);
       }
