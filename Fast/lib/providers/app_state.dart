@@ -1168,7 +1168,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // تسجيل الإشعارات القادمة من FCM أو الإشعارات الخارجية (يقبل كلا التسميتين data و extraData)
   void recordExternalPushNotification({
     required String title,
     required String body,
@@ -3735,6 +3734,26 @@ class AppState extends ChangeNotifier {
         courier['is_logged_in'] == true;
   }
 
+  bool isCourierCheckedInToday(Map<String, dynamic> courier) {
+    return isCourierPresentToday(courier);
+  }
+
+  String resolveCourierEffectiveStatus(Map<String, dynamic> courier) {
+    final rawStatus = (courier['status'] ?? '').toString().trim().toLowerCase();
+    if (rawStatus == 'disabled') {
+      return 'disabled';
+    }
+    if (!isCourierPresentToday(courier)) {
+      return 'busy';
+    }
+    if (rawStatus == 'available' ||
+        rawStatus == 'present' ||
+        rawStatus == 'active') {
+      return 'available';
+    }
+    return 'busy';
+  }
+
   Future<void> setCourierDailyAttendance({
     required String courierId,
     required bool present,
@@ -5067,7 +5086,6 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  // إضافة طلب مخصص / خدمة إلى السلة (يدعم customName و title و description و estimatedPrice)
   void addCustomOrderToCart({
     String? customName,
     String? title,
@@ -6022,7 +6040,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // اعتماد سعر المنتجات من المندوب (يدعم الوسيطين الموضعيين أو المسميين و fixedProductsPrice)
   Future<void> courierSubmitProductsPrice(
     dynamic positionalOrderId,
     double? positionalProductsPrice, {
@@ -6980,7 +6997,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // يقبل إما Map للإشعار أو String للمعرّف مباشرة ويُرجع Future<void>
   Future<void> markNotificationAsRead(dynamic notifOrId) async {
     final id = notifOrId is Map
         ? (notifOrId['id'] ?? '').toString()
