@@ -359,7 +359,6 @@ class _HomeScreenState extends State<HomeScreen>
     if (start < end) {
       return nowHour >= start && nowHour < end;
     } else {
-      // دوام يمتد عبر منتصف الليل (مثال: من 18 مساءً إلى 2 صباحاً)
       return nowHour >= start || nowHour < end;
     }
   }
@@ -1462,6 +1461,29 @@ class _HomeScreenState extends State<HomeScreen>
         _isPricingDialogShowing = true;
         final formattedOrderCode =
             formatUnifiedOrderCode(orderId, isAdmin: false);
+        final double deliveryFee =
+            double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
+        final double? explicitProductsPrice = double.tryParse(
+            (order['products_total'] ??
+                    order['products_price'] ??
+                    order['items_price'] ??
+                    '')
+                .toString());
+        final double totalPriceField =
+            double.tryParse(order['total_price']?.toString() ?? '0') ?? 0.0;
+        final double finalProductsPrice = explicitProductsPrice ??
+            ((deliveryFee > 0 && totalPriceField >= deliveryFee)
+                ? (totalPriceField - deliveryFee)
+                : totalPriceField);
+        final double dbTotalAmount = double.tryParse(
+                order['total_amount']?.toString() ??
+                    order['total']?.toString() ??
+                    '0') ??
+            0.0;
+        final double grandTotal = dbTotalAmount > 0
+            ? dbTotalAmount
+            : (finalProductsPrice + deliveryFee);
+
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!context.mounted) {
             _isPricingDialogShowing = false;
@@ -1498,18 +1520,21 @@ class _HomeScreenState extends State<HomeScreen>
                         style: TextStyle(
                             color: accent, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
-                    if (isFinalVariablePricing)
-                      Text(
-                          '• سعر المنتجات (من المندوب): (${order['products_total'] ?? order['items_price'] ?? 0} ر.ي)',
-                          style: TextStyle(color: textColor, fontSize: 14)),
                     Text(
-                        '• رسوم التوصيل: (${order['delivery_fee'] ?? 0} ر.ي)',
-                        style: TextStyle(color: textColor, fontSize: 14)),
-                    Text('• الإجمالي الكلي: ${order['total_price'] ?? 0} ر.ي',
-                        style: TextStyle(
-                            color: accent,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14)),
+                      '• سعر المنتجات: (${finalProductsPrice.toStringAsFixed(0)} ر.ي)',
+                      style: TextStyle(color: textColor, fontSize: 14),
+                    ),
+                    Text(
+                      '• رسوم التوصيل: (${deliveryFee.toStringAsFixed(0)} ر.ي)',
+                      style: TextStyle(color: textColor, fontSize: 14),
+                    ),
+                    Text(
+                      '• الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
+                      style: TextStyle(
+                          color: accent,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
                     const SizedBox(height: 12),
                     Text(
                       isFinalVariablePricing
@@ -1534,10 +1559,11 @@ class _HomeScreenState extends State<HomeScreen>
                       }
                       if (!context.mounted) return;
                       Navigator.pop(context);
+                      setState(() => _currentIndex = 2);
                       _showCleanSnackBar(
                         context,
                         isFinalVariablePricing
-                            ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
+                            ? 'تمت الموافقة على السعر النهائي، يمكنك الآن متابعة سير المندوب!'
                             : 'تم تأكيد الطلب وإرساله للمندوب بنجاح!',
                       );
                     },
@@ -1837,7 +1863,8 @@ class _HomeScreenState extends State<HomeScreen>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.bolt,
-                            size: 14, color: isDark ? Colors.black : Colors.white),
+                            size: 14,
+                            color: isDark ? Colors.black : Colors.white),
                         const SizedBox(width: 4),
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 150),
@@ -3786,8 +3813,6 @@ class _HomeScreenState extends State<HomeScreen>
   }
 }
 
-// --- Extracted Banners & Floating Cart ---
-
 class _NetworkStatusBanner extends StatelessWidget {
   const _NetworkStatusBanner();
 
@@ -3968,8 +3993,6 @@ class _FloatingCartPill extends StatelessWidget {
     );
   }
 }
-
-// --- Extracted Tab 0: Shop Tab ---
 
 class _ShopTabView extends StatelessWidget {
   final _HomeScreenState state;
@@ -6081,8 +6104,6 @@ class _ShopTabView extends StatelessWidget {
   }
 }
 
-// --- Extracted Tab 1: Cart Tab ---
-
 class _CartTabView extends StatelessWidget {
   final _HomeScreenState state;
   final Color cardBg;
@@ -6301,8 +6322,6 @@ class _CartTabView extends StatelessWidget {
   }
 }
 
-// --- Extracted Tab 2: Orders Tab ---
-
 class _OrdersTabView extends StatelessWidget {
   final _HomeScreenState state;
   final Color cardBg;
@@ -6330,10 +6349,18 @@ class _OrdersTabView extends StatelessWidget {
         return 'بانتظار قبول المندوب للطلب';
       case 'acceptedByCourier':
         return 'تم قبول الطلب من المندوب';
+      case 'waitingPricing':
+      case 'waiting_for_pricing':
+      case 'pendingPricing':
+        return 'بانتظار تسعير المنتجات من المندوب';
       case 'finalPricingSentToCustomer':
       case 'final_pricing_sent_to_customer':
-        return 'تم تحديد سعر المنتجات من المندوب - بانتظار موافقتك النهائية';
+        return 'تم تحديد السعر النهائي من المندوب - بانتظار موافقتك';
+      case 'finalPricingApproved':
+      case 'final_pricing_approved':
+        return 'تمت موافقتك على السعر النهائي - جاري التجهيز والتوصيل';
       case 'onTheWay':
+      case 'on_the_way':
         return 'المندوب في الطريق إليك';
       case 'arrivedToCustomer':
       case 'arrived':
@@ -6342,6 +6369,7 @@ class _OrdersTabView extends StatelessWidget {
         return 'تم تسليم الطلب بنجاح';
       case 'cancelled':
       case 'cancelledByCustomer':
+      case 'rejectedByCourier':
         return 'تم إلغاء الطلب';
       default:
         return status;
@@ -6360,10 +6388,18 @@ class _OrdersTabView extends StatelessWidget {
         return 'تم تأكيد طلبك وجارٍ إسناده إلى أقرب مندوب متاح لتجهيز التوصيل.';
       case 'acceptedByCourier':
         return 'تم قبول طلبك من المندوب وجارٍ تجهيز أو استلام الأغراض.';
+      case 'waitingPricing':
+      case 'waiting_for_pricing':
+      case 'pendingPricing':
+        return 'يقوم المندوب حالياً بالاستعلام عن أسعار المنتجات وإرسال السعر النهائي لك للموافقة.';
       case 'finalPricingSentToCustomer':
       case 'final_pricing_sent_to_customer':
-        return 'تم تحديد سعر الأصناف التي تسعّر لاحقاً من المندوب، يرجى اعتماد الإجمالي النهائي.';
+        return 'تم تحديد سعر المنتجات والتوصيل من المندوب، يرجى اعتماد الإجمالي النهائي لبدء التوصيل.';
+      case 'finalPricingApproved':
+      case 'final_pricing_approved':
+        return 'تم اعتماد السعر النهائي بنجاح؛ المندوب الآن في مرحلة التجهيز والانطلاق لتوصيل طلبك.';
       case 'onTheWay':
+      case 'on_the_way':
         return 'طلبك قيد التوصيل الآن في طريقه إلى موقعك، يرجى إبقاء هاتفك متاحاً.';
       case 'arrivedToCustomer':
       case 'arrived':
@@ -6372,6 +6408,7 @@ class _OrdersTabView extends StatelessWidget {
         return 'تم تسليم الطلب وإتمام العملية بنجاح. نسعد بتقييمك للخدمة.';
       case 'cancelled':
       case 'cancelledByCustomer':
+      case 'rejectedByCourier':
         return 'تم إلغاء هذا الطلب ولا توجد أي إجراءات توصيل جارية عليه.';
       default:
         return 'طلبك قيد المتابعة والمعالجة من قِبل فريق FAST.';
@@ -6678,6 +6715,10 @@ class _OrdersTabView extends StatelessWidget {
                     final bool isFinalVariablePricing =
                         status == 'finalPricingSentToCustomer' ||
                             status == 'final_pricing_sent_to_customer';
+                    final bool isWaitingCourierPricing =
+                        status == 'waitingPricing' ||
+                            status == 'waiting_for_pricing' ||
+                            status == 'pendingPricing';
 
                     return Card(
                       color: cardBg,
@@ -6789,7 +6830,36 @@ class _OrdersTabView extends StatelessWidget {
                                 ],
                               ),
                               const Divider(color: Colors.grey, height: 20),
-                              if (isAdminInitialPricing ||
+                              if (isWaitingCourierPricing) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.withOpacity(0.12),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                        color: Colors.orangeAccent
+                                            .withOpacity(0.5)),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(Icons.hourglass_top_rounded,
+                                          color: Colors.orangeAccent, size: 18),
+                                      SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          'بانتظار تسعير المنتجات من المندوب وإرسال الإجمالي النهائي لك للموافقة.',
+                                          style: TextStyle(
+                                            color: Colors.orangeAccent,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ] else if (isAdminInitialPricing ||
                                   isFinalVariablePricing) ...[
                                 Container(
                                   padding: const EdgeInsets.all(10),
@@ -6805,8 +6875,8 @@ class _OrdersTabView extends StatelessWidget {
                                     children: [
                                       Text(
                                         isFinalVariablePricing
-                                            ? 'تنبيه: قام المندوب بتحديد سعر المنتجات (${finalProductsPrice.toStringAsFixed(0)} ر.ي)، الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي). هل توافق؟'
-                                            : 'تم إرسال التسعيرة للطلب، يرجى الموافقة:',
+                                            ? 'السعر النهائي من المندوب: المنتجات (${finalProductsPrice.toStringAsFixed(0)} ر.ي) + التوصيل (${deliveryFee.toStringAsFixed(0)} ر.ي) = الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي). هل توافق؟'
+                                            : 'تم إرسال التسعيرة للطلب (التوصيل ${deliveryFee.toStringAsFixed(0)} ر.ي — الإجمالي ${grandTotal.toStringAsFixed(0)} ر.ي)، يرجى الموافقة:',
                                         style: TextStyle(
                                             color: accent,
                                             fontWeight: FontWeight.bold,
@@ -6839,7 +6909,7 @@ class _OrdersTabView extends StatelessWidget {
                                                 state._showCleanSnackBar(
                                                   context,
                                                   isFinalVariablePricing
-                                                      ? 'تمت الموافقة على السعر النهائي، المندوب في طريقه إليك!'
+                                                      ? 'تمت الموافقة على السعر النهائي، يمكنك الآن متابعة سير المندوب!'
                                                       : 'تم تأكيد الطلب وإرساله للمندوب بنجاح!',
                                                 );
                                               },
@@ -6919,9 +6989,17 @@ class _OrdersTabView extends StatelessWidget {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                        'سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
+                                        isWaitingCourierPricing
+                                            ? 'سعر المنتجات: بانتظار تسعير المندوب ⏳'
+                                            : 'سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
                                         style: TextStyle(
-                                            color: textColor, fontSize: 13)),
+                                            color: isWaitingCourierPricing
+                                                ? Colors.orangeAccent
+                                                : textColor,
+                                            fontSize: 13,
+                                            fontWeight: isWaitingCourierPricing
+                                                ? FontWeight.bold
+                                                : FontWeight.normal)),
                                     const SizedBox(height: 4),
                                     Text(
                                         'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
@@ -6935,7 +7013,9 @@ class _OrdersTabView extends StatelessWidget {
                                             : Colors.black12,
                                         height: 8),
                                     Text(
-                                        'الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
+                                        isWaitingCourierPricing
+                                            ? 'الإجمالي المبدئي: ${grandTotal.toStringAsFixed(0)} ر.ي (يُحدّث بعد تسعير المندوب)'
+                                            : 'الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
                                         style: TextStyle(
                                             color: isDark
                                                 ? Colors.greenAccent
@@ -7040,8 +7120,6 @@ class _OrdersTabView extends StatelessWidget {
     );
   }
 }
-
-// --- Extracted Tab 3: Profile Tab ---
 
 class _ProfileTabView extends StatelessWidget {
   final _HomeScreenState state;
