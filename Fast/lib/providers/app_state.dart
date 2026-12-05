@@ -3738,7 +3738,10 @@ class AppState extends ChangeNotifier {
     return isCourierPresentToday(courier);
   }
 
-  String resolveCourierEffectiveStatus(Map<String, dynamic> courier) {
+  String resolveCourierEffectiveStatus(
+    Map<String, dynamic> courier, [
+    dynamic extraArg,
+  ]) {
     final rawStatus = (courier['status'] ?? '').toString().trim().toLowerCase();
     if (rawStatus == 'disabled') {
       return 'disabled';
