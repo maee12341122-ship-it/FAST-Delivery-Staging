@@ -60,7 +60,8 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
 
   try {
     final prefs = await SharedPreferences.getInstance();
-    var activeRole = (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
+    var activeRole =
+        (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
     var activeId = (prefs.getString('fcm_last_row_id') ?? '').trim();
     var activePhone = (prefs.getString('fcm_last_phone') ??
             prefs.getString('userPhone') ??
@@ -156,7 +157,7 @@ bool _isDuplicateBackgroundMessage(RemoteMessage message, String contentKey) {
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp();
+      await Firebase.initializeApp().timeout(const Duration(seconds: 8));
     }
   } catch (e) {
     debugPrint('FCM Background init error: $e');
@@ -166,35 +167,33 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     if (message.data.isNotEmpty) {
       final allowed = await _shouldDisplayIncomingDataOnDevice(message.data);
       if (!allowed) {
-        debugPrint('FCM Background filtered out notification for non-active role/user');
+        debugPrint(
+            'FCM Background filtered out notification for non-active role/user');
         return;
       }
     }
 
-    final title =
-        (message.notification?.title ?? message.data['title'] ?? '')
-            .toString()
-            .trim();
-    final body =
-        (message.notification?.body ??
-                message.data['body'] ??
-                message.data['message'] ??
-                '')
-            .toString()
-            .trim();
-    final orderId =
-        (message.data['order_id'] ?? message.data['chat_id'] ?? '')
-            .toString()
-            .trim();
-    final eventType =
-        (message.data['event_type'] ?? message.data['type'] ?? '')
-            .toString()
-            .trim()
-            .toLowerCase();
+    final title = (message.notification?.title ?? message.data['title'] ?? '')
+        .toString()
+        .trim();
+    final body = (message.notification?.body ??
+            message.data['body'] ??
+            message.data['message'] ??
+            '')
+        .toString()
+        .trim();
+    final orderId = (message.data['order_id'] ?? message.data['chat_id'] ?? '')
+        .toString()
+        .trim();
+    final eventType = (message.data['event_type'] ?? message.data['type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
 
-    final contentKey = (eventType.contains('chat') || eventType.contains('message'))
-        ? 'chat|$orderId|$title|$body'
-        : 'notif|$orderId|$eventType|$title|$body';
+    final contentKey =
+        (eventType.contains('chat') || eventType.contains('message'))
+            ? 'chat|$orderId|$title|$body'
+            : 'notif|$orderId|$eventType|$title|$body';
 
     if (_isDuplicateBackgroundMessage(message, contentKey)) {
       return;
@@ -277,26 +276,22 @@ class FcmPushService {
   }
 
   static String _buildMessageDedupeKey(RemoteMessage message) {
-    final title =
-        (message.notification?.title ?? message.data['title'] ?? '')
-            .toString()
-            .trim();
-    final body =
-        (message.notification?.body ??
-                message.data['body'] ??
-                message.data['message'] ??
-                '')
-            .toString()
-            .trim();
-    final orderId =
-        (message.data['order_id'] ?? message.data['chat_id'] ?? '')
-            .toString()
-            .trim();
-    final eventType =
-        (message.data['event_type'] ?? message.data['type'] ?? '')
-            .toString()
-            .trim()
-            .toLowerCase();
+    final title = (message.notification?.title ?? message.data['title'] ?? '')
+        .toString()
+        .trim();
+    final body = (message.notification?.body ??
+            message.data['body'] ??
+            message.data['message'] ??
+            '')
+        .toString()
+        .trim();
+    final orderId = (message.data['order_id'] ?? message.data['chat_id'] ?? '')
+        .toString()
+        .trim();
+    final eventType = (message.data['event_type'] ?? message.data['type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
 
     if (eventType.contains('chat') || eventType.contains('message')) {
       return 'chat|$orderId|$title|$body';
@@ -344,7 +339,7 @@ class FcmPushService {
     _initFuture = () async {
       try {
         if (Firebase.apps.isEmpty) {
-          await Firebase.initializeApp();
+          await Firebase.initializeApp().timeout(const Duration(seconds: 10));
         }
         _firebaseReady = Firebase.apps.isNotEmpty;
       } catch (e) {
@@ -601,11 +596,13 @@ class FcmPushService {
   static Future<NotificationSettings?> requestPermissionSafe() async {
     try {
       await _ensureFirebaseInitialized();
-      final settings = await FirebaseMessaging.instance.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+      final settings = await FirebaseMessaging.instance
+          .requestPermission(
+            alert: true,
+            badge: true,
+            sound: true,
+          )
+          .timeout(const Duration(seconds: 8));
       try {
         final androidPlugin = localNotificationsPlugin
             .resolvePlatformSpecificImplementation<
@@ -633,7 +630,7 @@ class FcmPushService {
     );
   }
 
-  static Future<String?> getTokenSafe({int retries = 3}) async {
+  static Future<String?> getTokenSafe({int retries = 4}) async {
     if (_cachedToken != null && _cachedToken!.trim().isNotEmpty) {
       return _cachedToken;
     }
@@ -647,7 +644,9 @@ class FcmPushService {
 
       for (int attempt = 1; attempt <= retries; attempt++) {
         try {
-          final token = await FirebaseMessaging.instance.getToken();
+          final token = await FirebaseMessaging.instance
+              .getToken()
+              .timeout(const Duration(seconds: 10));
           if (token != null && token.trim().isNotEmpty) {
             _cachedToken = token.trim();
             debugPrint('FCM Token obtained (attempt $attempt): $_cachedToken');
@@ -924,25 +923,34 @@ class FcmPushService {
         'type': cleanEventType,
     };
 
-    try {
-      final response = await Supabase.instance.client.functions.invoke(
-        'send-fcm-push',
-        body: {
-          'tokens': cleanTokens,
-          'title': title.trim(),
-          'body': body.trim(),
-          if (cleanEventType.isNotEmpty) 'event_type': cleanEventType,
-          'data': payloadData,
-        },
-      );
-      debugPrint(
-        'FCM send-fcm-push response (${response.status}): ${response.data}',
-      );
-      return response.status >= 200 && response.status < 300;
-    } catch (e) {
-      debugPrint('FCM send-fcm-push error: $e');
-      return false;
+    for (int attempt = 1; attempt <= 2; attempt++) {
+      try {
+        final response = await Supabase.instance.client.functions
+            .invoke(
+              'send-fcm-push',
+              body: {
+                'tokens': cleanTokens,
+                'title': title.trim(),
+                'body': body.trim(),
+                if (cleanEventType.isNotEmpty) 'event_type': cleanEventType,
+                'data': payloadData,
+              },
+            )
+            .timeout(const Duration(seconds: 12));
+        debugPrint(
+          'FCM send-fcm-push response (attempt $attempt, status ${response.status}): ${response.data}',
+        );
+        if (response.status >= 200 && response.status < 300) {
+          return true;
+        }
+      } catch (e) {
+        debugPrint('FCM send-fcm-push error (attempt $attempt): $e');
+      }
+      if (attempt < 2) {
+        await Future.delayed(const Duration(seconds: 1));
+      }
     }
+    return false;
   }
 
   static Future<bool> sendRatingNotificationToCourier({
