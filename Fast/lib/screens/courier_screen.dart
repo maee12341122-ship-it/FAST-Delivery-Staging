@@ -462,8 +462,8 @@ class _CourierScreenState extends State<CourierScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: effectiveActive
-              ? Colors.greenAccent.withValues(alpha: 0.55)
-              : Colors.amber.withValues(alpha: 0.45),
+              ? Colors.greenAccent.withOpacity(0.55)
+              : Colors.amber.withOpacity(0.45),
           width: 1.4,
         ),
       ),
@@ -473,8 +473,8 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(9),
             decoration: BoxDecoration(
               color: effectiveActive
-                  ? Colors.green.withValues(alpha: 0.18)
-                  : Colors.amber.withValues(alpha: 0.14),
+                  ? Colors.green.withOpacity(0.18)
+                  : Colors.amber.withOpacity(0.14),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -847,7 +847,7 @@ class _CourierScreenState extends State<CourierScreen> {
                   backgroundColor: const Color(0xFF1E1E1E),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: Colors.amber.withValues(alpha: 0.5)),
+                    side: BorderSide(color: Colors.amber.withOpacity(0.5)),
                   ),
                   title: Row(
                     children: [
@@ -1227,10 +1227,9 @@ class _CourierScreenState extends State<CourierScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.08),
+        color: Colors.amber.withOpacity(0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-            color: Colors.amber.withValues(alpha: 0.55), width: 1.2),
+        border: Border.all(color: Colors.amber.withOpacity(0.55), width: 1.2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1256,13 +1255,13 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: !isOnDeliveryLeg
-                  ? Colors.amber.withValues(alpha: 0.16)
+                  ? Colors.amber.withOpacity(0.16)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: !isOnDeliveryLeg
                     ? Colors.amber
-                    : Colors.greenAccent.withValues(alpha: 0.5),
+                    : Colors.greenAccent.withOpacity(0.5),
               ),
             ),
             child: Column(
@@ -1364,7 +1363,7 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: isOnDeliveryLeg
-                  ? Colors.cyan.withValues(alpha: 0.14)
+                  ? Colors.cyan.withOpacity(0.14)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
@@ -1506,7 +1505,7 @@ class _CourierScreenState extends State<CourierScreen> {
           backgroundColor: const Color(0xFF1E1E1E),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withValues(alpha: 0.45)),
+            side: BorderSide(color: Colors.amber.withOpacity(0.45)),
           ),
           title: Row(
             children: [
@@ -1554,7 +1553,7 @@ class _CourierScreenState extends State<CourierScreen> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.amber.withValues(alpha: 0.15),
+                              color: Colors.amber.withOpacity(0.15),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1855,10 +1854,10 @@ class _CourierScreenState extends State<CourierScreen> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: !isActiveToday
-                      ? Colors.grey.withValues(alpha: 0.4)
+                      ? Colors.grey.withOpacity(0.4)
                       : (isBusy
-                          ? Colors.orangeAccent.withValues(alpha: 0.5)
-                          : Colors.greenAccent.withValues(alpha: 0.45)),
+                          ? Colors.orangeAccent.withOpacity(0.5)
+                          : Colors.greenAccent.withOpacity(0.45)),
                 ),
               ),
               child: Row(
@@ -1887,10 +1886,10 @@ class _CourierScreenState extends State<CourierScreen> {
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: !isActiveToday
-                                  ? Colors.grey.withValues(alpha: 0.2)
+                                  ? Colors.grey.withOpacity(0.2)
                                   : (isBusy
-                                      ? Colors.orange.withValues(alpha: 0.2)
-                                      : Colors.green.withValues(alpha: 0.2)),
+                                      ? Colors.orange.withOpacity(0.2)
+                                      : Colors.green.withOpacity(0.2)),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1931,10 +1930,10 @@ class _CourierScreenState extends State<CourierScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: Colors.amber.withValues(alpha: 0.14),
+                            color: Colors.amber.withOpacity(0.14),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                                color: Colors.amber.withValues(alpha: 0.45)),
+                                color: Colors.amber.withOpacity(0.45)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -1981,7 +1980,7 @@ class _CourierScreenState extends State<CourierScreen> {
                 color: const Color(0xFF1E1E1E),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                    color: Colors.green.withValues(alpha: 0.4), width: 1.5),
+                    color: Colors.green.withOpacity(0.4), width: 1.5),
               ),
               child: Column(
                 children: [
@@ -2140,7 +2139,7 @@ class _CourierScreenState extends State<CourierScreen> {
           elevation: 4,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withValues(alpha: 0.2)),
+            side: BorderSide(color: Colors.amber.withOpacity(0.2)),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -2170,8 +2169,7 @@ class _CourierScreenState extends State<CourierScreen> {
                         children: [
                           IconButton(
                             style: IconButton.styleFrom(
-                                backgroundColor:
-                                    Colors.amber.withValues(alpha: 0.2)),
+                                backgroundColor: Colors.amber.withOpacity(0.2)),
                             icon: const Icon(Icons.map,
                                 color: Colors.amber, size: 20),
                             tooltip: 'تتبع الطلب',
@@ -2188,8 +2186,7 @@ class _CourierScreenState extends State<CourierScreen> {
                           const SizedBox(width: 6),
                           ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  Colors.amber.withValues(alpha: 0.16),
+                              backgroundColor: Colors.amber.withOpacity(0.16),
                               foregroundColor: Colors.amber,
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(
@@ -2199,8 +2196,7 @@ class _CourierScreenState extends State<CourierScreen> {
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 side: BorderSide(
-                                    color:
-                                        Colors.amber.withValues(alpha: 0.45)),
+                                    color: Colors.amber.withOpacity(0.45)),
                               ),
                             ),
                             icon: const Icon(Icons.chat_rounded,
@@ -2365,10 +2361,10 @@ class _CourierScreenState extends State<CourierScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: Colors.orange.withValues(alpha: 0.12),
+                        color: Colors.orange.withOpacity(0.12),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
-                            color: Colors.orangeAccent.withValues(alpha: 0.4)),
+                            color: Colors.orangeAccent.withOpacity(0.4)),
                       ),
                       child: const Text(
                         '💡 هذا الطلب يتطلب إدخال التسعيرة أولاً وإرسالها للعميل للموافقة قبل قبول الطلب والبدء بالتوصيل.',
@@ -2420,7 +2416,7 @@ class _CourierScreenState extends State<CourierScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                          color: Colors.orange.withValues(alpha: 0.15),
+                          color: Colors.orange.withOpacity(0.15),
                           borderRadius: BorderRadius.circular(8)),
                       child: Column(
                         children: [
