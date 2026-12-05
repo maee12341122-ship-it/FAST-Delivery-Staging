@@ -102,7 +102,9 @@ class _CourierScreenState extends State<CourierScreen> {
   bool _isOrderAssignedToCourier(Map order, Map<String, dynamic> courier) {
     final assigned =
         (order['assigned_courier'] ?? '').toString().trim().toLowerCase();
-    if (assigned.isEmpty) return false;
+    final assignedId =
+        (order['courier_id'] ?? '').toString().trim().toLowerCase();
+    if (assigned.isEmpty && assignedId.isEmpty) return false;
 
     final cId = (courier['id'] ?? '').toString().trim().toLowerCase();
     final cName = (courier['name'] ?? courier['full_name'] ?? '')
@@ -110,8 +112,8 @@ class _CourierScreenState extends State<CourierScreen> {
         .trim()
         .toLowerCase();
 
-    return (cId.isNotEmpty && assigned == cId) ||
-        (cName.isNotEmpty && assigned == cName);
+    return (cId.isNotEmpty && (assigned == cId || assignedId == cId)) ||
+        (cName.isNotEmpty && (assigned == cName || assignedId == cName));
   }
 
   Map<String, dynamic> _resolveLatestCourier(
@@ -574,6 +576,8 @@ class _CourierScreenState extends State<CourierScreen> {
       if (o is! Map) return false;
       final status = o['status']?.toString().trim() ?? '';
       return status == 'acceptedByCourier' ||
+          status == 'finalPricingApproved' ||
+          status == 'final_pricing_approved' ||
           status == 'onTheWay' ||
           status == 'arrivedToCustomer' ||
           status == 'arrived';
@@ -781,6 +785,11 @@ class _CourierScreenState extends State<CourierScreen> {
     return appState.orderHasUnpricedItems(order);
   }
 
+  bool _isFinalPricingApprovedStatus(String status) {
+    return status == 'finalPricingApproved' ||
+        status == 'final_pricing_approved';
+  }
+
   bool _needsProductsPricing(
     AppState appState,
     Map order,
@@ -789,21 +798,29 @@ class _CourierScreenState extends State<CourierScreen> {
     if (_isWassalliServiceOrder(order)) return false;
     final status = order['status']?.toString().trim() ?? '';
 
+    // منع إعادة طلب إدخال سعر المنتجات بعد موافقة العميل النهائية أو أثناء التوصيل
     const blockedStatuses = {
       'delivered',
       'cancelled',
       'cancelledByCustomer',
       'rejectedByCourier',
+      'rejected',
       'pricingSentToCustomer',
+      'pricing_sent_to_customer',
       'finalPricingSentToCustomer',
       'final_pricing_sent_to_customer',
+      'finalPricingApproved',
+      'final_pricing_approved',
       'onTheWay',
+      'on_the_way',
       'arrivedToCustomer',
       'arrived',
     };
     if (blockedStatuses.contains(status)) return false;
 
-    if (status == 'waitingPricing' || status == 'pendingPricing') {
+    if (status == 'waitingPricing' ||
+        status == 'waiting_for_pricing' ||
+        status == 'pendingPricing') {
       return true;
     }
 
@@ -1612,6 +1629,8 @@ class _CourierScreenState extends State<CourierScreen> {
             final orderStatus = o['status']?.toString().trim() ?? '';
             return orderStatus == 'waitingCourierApproval' ||
                 orderStatus == 'approvedByCustomer' ||
+                orderStatus == 'finalPricingApproved' ||
+                orderStatus == 'final_pricing_approved' ||
                 orderStatus == 'waitingPricing' ||
                 orderStatus == 'pendingPricing';
           }).length
@@ -2130,6 +2149,7 @@ class _CourierScreenState extends State<CourierScreen> {
         final deliveryFee = appState.getOrderDeliveryFee(order);
         final productsPrice = _resolveProductsPrice(appState, order);
         final grandTotal = productsPrice + deliveryFee;
+        final bool isFinalApproved = _isFinalPricingApprovedStatus(orderStatus);
         final bool requiresPricing =
             _needsProductsPricing(appState, order, productsPrice);
 
@@ -2460,8 +2480,57 @@ class _CourierScreenState extends State<CourierScreen> {
                         ],
                       ),
                     ),
+                  ] else if (isFinalApproved) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.green.withOpacity(0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: Colors.greenAccent.withOpacity(0.45)),
+                      ),
+                      child: const Text(
+                        '✅ وافق العميل على السعر النهائي، يمكنك الآن بدء التوصيل مباشرة.',
+                        style: TextStyle(
+                            color: Colors.greenAccent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: isUpdating
+                            ? null
+                            : () => _changeOrderStatus(
+                                context, appState, orderId, 'onTheWay'),
+                        icon: isUpdating
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.delivery_dining_rounded),
+                        label: Text(
+                          isUpdating
+                              ? 'جاري التحديث...'
+                              : 'بدء التوصيل إلى العميل 🚀',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 12.5),
+                        ),
+                      ),
+                    ),
                   ] else if (orderStatus == 'waitingCourierApproval' ||
-                      orderStatus == 'approvedByCustomer') ...[
+                      orderStatus == 'approvedByCustomer' ||
+                      orderStatus == 'acceptedByCourier') ...[
                     Row(
                       children: [
                         Expanded(
@@ -2488,38 +2557,44 @@ class _CourierScreenState extends State<CourierScreen> {
                             label: Text(
                               isUpdating
                                   ? 'جاري التحديث...'
-                                  : 'قبول الطلب والبدء 🚀',
+                                  : (orderStatus == 'acceptedByCourier'
+                                      ? 'بدء التوصيل 🚀'
+                                      : 'قبول الطلب والبدء 🚀'),
                               style: const TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 12),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          flex: 1,
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              side: const BorderSide(color: Colors.redAccent),
-                              foregroundColor: Colors.redAccent,
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10)),
-                            ),
-                            onPressed: isUpdating
-                                ? null
-                                : () => _changeOrderStatus(context, appState,
-                                    orderId, 'rejectedByCourier'),
-                            icon: const Icon(Icons.close, size: 16),
-                            label: const Text(
-                              'رفض',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12),
+                        if (orderStatus != 'acceptedByCourier') ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 1,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Colors.redAccent),
+                                foregroundColor: Colors.redAccent,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _changeOrderStatus(context, appState,
+                                      orderId, 'rejectedByCourier'),
+                              icon: const Icon(Icons.close, size: 16),
+                              label: const Text(
+                                'رفض',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
-                  ] else if (orderStatus == 'onTheWay') ...[
+                  ] else if (orderStatus == 'onTheWay' ||
+                      orderStatus == 'on_the_way') ...[
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
