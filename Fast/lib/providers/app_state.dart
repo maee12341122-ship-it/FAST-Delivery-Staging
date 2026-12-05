@@ -2646,6 +2646,9 @@ class AppState extends ChangeNotifier {
       case 'accepted':
       case 'assigned':
         return 'تم قبول الطلب وتعيين المندوب';
+      case 'finalPricingApproved':
+      case 'final_pricing_approved':
+        return 'وافق العميل على السعر النهائي، جاري التوصيل';
       case 'onTheWay':
       case 'on_the_way':
         return 'المندوب في الطريق إليك';
@@ -2705,6 +2708,8 @@ class AppState extends ChangeNotifier {
       case 'waitingCourierApproval':
       case 'waiting_courier_approval':
       case 'approved_by_customer':
+      case 'finalPricingApproved':
+      case 'final_pricing_approved':
         return 'approved_by_customer';
       case 'acceptedByCourier':
       case 'accepted':
@@ -5278,7 +5283,8 @@ class AppState extends ChangeNotifier {
           persistToDb: false,
         );
       } else if (status == 'approvedByCustomer' ||
-          status == 'waitingCourierApproval') {
+          status == 'waitingCourierApproval' ||
+          status == 'finalPricingApproved') {
         if (_isRecentOrderEventNotified('admin', orderId, 'approved_by_customer')) {
           return;
         }
@@ -5345,6 +5351,17 @@ class AppState extends ChangeNotifier {
           'طلب جديد مُسند إليك #$orderId 🛵',
           'العنوان: ${orderMap['address'] ?? 'غير محدد'} • رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي.',
           type: 'courier_assigned',
+          orderId: orderId,
+          persistToDb: false,
+        );
+      } else if (isAssignedToMe && status == 'finalPricingApproved') {
+        if (_isRecentOrderEventNotified('courier', orderId, 'approved_by_customer')) {
+          return;
+        }
+        addLocalNotification(
+          'وافق العميل على السعر النهائي للطلب #$orderId ✅',
+          'يمكنك الآن بدء التوصيل فوراً.',
+          type: 'approved_by_customer',
           orderId: orderId,
           persistToDb: false,
         );
@@ -5875,12 +5892,14 @@ class AppState extends ChangeNotifier {
 
     final bool isReassignOnly =
         currentStatus == 'rejectedByCourier' || currentStatus == 'rejected';
-    final nextStatus = isReassignOnly
+    final bool isDirectToCourier = isReassignOnly ||
+        currentStatus == 'approvedByCustomer' ||
+        currentStatus == 'waitingCourierApproval' ||
+        (isCourierPriced && cleanCourier.isNotEmpty);
+
+    final nextStatus = isDirectToCourier
         ? 'approvedByCustomer'
-        : (currentStatus == 'approvedByCustomer' ||
-                currentStatus == 'waitingCourierApproval'
-            ? 'approvedByCustomer'
-            : 'pricingSentToCustomer');
+        : 'pricingSentToCustomer';
 
     final newTotal = currentProdTotal + deliveryFeeAmount;
 
@@ -5936,12 +5955,10 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
 
     final custPhone = _normalizePhone(updatedOrder['phone']?.toString() ?? '');
-    if (custPhone.isNotEmpty) {
+    if (custPhone.isNotEmpty && !isCourierPriced) {
       final bodyText = isReassignOnly
           ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك #$orderId.'
-          : isCourierPriced
-              ? 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) للطلب #$orderId. يرجى الموافقة ليبدأ المندوب التسعير.'
-              : 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) • الإجمالي: ${newTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.';
+          : 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) • الإجمالي: ${newTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.';
 
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
@@ -5959,9 +5976,12 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'courier',
         recipientId: cleanCourier,
-        title: 'طلب جديد مُسند إليك #$orderId 🛵',
-        body:
-            'العنوان: ${updatedOrder['address'] ?? 'غير محدد'} • رسوم التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي.',
+        title: isCourierPriced
+            ? 'طلب جديد للتسعير والتوصيل #$orderId 🛵'
+            : 'طلب جديد مُسند إليك #$orderId 🛵',
+        body: isCourierPriced
+            ? 'يرجى تحديد سعر المنتجات وإرساله للعميل • رسوم التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي.'
+            : 'العنوان: ${updatedOrder['address'] ?? 'غير محدد'} • رسوم التوصيل: ${deliveryFeeAmount.toStringAsFixed(0)} ر.ي.',
         eventType: 'courier_assigned',
         orderId: parsedId,
       ));
@@ -6073,17 +6093,26 @@ class AppState extends ChangeNotifier {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
     final existing = idx >= 0 ? orders[idx] : <String, dynamic>{};
+    final currentStatus = (existing['status'] ?? '').toString().trim();
     final assignedCourier =
         (existing['assigned_courier'] ?? existing['driver_name'] ?? '')
             .toString()
             .trim();
+
+    final bool isFinalPricingApproval =
+        currentStatus == 'finalPricingSentToCustomer' ||
+            currentStatus == 'final_pricing_sent_to_customer';
+
+    final String nextStatus = isFinalPricingApproval
+        ? 'finalPricingApproved'
+        : 'approvedByCustomer';
 
     if (_hasConfiguredBackend) {
       try {
         await _postBackend(
           '/api/customer/orders/$orderId/approve',
           {
-            'status': 'approvedByCustomer',
+            'status': nextStatus,
           },
           timeout: _fastNetworkTimeout,
         );
@@ -6092,14 +6121,14 @@ class AppState extends ChangeNotifier {
 
     await supabase
         .from('orders')
-        .update({'status': 'approvedByCustomer'})
+        .update({'status': nextStatus})
         .eq('id', parsedId)
         .timeout(_fastNetworkTimeout);
 
     if (idx >= 0) {
       orders[idx] = _normalizeOrderFinancials({
         ...orders[idx],
-        'status': 'approvedByCustomer',
+        'status': nextStatus,
       });
     }
     _safeNotifyListeners();
@@ -6107,7 +6136,9 @@ class AppState extends ChangeNotifier {
     unawaited(_dispatchUnifiedPushEvent(
       recipientType: 'admin',
       recipientId: 'all',
-      title: 'وافق العميل على تسعير الطلب #$orderId ✅',
+      title: isFinalPricingApproval
+          ? 'وافق العميل على السعر النهائي للطلب #$orderId ✅'
+          : 'وافق العميل على تسعير الطلب #$orderId ✅',
       body: assignedCourier.isNotEmpty
           ? 'المندوب المعين: $assignedCourier.'
           : 'بانتظار إسناد الطلب للمندوب.',
@@ -6119,10 +6150,15 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'courier',
         recipientId: assignedCourier,
-        title: 'طلب جاهز للتوصيل #$orderId 🛵',
-        body:
-            'وافق العميل على التسعير • العنوان: ${existing['address'] ?? 'غير محدد'}.',
-        eventType: 'courier_assigned',
+        title: isFinalPricingApproval
+            ? 'وافق العميل على السعر النهائي #$orderId ✅'
+            : 'طلب جاهز للتوصيل #$orderId 🛵',
+        body: isFinalPricingApproval
+            ? 'ابدأ الآن بتوصيل الطلب إلى العميل • العنوان: ${existing['address'] ?? 'غير محدد'}.'
+            : 'وافق العميل على التسعير • العنوان: ${existing['address'] ?? 'غير محدد'}.',
+        eventType: isFinalPricingApproval
+            ? 'approved_by_customer'
+            : 'courier_assigned',
         orderId: parsedId,
       ));
     }
