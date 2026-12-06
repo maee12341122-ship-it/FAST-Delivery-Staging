@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart';
 import '../screens/chat_screen.dart';
@@ -42,6 +43,23 @@ class NotificationService {
     showBadge: true,
   );
 
+  static String _normalizeRole(String? rawRole) {
+    final r = (rawRole ?? '').trim().toLowerCase();
+    if (r == 'admin' ||
+        r == 'supervisor' ||
+        r == 'support' ||
+        r == 'manager') {
+      return 'admin';
+    }
+    if (r == 'courier' || r == 'driver' || r == 'delivery') {
+      return 'courier';
+    }
+    if (r == 'customer' || r == 'client' || r == 'user') {
+      return 'customer';
+    }
+    return r;
+  }
+
   static void setActiveContext({
     String? phone,
     String? role,
@@ -52,13 +70,115 @@ class NotificationService {
   }) {
     if (phone != null) activeUserPhone = phone;
     if (role != null) {
-      activeUserRole = role;
-      currentUserRole = role;
+      final normalized = _normalizeRole(role);
+      activeUserRole = normalized;
+      currentUserRole = normalized;
+      if (normalized == 'admin') {
+        isAdminActive = true;
+      } else if (normalized == 'courier' || normalized == 'customer') {
+        isAdminActive = false;
+      }
     }
     if (recipientId != null) activeRecipientId = recipientId;
     if (courierName != null) activeCourierName = courierName;
     if (courierId != null) activeCourierId = courierId;
-    if (isAdmin != null) isAdminActive = isAdmin;
+    if (isAdmin != null) {
+      isAdminActive = isAdmin;
+      if (isAdmin && (activeUserRole == null || activeUserRole!.isEmpty)) {
+        activeUserRole = 'admin';
+        currentUserRole = 'admin';
+      }
+    }
+
+    unawaited(_persistActiveContextToPrefs());
+  }
+
+  static Future<void> _persistActiveContextToPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final resolvedRole = _normalizeRole(
+        activeUserRole ??
+            currentUserRole ??
+            (isAdminActive
+                ? 'admin'
+                : (activeCourierId != null &&
+                        activeCourierId!.trim().isNotEmpty)
+                    ? 'courier'
+                    : ''),
+      );
+      if (resolvedRole.isNotEmpty) {
+        await prefs.setString('fcm_last_role', resolvedRole);
+        await prefs.setString('userRole', resolvedRole);
+      }
+      if (isAdminActive) {
+        await prefs.setBool('isAdmin', true);
+      }
+      if (activeCourierId != null && activeCourierId!.trim().isNotEmpty) {
+        await prefs.setString('fcm_last_row_id', activeCourierId!.trim());
+        await prefs.setString('courierId', activeCourierId!.trim());
+      } else if (activeRecipientId != null &&
+          activeRecipientId!.trim().isNotEmpty) {
+        await prefs.setString('fcm_last_row_id', activeRecipientId!.trim());
+      }
+      if (activeUserPhone != null && activeUserPhone!.trim().isNotEmpty) {
+        await prefs.setString('fcm_last_phone', activeUserPhone!.trim());
+      }
+    } catch (_) {}
+  }
+
+  static Future<String> resolveEffectiveUserRole([
+    String? explicitRole,
+  ]) async {
+    final normalizedExplicit = _normalizeRole(explicitRole);
+    if (normalizedExplicit.isNotEmpty) {
+      return normalizedExplicit;
+    }
+
+    if (isAdminActive) return 'admin';
+
+    final inMemoryRole = _normalizeRole(activeUserRole ?? currentUserRole);
+    if (inMemoryRole.isNotEmpty) {
+      return inMemoryRole;
+    }
+
+    if ((activeCourierId ?? '').trim().isNotEmpty ||
+        (activeCourierName ?? '').trim().isNotEmpty) {
+      return 'courier';
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final storedRole = _normalizeRole(
+        prefs.getString('fcm_last_role') ??
+            prefs.getString('userRole') ??
+            prefs.getString('user_role'),
+      );
+      if (storedRole.isNotEmpty) {
+        return storedRole;
+      }
+      if (prefs.getBool('isAdmin') == true ||
+          prefs.getBool('is_admin') == true ||
+          (prefs.getString('adminSessionJson') ??
+                  prefs.getString('saved_admin_session') ??
+                  '')
+              .trim()
+              .isNotEmpty) {
+        return 'admin';
+      }
+      if ((prefs.getString('courierSessionJson') ??
+                  prefs.getString('saved_courier_session') ??
+                  prefs.getString('courierId') ??
+                  '')
+              .trim()
+              .isNotEmpty) {
+        return 'courier';
+      }
+    } catch (_) {}
+
+    if (Supabase.instance.client.auth.currentUser != null) {
+      return 'customer';
+    }
+    return 'customer';
   }
 
   static Future<void> requestPermissionAndFetchToken() async {
@@ -129,20 +249,28 @@ class NotificationService {
     _handleNotificationPayloadString(response.payload);
   }
 
-  static void _handleNotificationPayloadString(String? payloadStr) {
+  static Future<void> _handleNotificationPayloadString(
+      String? payloadStr) async {
     if (payloadStr == null || payloadStr.trim().isEmpty) {
-      _pushSafely(
-        MaterialPageRoute(
-          builder: (_) => const NotificationsScreen(),
-        ),
-      );
+      final role = await resolveEffectiveUserRole();
+      if (role == 'admin') {
+        _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
+      } else if (role == 'courier') {
+        _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
+      } else {
+        _pushSafely(
+          MaterialPageRoute(
+            builder: (_) => const NotificationsScreen(),
+          ),
+        );
+      }
       return;
     }
 
     try {
       final decoded = jsonDecode(payloadStr);
       if (decoded is Map) {
-        handleNotificationNavigationFromMap(
+        await handleNotificationNavigationFromMap(
           Map<String, dynamic>.from(decoded),
         );
         return;
@@ -150,7 +278,12 @@ class NotificationService {
     } catch (_) {}
 
     final extractedOrderId = _extractOrderIdFromText(payloadStr);
-    if (extractedOrderId != null && extractedOrderId.isNotEmpty) {
+    final role = await resolveEffectiveUserRole();
+    if (role == 'admin') {
+      _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
+    } else if (role == 'courier') {
+      _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
+    } else if (extractedOrderId != null && extractedOrderId.isNotEmpty) {
       _pushSafely(
         MaterialPageRoute(
           builder: (_) => const HomeScreen(initialTabIndex: 2),
@@ -205,7 +338,8 @@ class NotificationService {
         return parsed.abs() % 2147483600;
       }
     }
-    _syntheticNotificationCounter = (_syntheticNotificationCounter + 1) % 2000000000;
+    _syntheticNotificationCounter =
+        (_syntheticNotificationCounter + 1) % 2000000000;
     return _syntheticNotificationCounter;
   }
 
@@ -345,13 +479,20 @@ class NotificationService {
     });
   }
 
-  static void handleNotificationNavigationFromMap(
-      Map<String, dynamic> notification) {
+  static Future<void> handleNotificationNavigationFromMap(
+      Map<String, dynamic> notification) async {
     final Map<String, dynamic> nestedData = <String, dynamic>{};
     for (final nestedKey in ['data', 'additionalData', 'payload']) {
       final nestedVal = notification[nestedKey];
       if (nestedVal is Map) {
         nestedData.addAll(Map<String, dynamic>.from(nestedVal));
+      } else if (nestedVal is String && nestedVal.trim().isNotEmpty) {
+        try {
+          final parsed = jsonDecode(nestedVal);
+          if (parsed is Map) {
+            nestedData.addAll(Map<String, dynamic>.from(parsed));
+          }
+        } catch (_) {}
       }
     }
 
@@ -391,13 +532,17 @@ class NotificationService {
         ? rawOrderId
         : _extractOrderIdFromText('$title $body');
 
-    final String explicitRole = (merged['user_role'] ??
-            merged['userRole'] ??
-            merged['role'] ??
-            '')
-        .toString()
-        .trim()
-        .toLowerCase();
+    final String explicitRole = _normalizeRole(
+      (merged['recipient_role'] ??
+              merged['target_role'] ??
+              merged['user_role'] ??
+              merged['userRole'] ??
+              merged['role'] ??
+              '')
+          .toString(),
+    );
+
+    final String effectiveRole = await resolveEffectiveUserRole(explicitRole);
 
     final bool isChat = eventType.contains('chat') ||
         eventType.contains('message') ||
@@ -405,16 +550,12 @@ class NotificationService {
         title.contains('رسالة جديدة') ||
         body.contains('رسالة جديدة');
 
-    if (isChat && ((orderId != null && orderId.isNotEmpty) || chatId.isNotEmpty)) {
-      final String role = explicitRole.isNotEmpty
-          ? explicitRole
-          : (Supabase.instance.client.auth.currentUser != null
-              ? 'customer'
-              : 'customer');
+    if (isChat &&
+        ((orderId != null && orderId.isNotEmpty) || chatId.isNotEmpty)) {
       final String targetChat =
           (merged['target_chat']?.toString().trim().isNotEmpty == true)
               ? merged['target_chat'].toString().trim()
-              : (role == 'courier'
+              : (effectiveRole == 'courier'
                   ? 'admin_courier'
                   : 'unified_order_chat');
 
@@ -423,7 +564,7 @@ class NotificationService {
           builder: (_) => ChatScreen(
             orderId:
                 (orderId != null && orderId.isNotEmpty) ? orderId : chatId,
-            userRole: role,
+            userRole: effectiveRole,
             targetChat: targetChat,
           ),
         ),
@@ -440,11 +581,11 @@ class NotificationService {
 
     final bool isCourier = eventType.contains('courier') ||
         eventType.contains('delivery') ||
-        explicitRole == 'courier' ||
+        effectiveRole == 'courier' ||
         combinedText.contains('مندوب');
 
     final bool isAdmin = eventType.contains('admin') ||
-        explicitRole == 'admin' ||
+        effectiveRole == 'admin' ||
         combinedText.contains('مشرف') ||
         combinedText.contains('إدارة');
 
@@ -457,11 +598,11 @@ class NotificationService {
         combinedText.contains('تتبع');
 
     if (isPricing) {
-      if (isAdmin || explicitRole == 'admin') {
+      if (isAdmin || effectiveRole == 'admin') {
         _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
         return;
       }
-      if (isCourier || explicitRole == 'courier') {
+      if (isCourier || effectiveRole == 'courier') {
         _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
         return;
       }
@@ -472,6 +613,14 @@ class NotificationService {
     }
 
     if (orderId != null && orderId.isNotEmpty) {
+      if (isAdmin || effectiveRole == 'admin') {
+        _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
+        return;
+      }
+      if (isCourier || effectiveRole == 'courier') {
+        _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
+        return;
+      }
       if (isTracking) {
         _pushSafely(
           MaterialPageRoute(
@@ -480,26 +629,18 @@ class NotificationService {
         );
         return;
       }
-      if (isAdmin || explicitRole == 'admin') {
-        _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
-        return;
-      }
-      if (isCourier || explicitRole == 'courier') {
-        _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
-        return;
-      }
       _pushSafely(
         MaterialPageRoute(builder: (_) => const HomeScreen(initialTabIndex: 2)),
       );
       return;
     }
 
-    if (isAdmin || explicitRole == 'admin') {
+    if (isAdmin || effectiveRole == 'admin') {
       _pushSafely(MaterialPageRoute(builder: (_) => const AdminScreen()));
       return;
     }
 
-    if (isCourier || explicitRole == 'courier') {
+    if (isCourier || effectiveRole == 'courier') {
       _pushSafely(MaterialPageRoute(builder: (_) => const CourierScreen()));
       return;
     }
