@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
+import '../services/fcm_push_service.dart';
 import '../services/notification_service.dart';
 import 'order_tracking_screen.dart';
 
@@ -103,6 +104,318 @@ class _ChatScreenState extends State<ChatScreen> {
 
   dynamic get _parsedOrderId => int.tryParse(widget.orderId) ?? widget.orderId;
 
+  String get _effectiveTargetChat => widget.targetChat.trim().isNotEmpty
+      ? widget.targetChat.trim()
+      : 'unified_order_chat';
+
+  String _normalizeRole(String raw) {
+    final r = raw.trim().toLowerCase();
+    if (r == 'admin' || r == 'supervisor' || r == 'support' || r == 'manager') {
+      return 'admin';
+    }
+    if (r == 'courier' || r == 'driver' || r == 'delivery') {
+      return 'courier';
+    }
+    return 'customer';
+  }
+
+  String _normalizePhoneDigits(String phone) {
+    var digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsOnly.startsWith('00967') && digitsOnly.length > 9) {
+      digitsOnly = digitsOnly.substring(5);
+    }
+    if (digitsOnly.startsWith('967') && digitsOnly.length > 9) {
+      digitsOnly = digitsOnly.substring(3);
+    }
+    if (digitsOnly.startsWith('0') && digitsOnly.length > 9) {
+      digitsOnly = digitsOnly.substring(1);
+    }
+    return digitsOnly.trim();
+  }
+
+  String _resolveSenderId(AppState appState) {
+    final role = _normalizeRole(widget.userRole);
+    if (role == 'courier') {
+      return (NotificationService.activeCourierId ??
+              NotificationService.activeRecipientId ??
+              NotificationService.activeUserPhone ??
+              'courier')
+          .trim();
+    }
+    if (role == 'admin') {
+      return (NotificationService.activeRecipientId ??
+              NotificationService.activeUserPhone ??
+              'admin')
+          .trim();
+    }
+    return (NotificationService.activeUserPhone ??
+            NotificationService.activeRecipientId ??
+            appState.userPhone ??
+            'customer')
+        .trim();
+  }
+
+  String _buildNotificationPreview(String rawPayload) {
+    final body = _stripReplyHeader(rawPayload).trim();
+    if (body.startsWith(_imgDataPrefix) || body.startsWith(_imgPrefix)) {
+      return '📷 أرسل صورة جديدة في محادثة الطلب';
+    }
+    if (body.startsWith(_locPrefix)) {
+      return '📍 شارك موقعه الحالي في محادثة الطلب';
+    }
+    return body.length > 90 ? '${body.substring(0, 90)}...' : body;
+  }
+
+  Future<void> _dispatchChatNotificationsToParticipants({
+    required String rawMessagePayload,
+    String? messageId,
+  }) async {
+    final senderRole = _normalizeRole(widget.userRole);
+    final senderLabel = _getSenderDisplayName(senderRole);
+    final preview = _buildNotificationPreview(rawMessagePayload);
+    final title = 'رسالة جديدة من $senderLabel • طلب #${widget.orderId}';
+    final client = Supabase.instance.client;
+
+    try {
+      final orderRow = await client
+          .from('orders')
+          .select('id, phone, customer_name, courier_id, assigned_courier, driver_name')
+          .eq('id', _parsedOrderId)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 12));
+
+      final customerPhoneRaw = (orderRow?['phone'] ?? '').toString().trim();
+      final customerNormPhone = _normalizePhoneDigits(customerPhoneRaw);
+      final courierIdRaw = (orderRow?['courier_id'] ?? '').toString().trim();
+      final assignedCourierRaw =
+          (orderRow?['assigned_courier'] ?? orderRow?['driver_name'] ?? '')
+              .toString()
+              .trim();
+
+      final uniqueSuffix = messageId ?? DateTime.now().millisecondsSinceEpoch.toString();
+
+      // 1. إشعار العميل (إذا لم يكن هو المرسل)
+      if (senderRole != 'customer' && customerNormPhone.isNotEmpty) {
+        final dedupeKey = 'chat_${widget.orderId}_customer_$uniqueSuffix';
+        try {
+          await client.from('notifications').insert({
+            'recipient_role': 'customer',
+            'recipient_id': customerNormPhone,
+            'title': title,
+            'body': preview,
+            'order_id': widget.orderId,
+            'chat_id': widget.orderId,
+            'event_type': 'chat_message',
+            'dedupe_key': dedupeKey,
+            'additional_data': {
+              'type': 'chat_message',
+              'event_type': 'chat_message',
+              'order_id': widget.orderId,
+              'chat_id': widget.orderId,
+              'target_chat': _effectiveTargetChat,
+              'sender_role': senderRole,
+              'recipient_role': 'customer',
+              'recipient_id': customerNormPhone,
+            },
+          });
+        } catch (_) {}
+
+        try {
+          final phoneCandidates = <String>{
+            customerPhoneRaw,
+            customerNormPhone,
+            '+967$customerNormPhone',
+            '967$customerNormPhone',
+            '0$customerNormPhone',
+          }.where((e) => e.isNotEmpty).toList();
+          final orFilter = phoneCandidates.map((p) => 'phone.eq.$p').join(',');
+          final customers = await client
+              .from('customers')
+              .select('fcm_token')
+              .or(orFilter)
+              .timeout(const Duration(seconds: 10));
+          final tokens = customers
+              .map((r) => (r['fcm_token'] ?? '').toString().trim())
+              .where((t) => t.isNotEmpty)
+              .toList();
+          if (tokens.isNotEmpty) {
+            await FcmPushService.sendPushToTokens(
+              tokens: tokens,
+              title: title,
+              body: preview,
+              eventType: 'chat_message',
+              data: {
+                'type': 'chat_message',
+                'event_type': 'chat_message',
+                'order_id': widget.orderId,
+                'chat_id': widget.orderId,
+                'target_chat': _effectiveTargetChat,
+                'sender_role': senderRole,
+                'recipient_role': 'customer',
+                'recipient_id': customerNormPhone,
+              },
+            );
+          }
+        } catch (_) {}
+      }
+
+      // 2. إشعار المندوب المعين (إذا لم يكن هو المرسل)
+      if (senderRole != 'courier' &&
+          (courierIdRaw.isNotEmpty ||
+              (assignedCourierRaw.isNotEmpty &&
+                  assignedCourierRaw != 'لم يتم التعيين'))) {
+        final targetCourierRecipient =
+            courierIdRaw.isNotEmpty ? courierIdRaw : assignedCourierRaw;
+        final dedupeKey = 'chat_${widget.orderId}_courier_$uniqueSuffix';
+        try {
+          await client.from('notifications').insert({
+            'recipient_role': 'courier',
+            'recipient_id': targetCourierRecipient,
+            'title': title,
+            'body': preview,
+            'order_id': widget.orderId,
+            'chat_id': widget.orderId,
+            'event_type': 'chat_message',
+            'dedupe_key': dedupeKey,
+            'additional_data': {
+              'type': 'chat_message',
+              'event_type': 'chat_message',
+              'order_id': widget.orderId,
+              'chat_id': widget.orderId,
+              'target_chat': _effectiveTargetChat,
+              'sender_role': senderRole,
+              'recipient_role': 'courier',
+              'recipient_id': targetCourierRecipient,
+            },
+          });
+        } catch (_) {}
+
+        try {
+          final filters = <String>[];
+          if (courierIdRaw.isNotEmpty) {
+            filters.add('id.eq.$courierIdRaw');
+            filters.add('delivery_man_id.eq.$courierIdRaw');
+          }
+          if (assignedCourierRaw.isNotEmpty &&
+              assignedCourierRaw != 'لم يتم التعيين') {
+            filters.add('name.eq.$assignedCourierRaw');
+            filters.add('username.eq.$assignedCourierRaw');
+          }
+          if (filters.isNotEmpty) {
+            final couriers = await client
+                .from('couriers')
+                .select('fcm_token')
+                .or(filters.join(','))
+                .timeout(const Duration(seconds: 10));
+            final tokens = couriers
+                .map((r) => (r['fcm_token'] ?? '').toString().trim())
+                .where((t) => t.isNotEmpty)
+                .toList();
+            if (tokens.isNotEmpty) {
+              await FcmPushService.sendPushToTokens(
+                tokens: tokens,
+                title: title,
+                body: preview,
+                eventType: 'chat_message',
+                data: {
+                  'type': 'chat_message',
+                  'event_type': 'chat_message',
+                  'order_id': widget.orderId,
+                  'chat_id': widget.orderId,
+                  'target_chat': _effectiveTargetChat,
+                  'sender_role': senderRole,
+                  'recipient_role': 'courier',
+                  'recipient_id': targetCourierRecipient,
+                },
+              );
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 3. إشعار المشرفين (إذا لم يكن المشرف هو المرسل)
+      if (senderRole != 'admin') {
+        final dedupeKey = 'chat_${widget.orderId}_admin_$uniqueSuffix';
+        try {
+          await client.from('notifications').insert({
+            'recipient_role': 'admin',
+            'recipient_id': 'all',
+            'title': title,
+            'body': preview,
+            'order_id': widget.orderId,
+            'chat_id': widget.orderId,
+            'event_type': 'chat_message',
+            'dedupe_key': dedupeKey,
+            'additional_data': {
+              'type': 'chat_message',
+              'event_type': 'chat_message',
+              'order_id': widget.orderId,
+              'chat_id': widget.orderId,
+              'target_chat': _effectiveTargetChat,
+              'sender_role': senderRole,
+              'recipient_role': 'admin',
+              'recipient_id': 'all',
+            },
+          });
+        } catch (_) {}
+
+        try {
+          final admins = await client
+              .from('admins')
+              .select('fcm_token')
+              .timeout(const Duration(seconds: 10));
+          final tokens = admins
+              .map((r) => (r['fcm_token'] ?? '').toString().trim())
+              .where((t) => t.isNotEmpty)
+              .toList();
+          if (tokens.isNotEmpty) {
+            await FcmPushService.sendPushToTokens(
+              tokens: tokens,
+              title: title,
+              body: preview,
+              eventType: 'chat_message',
+              data: {
+                'type': 'chat_message',
+                'event_type': 'chat_message',
+                'order_id': widget.orderId,
+                'chat_id': widget.orderId,
+                'target_chat': _effectiveTargetChat,
+                'sender_role': senderRole,
+                'recipient_role': 'admin',
+                'recipient_id': 'all',
+              },
+            );
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('Chat notification dispatch error: $e');
+    }
+  }
+
+  Future<void> _markIncomingMessagesAsRead() async {
+    final myRole = _normalizeRole(widget.userRole);
+    final unreadIds = _messages
+        .where((m) {
+          final idStr = (m['id'] ?? '').toString().trim();
+          if (idStr.isEmpty || idStr.startsWith('temp_')) return false;
+          final sender = _normalizeRole((m['sender_type'] ?? '').toString());
+          return sender != myRole && m['read_at'] == null;
+        })
+        .map((m) => int.tryParse(m['id'].toString()) ?? m['id'])
+        .toList();
+
+    if (unreadIds.isEmpty) return;
+
+    try {
+      await Supabase.instance.client
+          .from('messages')
+          .update({'read_at': DateTime.now().toUtc().toIso8601String()})
+          .inFilter('id', unreadIds)
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
   bool get _isNearBottom {
     if (!_scrollController.hasClients) return true;
     final maxScroll = _scrollController.position.maxScrollExtent;
@@ -192,7 +505,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   List<String> _getQuickRepliesForRole() {
-    switch (widget.userRole) {
+    switch (_normalizeRole(widget.userRole)) {
       case 'courier':
         return [
           'أنا عند الباب 🛵',
@@ -221,8 +534,9 @@ class _ChatScreenState extends State<ChatScreen> {
     await _fetchMessagesHttp(showLoader: true);
     _subscribeRealtimeSafely();
 
-    _pollingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted && (!_realtimeSubscribed || _failedMessageIds.isNotEmpty)) {
+    // مزامنة دورية مستمرة كل 12 ثانية لضمان وصول الرسائل حتى مع ضعف WebSocket على شبكات ADSL/4G
+    _pollingTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (mounted) {
         unawaited(_fetchMessagesHttp(showLoader: false));
       }
     });
@@ -231,7 +545,7 @@ class _ChatScreenState extends State<ChatScreen> {
   String _messagesSignature(List<Map<String, dynamic>> list) {
     return list
         .map((m) =>
-            '${m['id'] ?? ''}:${m['created_at'] ?? ''}:${(m['message_text'] ?? '').toString().hashCode}')
+            '${m['id'] ?? ''}:${m['created_at'] ?? ''}:${m['read_at'] ?? ''}:${(m['message_text'] ?? '').toString().hashCode}')
         .join('|');
   }
 
@@ -285,6 +599,8 @@ class _ChatScreenState extends State<ChatScreen> {
           _showJumpToBottom = true;
         }
       });
+
+      unawaited(_markIncomingMessagesAsRead());
 
       if (shouldAutoScroll) {
         _scrollToBottomIfNeeded(merged.length);
@@ -342,6 +658,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     _showJumpToBottom = true;
                   }
                 });
+                unawaited(_markIncomingMessagesAsRead());
                 if (wasNearBottom) {
                   _scrollToBottomIfNeeded(_messages.length);
                 } else {
@@ -457,7 +774,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Color _getSenderBadgeColor(String senderType) {
-    switch (senderType) {
+    switch (_normalizeRole(senderType)) {
       case 'admin':
         return Colors.amberAccent;
       case 'courier':
@@ -468,7 +785,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   String _getSenderDisplayName(String senderType) {
-    switch (senderType) {
+    switch (_normalizeRole(senderType)) {
       case 'admin':
         return 'الإدارة';
       case 'courier':
@@ -657,22 +974,21 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       if (imgUrl != null && imgUrl.isNotEmpty) {
         await _saveImageMessageToDatabase(
-          targetChat: widget.targetChat.isNotEmpty
-              ? widget.targetChat
-              : 'unified_order_chat',
+          targetChat: _effectiveTargetChat,
           encodedPayload: text,
           mediaRef: imgUrl,
         );
       } else {
-        await context.read<AppState>().sendChatMessage(
-              widget.orderId,
-              widget.userRole,
-              widget.targetChat.isNotEmpty
-                  ? widget.targetChat
-                  : 'unified_order_chat',
-              text,
-            );
+        await _insertTextMessageToDatabase(
+          targetChat: _effectiveTargetChat,
+          finalPayload: text,
+        );
       }
+      unawaited(
+        _dispatchChatNotificationsToParticipants(
+          rawMessagePayload: text,
+        ),
+      );
       if (mounted) {
         unawaited(_fetchMessagesHttp(showLoader: false));
       }
@@ -819,26 +1135,55 @@ class _ChatScreenState extends State<ChatScreen> {
     required String mediaRef,
   }) async {
     final client = Supabase.instance.client;
+    final appState = context.read<AppState>();
+    final senderId = _resolveSenderId(appState);
     try {
       await client.from('messages').insert({
         'order_id': _parsedOrderId,
-        'sender_type': widget.userRole,
+        'sender_type': _normalizeRole(widget.userRole),
+        'sender_id': senderId,
         'target_chat': targetChat,
         'message_text': encodedPayload,
         'image_url': mediaRef,
-      });
+      }).timeout(const Duration(seconds: 15));
       return;
     } catch (e) {
       debugPrint('إدراج مع عمود image_url تعذر، التراجع للدالة القياسية: $e');
     }
 
-    final appState = context.read<AppState>();
     await appState.sendChatMessage(
       widget.orderId,
-      widget.userRole,
+      _normalizeRole(widget.userRole),
       targetChat,
       encodedPayload,
     );
+  }
+
+  Future<void> _insertTextMessageToDatabase({
+    required String targetChat,
+    required String finalPayload,
+  }) async {
+    final appState = context.read<AppState>();
+    final client = Supabase.instance.client;
+    final senderRole = _normalizeRole(widget.userRole);
+    final senderId = _resolveSenderId(appState);
+
+    try {
+      await client.from('messages').insert({
+        'order_id': _parsedOrderId,
+        'sender_type': senderRole,
+        'sender_id': senderId,
+        'target_chat': targetChat,
+        'message_text': finalPayload,
+      }).timeout(const Duration(seconds: 15));
+    } catch (_) {
+      await appState.sendChatMessage(
+        widget.orderId,
+        senderRole,
+        targetChat,
+        finalPayload,
+      );
+    }
   }
 
   Future<void> _pickAndSendImage(ImageSource source) async {
@@ -882,14 +1227,12 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       final finalPayload = _composeMessageWithReply(encodedPayload);
-      final targetChat = widget.targetChat.isNotEmpty
-          ? widget.targetChat
-          : 'unified_order_chat';
+      final targetChat = _effectiveTargetChat;
       final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
       final optimisticMsg = <String, dynamic>{
         'id': tempId,
         'order_id': _parsedOrderId,
-        'sender_type': widget.userRole,
+        'sender_type': _normalizeRole(widget.userRole),
         'target_chat': targetChat,
         'message_text': finalPayload,
         'image_url': mediaRef,
@@ -909,6 +1252,13 @@ class _ChatScreenState extends State<ChatScreen> {
         targetChat: targetChat,
         encodedPayload: finalPayload,
         mediaRef: mediaRef,
+      );
+
+      unawaited(
+        _dispatchChatNotificationsToParticipants(
+          rawMessagePayload: finalPayload,
+          messageId: tempId,
+        ),
       );
 
       if (!mounted) return;
@@ -1007,19 +1357,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _broadcastTypingState(false);
     final finalPayload = _composeMessageWithReply(text);
+    final targetChat = _effectiveTargetChat;
 
     setState(() => _isSending = true);
-    final appState = context.read<AppState>();
     HapticFeedback.lightImpact();
 
     final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
     final optimisticMsg = <String, dynamic>{
       'id': tempId,
       'order_id': _parsedOrderId,
-      'sender_type': widget.userRole,
-      'target_chat': widget.targetChat.isNotEmpty
-          ? widget.targetChat
-          : 'unified_order_chat',
+      'sender_type': _normalizeRole(widget.userRole),
+      'target_chat': targetChat,
       'message_text': finalPayload,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     };
@@ -1035,13 +1383,16 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToBottomIfNeeded(_messages.length);
 
     try {
-      await appState.sendChatMessage(
-        widget.orderId,
-        widget.userRole,
-        widget.targetChat.isNotEmpty
-            ? widget.targetChat
-            : 'unified_order_chat',
-        finalPayload,
+      await _insertTextMessageToDatabase(
+        targetChat: targetChat,
+        finalPayload: finalPayload,
+      );
+
+      unawaited(
+        _dispatchChatNotificationsToParticipants(
+          rawMessagePayload: finalPayload,
+          messageId: tempId,
+        ),
       );
 
       if (!mounted) return;
@@ -1753,8 +2104,9 @@ class _ChatScreenState extends State<ChatScreen> {
             final isFailed = _failedMessageIds.contains(msgId);
             final String senderType = msg['sender_type']?.toString() ?? '';
             final String timeLabel = _formatTimestamp(msg['created_at']);
-            final bool isMe = senderType == widget.userRole;
+            final bool isMe = _normalizeRole(senderType) == _normalizeRole(widget.userRole);
             final String senderLabel = _getSenderDisplayName(senderType);
+            final bool isRead = msg['read_at'] != null;
 
             return Column(
               children: [
@@ -1836,10 +2188,12 @@ class _ChatScreenState extends State<ChatScreen> {
                                     color: Colors.white70,
                                   )
                                 else
-                                  const Icon(
+                                  Icon(
                                     Icons.done_all,
                                     size: 13,
-                                    color: Colors.white,
+                                    color: isRead
+                                        ? Colors.lightBlueAccent
+                                        : Colors.white,
                                   ),
                               ],
                             ],
