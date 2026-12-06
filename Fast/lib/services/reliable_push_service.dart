@@ -32,7 +32,8 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
   final localPlugin = FlutterLocalNotificationsPlugin();
   const androidInit =
       AndroidInitializationSettings('@drawable/ic_stat_notification');
-  await localPlugin.initialize(const InitializationSettings(android: androidInit));
+  await localPlugin
+      .initialize(const InitializationSettings(android: androidInit));
 
   final androidImpl = localPlugin.resolvePlatformSpecificImplementation<
       AndroidFlutterLocalNotificationsPlugin>();
@@ -44,7 +45,7 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
 
   final client = http.Client();
 
-  Timer.periodic(const Duration(seconds: 10), (_) async {
+  Timer.periodic(const Duration(seconds: 8), (_) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
@@ -53,36 +54,76 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
       final anonKey = (prefs.getString('sb_anon_key') ?? '').trim();
       if (restUrl.isEmpty || anonKey.isEmpty) return;
 
-      var role = (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
+      var role = (prefs.getString('fcm_last_role') ??
+              prefs.getString('userRole') ??
+              '')
+          .trim()
+          .toLowerCase();
       final rowId = (prefs.getString('fcm_last_row_id') ?? '').trim();
       final phone = _normalizeDigits(
         prefs.getString('fcm_last_phone') ?? prefs.getString('userPhone') ?? '',
       );
 
-      if (role.isEmpty && phone.isNotEmpty) role = 'customer';
+      if (role.isEmpty) {
+        if ((prefs.getString('courierSessionJson') ?? '').trim().isNotEmpty) {
+          role = 'courier';
+        } else if ((prefs.getString('adminSessionJson') ?? '')
+                .trim()
+                .isNotEmpty ||
+            prefs.getBool('isAdmin') == true) {
+          role = 'admin';
+        } else if (phone.isNotEmpty) {
+          role = 'customer';
+        }
+      }
+
       if (role.isEmpty) return;
       if (role != 'admin' && rowId.isEmpty && phone.isEmpty) return;
 
       final queryParams = <String, String>{
         'select':
-            'id,recipient_role,recipient_id,title,body,order_id,event_type,dedupe_key,created_at',
-        'recipient_role': 'eq.$role',
+            'id,recipient_role,recipient_id,title,body,order_id,chat_id,event_type,dedupe_key,additional_data,created_at',
+        'recipient_role': 'in.($role,all)',
         'is_read': 'eq.false',
         'order': 'created_at.desc',
-        'limit': '15',
+        'limit': '20',
       };
 
       if (role == 'customer' && phone.isNotEmpty) {
+        final candidates = <String>{
+          phone,
+          '+967$phone',
+          '967$phone',
+          '0$phone',
+          if (rowId.isNotEmpty) rowId,
+        };
         queryParams['or'] =
-            '(recipient_id.eq.$phone,recipient_id.eq.+967$phone,recipient_id.eq.0$phone)';
+            '(${candidates.map((e) => 'recipient_id.eq.$e').join(',')})';
       } else if (role == 'courier') {
-        final ids = <String>{if (rowId.isNotEmpty) rowId};
-        final cJson = prefs.getString('courierSessionJson') ?? '';
+        final ids = <String>{
+          if (rowId.isNotEmpty) rowId,
+          if (phone.isNotEmpty) phone,
+          if (phone.isNotEmpty) '0$phone',
+          if (phone.isNotEmpty) '+967$phone',
+        };
+        final cJson = prefs.getString('courierSessionJson') ??
+            prefs.getString('saved_courier_session') ??
+            '';
         if (cJson.isNotEmpty) {
           try {
             final map = jsonDecode(cJson);
-            if (map is Map && (map['name'] ?? '').toString().trim().isNotEmpty) {
-              ids.add(map['name'].toString().trim());
+            if (map is Map) {
+              for (final k in [
+                'id',
+                'courier_id',
+                'delivery_man_id',
+                'phone',
+                'name',
+                'username',
+              ]) {
+                final val = (map[k] ?? '').toString().trim();
+                if (val.isNotEmpty) ids.add(val);
+              }
             }
           } catch (_) {}
         }
@@ -104,7 +145,7 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
           'Authorization': 'Bearer $anonKey',
           'Accept': 'application/json',
         },
-      ).timeout(const Duration(seconds: 8));
+      ).timeout(const Duration(seconds: 12));
 
       if (res.statusCode < 200 || res.statusCode >= 300) return;
       final list = jsonDecode(res.body);
@@ -124,10 +165,25 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
         final title = (raw['title'] ?? '').toString().trim();
         final body = (raw['body'] ?? '').toString().trim();
         final orderId = (raw['order_id'] ?? '').toString().trim();
+        final chatId = (raw['chat_id'] ?? '').toString().trim();
+        final eventType = (raw['event_type'] ?? '').toString().trim();
         if (title.isEmpty && body.isEmpty) continue;
 
         shownIds.add(uniqueKey);
         updated = true;
+
+        final payloadMap = <String, dynamic>{
+          if (raw['additional_data'] is Map)
+            ...Map<String, dynamic>.from(raw['additional_data'] as Map),
+          'id': id,
+          'title': title,
+          'body': body,
+          'recipient_role': role,
+          if (orderId.isNotEmpty) 'order_id': orderId,
+          if (chatId.isNotEmpty) 'chat_id': chatId,
+          if (eventType.isNotEmpty) 'event_type': eventType,
+          if (dedupe.isNotEmpty) 'dedupe_key': dedupe,
+        };
 
         final tag = dedupe.isNotEmpty ? dedupe : uniqueKey;
         await localPlugin.show(
@@ -147,14 +203,14 @@ Future<void> onBgServiceStart(ServiceInstance service) async {
               tag: tag,
             ),
           ),
-          payload: orderId.isNotEmpty ? orderId : null,
+          payload: jsonEncode(payloadMap),
         );
       }
 
       if (updated) {
         final trimmed = shownIds.toList();
-        if (trimmed.length > 250) {
-          trimmed.removeRange(0, trimmed.length - 250);
+        if (trimmed.length > 300) {
+          trimmed.removeRange(0, trimmed.length - 300);
         }
         await prefs.setStringList('bg_shown_notif_ids', trimmed);
       }
