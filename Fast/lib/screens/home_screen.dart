@@ -603,8 +603,9 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   bool _isLaterPricedProduct(ProductModel product) {
-    return _isLaterPricedCategory(product.category) ||
-        _isLaterPricedCategory(product.subCategory);
+    // Use the explicit product flag; do not infer courier pricing from a
+    // broad category such as groceries or pharmacy.
+    return product.isVariablePrice;
   }
 
   bool _isManualPriceProduct(ProductModel product) {
@@ -3598,16 +3599,14 @@ class _HomeScreenState extends State<HomeScreen>
     if (appState.productModifiers.isEmpty) {
       final bool isLaterPriced = _isLaterPricedProduct(product);
       final double itemCartPrice = isLaterPriced ? 0.0 : product.price;
-      final String itemCartName = isLaterPriced
-          ? '${product.name} (السعر يحدد لاحقاً من المندوب)'
-          : product.name;
       appState.addToCart(CartItemModel(
         id: product.id,
-        name: itemCartName,
+        name: product.name,
         price: itemCartPrice,
         quantity: 1,
         restaurantId: product.restaurantName,
         imageUrl: product.imageUrl,
+        isVariablePrice: isLaterPriced,
       ));
       HapticFeedback.lightImpact();
       _showCleanSnackBar(
@@ -3791,10 +3790,13 @@ class _HomeScreenState extends State<HomeScreen>
                     appState.addToCart(CartItemModel(
                       id: '${product.id}-${DateTime.now().millisecondsSinceEpoch}',
                       name: finalProductName,
-                      price: product.price + additionalTotalPrice,
+                      price: product.isVariablePrice
+                          ? 0.0
+                          : product.price + additionalTotalPrice,
                       quantity: 1,
                       restaurantId: product.restaurantName,
                       imageUrl: product.imageUrl,
+                      isVariablePrice: product.isVariablePrice,
                     ));
                     Navigator.pop(context);
                     HapticFeedback.lightImpact();
@@ -5378,6 +5380,7 @@ class _ShopTabView extends StatelessWidget {
                   appState.addCustomOrderToCart(
                     customName: combinedCustomName,
                     estimatedPrice: 0.0,
+                    isVariablePrice: true,
                   );
                 }
                 state._resetMultiItemRows();
@@ -6225,15 +6228,15 @@ class _CartTabView extends StatelessWidget {
                                       fontSize: 14)),
                               const SizedBox(height: 4),
                               Text(
-                                  item.price <= 0
-                                      ? 'السعر: يحدد لاحقاً من المندوب | الكمية: ${item.quantity}'
-                                      : 'السعر: ${state._formatPrice(item.price)} ر.ي | الإجمالي: ${state._formatPrice(item.price * item.quantity)} ر.ي',
+                                  item.isVariablePrice
+                                      ? 'السعر يحدده المندوب بعد مراجعة الطلب | الكمية: ${item.quantity}'
+                                      : 'السعر: ${state._formatPrice(item.price)} ر.ي | الإجمالي: ${state._formatPrice(item.lineTotal)} ر.ي',
                                   style: TextStyle(
-                                      color: item.price <= 0
+                                      color: item.isVariablePrice
                                           ? accent
                                           : Colors.grey,
                                       fontSize: 12,
-                                      fontWeight: item.price <= 0
+                                      fontWeight: item.isVariablePrice
                                           ? FontWeight.w600
                                           : FontWeight.normal)),
                             ],
