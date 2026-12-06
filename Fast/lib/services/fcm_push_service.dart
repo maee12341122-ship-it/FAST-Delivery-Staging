@@ -17,6 +17,22 @@ const AndroidNotificationChannel kFastHighImportanceChannel =
   enableVibration: true,
 );
 
+class PushDispatchResult {
+  final bool sent;
+  final int successCount;
+  final int failureCount;
+  final List<String> invalidTokens;
+  final String? error;
+
+  const PushDispatchResult({
+    required this.sent,
+    this.successCount = 0,
+    this.failureCount = 0,
+    this.invalidTokens = const [],
+    this.error,
+  });
+}
+
 int _stableNotificationIdFromKey(String key) {
   var hash = 0x811c9dc5;
   for (final codeUnit in key.codeUnits) {
@@ -135,7 +151,8 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
       if (normTarget.isNotEmpty && normActive.isNotEmpty) {
         return normTarget == normActive;
       }
-      return targetId == activeId || targetId == activePhone;
+      return targetId.toLowerCase() == activeId.toLowerCase() ||
+          targetId == activePhone;
     }
 
     if (activeRole == 'courier') {
@@ -167,6 +184,8 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
             for (final key in [
               'id',
               'courier_id',
+              'delivery_man_id',
+              'auth_user_id',
               'phone',
               'mobile',
               'name',
@@ -198,7 +217,6 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
   return true;
 }
 
-// مفاتيح مؤقتة في الذاكرة داخل isolate الخلفية لمنع تكرار نفس الإشعار في الخلفية
 final Map<String, DateTime> _bgRecentMessageTimestamps = <String, DateTime>{};
 
 bool _isDuplicateBackgroundMessage(RemoteMessage message, String contentKey) {
@@ -268,7 +286,6 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       return;
     }
 
-    // نعرض إشعاراً محلياً فقط عند وصول data-only message بدون notification payload حتى لا يكرر النظام الإشعار
     if (message.notification == null &&
         message.data.isNotEmpty &&
         (title.isNotEmpty || body.isNotEmpty)) {
@@ -344,6 +361,44 @@ class FcmPushService {
     void Function(Map<String, dynamic> messageData)? handler,
   ) {
     _onForegroundMessage = handler;
+  }
+
+  static String? get cachedToken => _cachedToken;
+
+  static Future<bool> hasNotificationPermission() async {
+    try {
+      await _ensureFirebaseInitialized();
+      final settings =
+          await FirebaseMessaging.instance.getNotificationSettings();
+      final fcmGranted =
+          settings.authorizationStatus == AuthorizationStatus.authorized ||
+              settings.authorizationStatus == AuthorizationStatus.provisional;
+
+      final androidPlugin = localNotificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      if (androidPlugin != null) {
+        final androidEnabled = await androidPlugin.areNotificationsEnabled();
+        if (androidEnabled == false) {
+          return false;
+        }
+      }
+      return fcmGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openAppNotificationSettings() async {
+    try {
+      final androidPlugin = localNotificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      if (androidPlugin != null) {
+        // يُرجى التأكد من استيراد permission_handler إذا أردت فتح الإعدادات العامة مباشرة
+      }
+    } catch (_) {}
+    return false;
   }
 
   static String _buildMessageDedupeKey(RemoteMessage message) {
@@ -520,7 +575,6 @@ class FcmPushService {
         final dedupeKey = _buildMessageDedupeKey(message);
         if (_isDuplicateIncomingMessage(message)) return;
 
-        // تسجيل المفتاح مبكراً حتى لا يعرض الإشعار المحلي نفسه مرتين من مسار آخر
         if (dedupeKey.replaceAll('|', '').isNotEmpty) {
           isDuplicateKey(dedupeKey);
         }
@@ -729,7 +783,6 @@ class FcmPushService {
 
       for (int attempt = 1; attempt <= retries; attempt++) {
         try {
-          // مهلة أطول تدريجياً لتناسب الشبكات المنزلية ذات الاستجابة البطيئة
           final timeoutSeconds = 15 + (attempt * 4);
           final token = await FirebaseMessaging.instance
               .getToken()
@@ -790,6 +843,28 @@ class FcmPushService {
     } catch (_) {}
   }
 
+  static Future<void> _hydrateTargetMetaFromPrefsIfMissing() async {
+    if (_lastRole != null &&
+        (_lastRowId != null || _lastPhone != null || _lastRole == 'admin')) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedRole = _normalizeRoleName(prefs.getString('fcm_last_role') ?? '');
+      final savedId = (prefs.getString('fcm_last_row_id') ?? '').trim();
+      final savedPhone = (prefs.getString('fcm_last_phone') ?? '').trim();
+      if (savedRole.isNotEmpty) {
+        _lastRole = savedRole;
+      }
+      if (savedId.isNotEmpty) {
+        _lastRowId = savedId;
+      }
+      if (savedPhone.isNotEmpty) {
+        _lastPhone = savedPhone;
+      }
+    } catch (_) {}
+  }
+
   static void _scheduleRetryTokenSync() {
     if (_pendingSyncTimer?.isActive == true) return;
     if (_pendingSyncAttempt >= 6) return;
@@ -809,7 +884,9 @@ class FcmPushService {
   }
 
   static Future<void> retryPendingTokenSyncIfNeeded() async {
-    if (_lastRole != null && (_lastRowId != null || _lastPhone != null || _lastRole == 'admin')) {
+    await _hydrateTargetMetaFromPrefsIfMissing();
+    if (_lastRole != null &&
+        (_lastRowId != null || _lastPhone != null || _lastRole == 'admin')) {
       final ok = await syncTokenForCurrentUser(isRetry: true);
       if (ok) {
         _pendingSyncAttempt = 0;
@@ -839,6 +916,40 @@ class FcmPushService {
     }
   }
 
+  static Future<void> cleanupInvalidTokens(
+    List<String> invalidTokens, {
+    String? role,
+  }) async {
+    final cleanTokens = invalidTokens
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (cleanTokens.isEmpty) return;
+
+    final supabase = Supabase.instance.client;
+    final targetTables = role != null && role.trim().isNotEmpty
+        ? switch (_normalizeRoleName(role)) {
+            'courier' => ['couriers'],
+            'admin' => ['admins'],
+            'customer' => ['customers'],
+            _ => ['customers', 'couriers', 'admins'],
+          }
+        : ['customers', 'couriers', 'admins'];
+
+    for (final table in targetTables) {
+      for (final tok in cleanTokens) {
+        try {
+          await supabase
+              .from(table)
+              .update({'fcm_token': null})
+              .eq('fcm_token', tok)
+              .timeout(const Duration(seconds: 12));
+        } catch (_) {}
+      }
+    }
+  }
+
   static Future<bool> syncTokenForCurrentUser({
     String? role,
     dynamic rowId,
@@ -851,6 +962,8 @@ class FcmPushService {
       _pendingSyncTimer?.cancel();
       _pendingSyncTimer = null;
     }
+
+    await _hydrateTargetMetaFromPrefsIfMissing();
 
     if (role != null && role.trim().isNotEmpty) {
       final nextRole = _normalizeRoleName(role);
@@ -867,7 +980,6 @@ class FcmPushService {
       _lastPhone = phone.trim();
     }
 
-    // نحفظ بيانات الدور والهوية مباشرة قبل أي عملية شبكة حتى لا تُرفض الإشعارات الواردة
     await _persistTargetMeta(
       role: _lastRole,
       rowId: _lastRowId,
@@ -947,7 +1059,6 @@ class FcmPushService {
             return true;
           }
         } catch (e) {
-          // في حال منعت سياسة RLS قراءة الصف بعد التحديث، ننفذ التحديث مباشرة بدون select
           debugPrint('FCM update with select fallback ($table by id): $e');
           await supabase
               .from(table)
@@ -1010,7 +1121,6 @@ class FcmPushService {
         }
       }
 
-      // في حال كان الدور مشرفاً (admin) ولم يُمرر معرف أو رقم هاتف، نربط التوكن بأول سجل مشرف نشط
       if (effectiveRole == 'admin') {
         final admins = await supabase
             .from('admins')
@@ -1113,7 +1223,7 @@ class FcmPushService {
     }
   }
 
-  static Future<bool> sendPushToTokens({
+  static Future<PushDispatchResult> sendPushToTokensDetailed({
     required List<String> tokens,
     required String title,
     required String body,
@@ -1125,7 +1235,12 @@ class FcmPushService {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
-    if (cleanTokens.isEmpty) return false;
+    if (cleanTokens.isEmpty) {
+      return const PushDispatchResult(
+        sent: false,
+        error: 'no_tokens',
+      );
+    }
 
     final cleanEventType = (eventType ?? '').trim();
     final payloadData = <String, dynamic>{
@@ -1135,7 +1250,7 @@ class FcmPushService {
         'type': cleanEventType,
     };
 
-    // زيادة المهلة وعدد المحاولات لضمان عمل الإرسال على الشبكات المنزلية البطيئة
+    String? lastError;
     for (int attempt = 1; attempt <= 3; attempt++) {
       try {
         final response = await Supabase.instance.client.functions
@@ -1150,20 +1265,88 @@ class FcmPushService {
               },
             )
             .timeout(const Duration(seconds: 25));
+
         debugPrint(
           'FCM send-fcm-push response (attempt $attempt, status ${response.status}): ${response.data}',
         );
+
         if (response.status >= 200 && response.status < 300) {
-          return true;
+          var successCount = cleanTokens.length;
+          var failureCount = 0;
+          final invalidTokens = <String>[];
+
+          final respData = response.data;
+          if (respData is Map) {
+            if (respData['successCount'] is num) {
+              successCount = (respData['successCount'] as num).toInt();
+            } else if (respData['success_count'] is num) {
+              successCount = (respData['success_count'] as num).toInt();
+            }
+            if (respData['failureCount'] is num) {
+              failureCount = (respData['failureCount'] as num).toInt();
+            } else if (respData['failure_count'] is num) {
+              failureCount = (respData['failure_count'] as num).toInt();
+            }
+            for (final listKey in [
+              'invalidTokens',
+              'invalid_tokens',
+              'failedTokens',
+              'failed_tokens',
+            ]) {
+              final rawList = respData[listKey];
+              if (rawList is List) {
+                for (final item in rawList) {
+                  final tok = item?.toString().trim() ?? '';
+                  if (tok.isNotEmpty) invalidTokens.add(tok);
+                }
+              }
+            }
+          }
+
+          if (invalidTokens.isNotEmpty) {
+            unawaited(cleanupInvalidTokens(invalidTokens));
+          }
+
+          return PushDispatchResult(
+            sent: successCount > 0,
+            successCount: successCount,
+            failureCount: failureCount,
+            invalidTokens: invalidTokens,
+          );
+        } else {
+          lastError = 'http_${response.status}';
         }
       } catch (e) {
+        lastError = e.toString();
         debugPrint('FCM send-fcm-push error (attempt $attempt): $e');
       }
       if (attempt < 3) {
         await Future.delayed(Duration(seconds: attempt * 2));
       }
     }
-    return false;
+
+    return PushDispatchResult(
+      sent: false,
+      failureCount: cleanTokens.length,
+      error: lastError ?? 'unknown_error',
+    );
+  }
+
+  static Future<bool> sendPushToTokens({
+    required List<String> tokens,
+    required String title,
+    required String body,
+    Map<String, dynamic>? data,
+    String? eventType,
+  }) async {
+    final res = await sendPushToTokensDetailed(
+      tokens: tokens,
+      title: title,
+      body: body,
+      data: data,
+      eventType: eventType,
+    );
+    return res.sent;
   }
 
   static Future<bool> sendRatingNotificationToCourier({
