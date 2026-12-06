@@ -17,20 +17,89 @@ import 'screens/notifications_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
+const String _kSupabaseUrl = 'https://pzokmpthkpuofrntufyp.supabase.co';
+const String _kSupabaseAnonKey =
+    'sb_publishable_uI01Ippgs8yXi9k18JO8DQ_Zm74RqQf';
+
+bool _supabaseInitialized = false;
+
+Future<void> _ensureSupabaseInitialized({int maxAttempts = 3}) async {
+  if (_supabaseInitialized) return;
+  for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await Supabase.initialize(
+        url: _kSupabaseUrl,
+        anonKey: _kSupabaseAnonKey,
+        realtimeClientOptions: const RealtimeClientOptions(
+          timeout: Duration(seconds: 30),
+        ),
+      ).timeout(const Duration(seconds: 20));
+      _supabaseInitialized = true;
+      return;
+    } catch (e) {
+      final msg = e.toString().toLowerCase();
+      if (msg.contains('already been initialized') ||
+          msg.contains('already initialized')) {
+        _supabaseInitialized = true;
+        return;
+      }
+      debugPrint('⚠️ محاولة تهيئة Supabase ($attempt/$maxAttempts) فشلت: $e');
+      if (attempt < maxAttempts) {
+        await Future.delayed(Duration(seconds: attempt * 2));
+      }
+    }
+  }
+}
+
+void _keepRealtimeAndTokensAlive(AppState appState) {
+  unawaited(() async {
+    try {
+      if (!_supabaseInitialized) {
+        await _ensureSupabaseInitialized(maxAttempts: 2);
+      }
+      if (_supabaseInitialized) {
+        final realtime = Supabase.instance.client.realtime;
+        if (!realtime.isConnected) {
+          realtime.connect();
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ تعذر إعادة تنشيط اتصال Realtime: $e');
+    }
+
+    try {
+      await FcmPushService.retryPendingTokenSyncIfNeeded();
+      await appState.syncFcmTokenForCurrentUsers();
+    } catch (e) {
+      debugPrint('⚠️ تعذر تحديث مزامنة التوكن: $e');
+    }
+  }());
+}
+
+String _normalizeAppRole(String raw) {
+  final r = raw.trim().toLowerCase();
+  if (r == 'admin' ||
+      r == 'supervisor' ||
+      r == 'support' ||
+      r == 'manager') {
+    return 'admin';
+  }
+  if (r == 'courier' || r == 'driver' || r == 'delivery') {
+    return 'courier';
+  }
+  if (r == 'customer' || r == 'client' || r == 'user') {
+    return 'customer';
+  }
+  return r;
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final prefs = await SharedPreferences.getInstance();
   final bool hasSeenOnboarding = prefs.getBool('has_seen_onboarding') ?? false;
 
-  try {
-    await Supabase.initialize(
-      url: 'https://pzokmpthkpuofrntufyp.supabase.co',
-      anonKey: 'sb_publishable_uI01Ippgs8yXi9k18JO8DQ_Zm74RqQf',
-    );
-  } catch (e) {
-    debugPrint('⚠️ خطأ في اتصال Supabase: $e');
-  }
+  await _ensureSupabaseInitialized();
 
   final appState = AppState();
 
@@ -43,6 +112,51 @@ void main() async {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       navigatorKey.currentState?.push(route);
     });
+  }
+
+  String resolveStoredOrActiveRole(Map<String, dynamic> data) {
+    final explicitRole = _normalizeAppRole(
+      (data['recipient_role'] ??
+              data['target_role'] ??
+              data['user_role'] ??
+              data['userRole'] ??
+              data['role'] ??
+              '')
+          .toString(),
+    );
+    if (explicitRole.isNotEmpty) return explicitRole;
+
+    if (appState.isAdminLoggedIn) return 'admin';
+    if (appState.currentCourier != null) return 'courier';
+
+    final savedRole = _normalizeAppRole(
+      prefs.getString('fcm_last_role') ??
+          prefs.getString('userRole') ??
+          prefs.getString('user_role') ??
+          '',
+    );
+    if (savedRole.isNotEmpty) return savedRole;
+
+    if (prefs.getBool('isAdmin') == true ||
+        prefs.getBool('is_admin') == true ||
+        (prefs.getString('adminSessionJson') ??
+                prefs.getString('saved_admin_session') ??
+                '')
+            .trim()
+            .isNotEmpty) {
+      return 'admin';
+    }
+
+    if ((prefs.getString('courierSessionJson') ??
+                prefs.getString('saved_courier_session') ??
+                prefs.getString('courierId') ??
+                '')
+            .trim()
+            .isNotEmpty) {
+      return 'courier';
+    }
+
+    return 'customer';
   }
 
   void handleNotificationData(
@@ -73,18 +187,7 @@ void main() async {
     final String chatId =
         (data['chat_id'] ?? data['chatId'] ?? '').toString().trim();
 
-    final String explicitRole =
-        (data['user_role'] ?? data['userRole'] ?? data['role'] ?? '')
-            .toString()
-            .trim()
-            .toLowerCase();
-
-    final String resolvedRole = explicitRole.isNotEmpty
-        ? explicitRole
-        : (appState.isAdminLoggedIn
-            ? 'admin'
-            : (appState.currentCourier != null ? 'courier' : 'customer'));
-
+    final String resolvedRole = resolveStoredOrActiveRole(data);
     final String combinedText = '$title $body'.toLowerCase();
 
     final bool isChatNotification = eventType.contains('chat') ||
@@ -164,15 +267,6 @@ void main() async {
 
     // 2. توجيه حسب الدور أو نوع الإشعار عند وجود رقم طلب:
     if (orderId != null && orderId.isNotEmpty) {
-      if (isTrackingNotification) {
-        pushRouteSafely(
-          MaterialPageRoute(
-            builder: (context) => OrderTrackingScreen(orderIdParam: orderId),
-          ),
-        );
-        return;
-      }
-
       if (resolvedRole == 'admin' || isAdminTarget) {
         pushRouteSafely(
           MaterialPageRoute(builder: (context) => const AdminScreen()),
@@ -183,6 +277,15 @@ void main() async {
       if (resolvedRole == 'courier' || isCourierTarget) {
         pushRouteSafely(
           MaterialPageRoute(builder: (context) => const CourierScreen()),
+        );
+        return;
+      }
+
+      if (isTrackingNotification) {
+        pushRouteSafely(
+          MaterialPageRoute(
+            builder: (context) => OrderTrackingScreen(orderIdParam: orderId),
+          ),
         );
         return;
       }
@@ -290,7 +393,7 @@ void main() async {
 
   unawaited(FcmPushService.requestPermissionSafe());
 
-  Future.delayed(const Duration(milliseconds: 600), () {
+  Future.delayed(const Duration(milliseconds: 800), () {
     unawaited(appState.syncFcmTokenForCurrentUsers());
   });
 
@@ -299,7 +402,10 @@ void main() async {
       providers: [
         ChangeNotifierProvider<AppState>.value(value: appState),
       ],
-      child: FastApp(hasSeenOnboarding: hasSeenOnboarding),
+      child: FastApp(
+        hasSeenOnboarding: hasSeenOnboarding,
+        appState: appState,
+      ),
     ),
   );
 }
@@ -313,9 +419,46 @@ String? _extractOrderIdFromNotification(String title, String body) {
   return null;
 }
 
-class FastApp extends StatelessWidget {
+class FastApp extends StatefulWidget {
   final bool hasSeenOnboarding;
-  const FastApp({super.key, required this.hasSeenOnboarding});
+  final AppState appState;
+
+  const FastApp({
+    super.key,
+    required this.hasSeenOnboarding,
+    required this.appState,
+  });
+
+  @override
+  State<FastApp> createState() => _FastAppState();
+}
+
+class _FastAppState extends State<FastApp> with WidgetsBindingObserver {
+  Timer? _connectionWatchdogTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _connectionWatchdogTimer = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) => _keepRealtimeAndTokensAlive(widget.appState),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _keepRealtimeAndTokensAlive(widget.appState);
+    }
+  }
+
+  @override
+  void dispose() {
+    _connectionWatchdogTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -350,7 +493,9 @@ class FastApp extends StatelessWidget {
           foregroundColor: Colors.amber,
         ),
       ),
-      home: hasSeenOnboarding ? const SplashScreen() : const OnboardingScreen(),
+      home: widget.hasSeenOnboarding
+          ? const SplashScreen()
+          : const OnboardingScreen(),
     );
   }
 }
