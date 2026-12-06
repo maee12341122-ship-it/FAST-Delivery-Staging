@@ -9,10 +9,15 @@ class CartItemModel {
   final String unit;
   final String imageUrl;
 
-  double get lineTotal =>
-      (price < 0 ? 0.0 : price) * (quantity < 1 ? 1 : quantity);
+  /// True only when the courier must determine the final price.
+  /// Customer-entered prices remain ordinary fixed-price cart items.
+  final bool isVariablePrice;
 
-  bool get isPricedLater => price <= 0;
+  double get lineTotal => isVariablePrice
+      ? 0.0
+      : (price < 0 ? 0.0 : price) * (quantity < 1 ? 1 : quantity);
+
+  bool get isPricedLater => isVariablePrice;
 
   CartItemModel({
     required this.id,
@@ -24,6 +29,7 @@ class CartItemModel {
     this.restaurantName = '',
     this.unit = '',
     this.imageUrl = '',
+    this.isVariablePrice = false,
   });
 
   CartItemModel copyWith({
@@ -36,6 +42,7 @@ class CartItemModel {
     String? restaurantName,
     String? unit,
     String? imageUrl,
+    bool? isVariablePrice,
   }) {
     return CartItemModel(
       id: id ?? this.id,
@@ -47,6 +54,7 @@ class CartItemModel {
       restaurantName: restaurantName ?? this.restaurantName,
       unit: unit ?? this.unit,
       imageUrl: imageUrl ?? this.imageUrl,
+      isVariablePrice: isVariablePrice ?? this.isVariablePrice,
     );
   }
 
@@ -61,13 +69,15 @@ class CartItemModel {
       'restaurantName': restaurantName,
       'unit': unit,
       'imageUrl': imageUrl,
+      'isVariablePrice': isVariablePrice,
+      'is_variable_price': isVariablePrice,
     };
   }
 
   Map<String, dynamic> toJson() => toMap();
 
   Map<String, dynamic> toOrderItemMap({dynamic orderId}) {
-    final safePrice = price < 0 ? 0.0 : price;
+    final safePrice = isVariablePrice ? 0.0 : (price < 0 ? 0.0 : price);
     final safeQty = quantity < 1 ? 1 : quantity;
     final map = <String, dynamic>{
       'product_name': name,
@@ -100,16 +110,22 @@ class CartItemModel {
         map['restaurantName'] ?? map['restaurant_name'] ?? '';
     final rawUnit = map['unit'] ?? '';
     final rawImageUrl = map['imageUrl'] ?? map['image_url'] ?? '';
+    final rawVariablePrice =
+        map['isVariablePrice'] ?? map['is_variable_price'] ?? false;
 
     final parsedPrice = rawPrice is num
         ? rawPrice.toDouble()
         : (double.tryParse(rawPrice?.toString() ?? '0.0') ?? 0.0);
-
     final parsedQty = rawQty is int
         ? rawQty
         : (rawQty is num
             ? rawQty.toInt()
             : (int.tryParse(rawQty?.toString() ?? '1') ?? 1));
+
+    final parsedVariablePrice = rawVariablePrice is bool
+        ? rawVariablePrice
+        : const {'1', 'true', 'yes', 'on'}
+            .contains(rawVariablePrice.toString().trim().toLowerCase());
 
     return CartItemModel(
       id: rawId?.toString() ?? '',
@@ -121,6 +137,8 @@ class CartItemModel {
       restaurantName: rawRestaurantName?.toString() ?? '',
       unit: rawUnit?.toString() ?? '',
       imageUrl: rawImageUrl?.toString() ?? '',
+      // Old cart entries without this flag are treated as fixed-price.
+      isVariablePrice: parsedVariablePrice,
     );
   }
 
