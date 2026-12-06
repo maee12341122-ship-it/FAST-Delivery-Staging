@@ -150,6 +150,8 @@ class AppState extends ChangeNotifier {
   RealtimeChannel? _notificationsChannel;
   RealtimeChannel? _couriersChannel;
   Timer? _ordersResyncTimer;
+  Timer? _messagesResyncTimer;
+  DateTime? _lastPolledMessageTimestamp;
 
   static const Duration _fastNetworkTimeout = Duration(seconds: 12);
   static const Duration _authTimeout = Duration(seconds: 12);
@@ -200,6 +202,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
     _ordersResyncTimer?.cancel();
+    _messagesResyncTimer?.cancel();
     if (_authSub != null) unawaited(_authSub!.cancel());
     if (_settingsSub != null) unawaited(_settingsSub!.cancel());
     if (_storeSettingsSub != null) unawaited(_storeSettingsSub!.cancel());
@@ -1016,7 +1019,7 @@ class AppState extends ChangeNotifier {
 
   void _startPeriodicOrdersResync() {
     _ordersResyncTimer?.cancel();
-    _ordersResyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+    _ordersResyncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (_isDisposed || !isConnectedToInternet) return;
       if (isAdminLoggedIn || currentCourier != null) {
         unawaited(fetchCouriersFromSupabase());
@@ -1025,6 +1028,43 @@ class AppState extends ChangeNotifier {
       }
       unawaited(_silentRefreshOrders());
     });
+    _startPeriodicMessagesResync();
+  }
+
+  void _startPeriodicMessagesResync() {
+    _messagesResyncTimer?.cancel();
+    _lastPolledMessageTimestamp ??= DateTime.now().toUtc().subtract(const Duration(seconds: 30));
+    _messagesResyncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_isDisposed || !isConnectedToInternet) return;
+      unawaited(_pollRecentMessagesFallback());
+    });
+  }
+
+  Future<void> _pollRecentMessagesFallback() async {
+    try {
+      final since = (_lastPolledMessageTimestamp ??
+              DateTime.now().toUtc().subtract(const Duration(seconds: 30)))
+          .toIso8601String();
+      final rows = await supabase
+          .from('messages')
+          .select()
+          .gt('created_at', since)
+          .order('created_at', ascending: true)
+          .limit(30)
+          .timeout(_fastNetworkTimeout);
+
+      for (final raw in rows) {
+        final msg = Map<String, dynamic>.from(raw);
+        final createdStr = msg['created_at']?.toString() ?? '';
+        final parsedCreated = DateTime.tryParse(createdStr)?.toUtc();
+        if (parsedCreated != null &&
+            (_lastPolledMessageTimestamp == null ||
+                parsedCreated.isAfter(_lastPolledMessageTimestamp!))) {
+          _lastPolledMessageTimestamp = parsedCreated;
+        }
+        _handleIncomingChatMessage(msg, showSystemLocal: true);
+      }
+    } catch (_) {}
   }
 
   String _ordersSignature(List<Map<String, dynamic>> list) {
@@ -1700,6 +1740,10 @@ class AppState extends ChangeNotifier {
       unawaited(syncFcmTokenForCurrentUsers());
       unawaited(fetchNotificationsFromSupabase());
       unawaited(_silentRefreshOrders());
+      unawaited(_pollRecentMessagesFallback());
+      listenToOrdersRealtime();
+      listenToMessagesRealtime();
+      listenToNotificationsRealtime();
       if (isAdminLoggedIn || currentCourier != null) {
         unawaited(fetchCouriersFromSupabase());
       }
@@ -2674,11 +2718,43 @@ class AppState extends ChangeNotifier {
     for (final c in couriers) {
       final cId = (c['id'] ?? '').toString().trim();
       final cName = (c['name'] ?? '').toString().trim();
+      final cUser = (c['username'] ?? '').toString().trim();
       if (cId == clean ||
-          (cName.isNotEmpty && cName.toLowerCase() == clean.toLowerCase())) {
+          (cName.isNotEmpty && cName.toLowerCase() == clean.toLowerCase()) ||
+          (cUser.isNotEmpty && cUser.toLowerCase() == clean.toLowerCase())) {
         if (cId.isNotEmpty) return cId;
       }
     }
+    return clean;
+  }
+
+  Future<String> _resolveCanonicalCourierIdAsync(String idOrName) async {
+    final local = _resolveCanonicalCourierId(idOrName);
+    if (local != idOrName.trim()) return local;
+    final clean = idOrName.trim();
+    if (clean.isEmpty) return clean;
+    try {
+      final byId = await supabase
+          .from('couriers')
+          .select('id')
+          .eq('id', clean)
+          .maybeSingle()
+          .timeout(_fastNetworkTimeout);
+      if (byId != null && byId['id'] != null) {
+        return byId['id'].toString().trim();
+      }
+    } catch (_) {}
+    try {
+      final byName = await supabase
+          .from('couriers')
+          .select('id')
+          .ilike('name', clean)
+          .maybeSingle()
+          .timeout(_fastNetworkTimeout);
+      if (byName != null && byName['id'] != null) {
+        return byName['id'].toString().trim();
+      }
+    } catch (_) {}
     return clean;
   }
 
@@ -2831,7 +2907,7 @@ class AppState extends ChangeNotifier {
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
     final canonicalRecipientId = cleanRole == 'courier'
-        ? _resolveCanonicalCourierId(rawRecipientId)
+        ? await _resolveCanonicalCourierIdAsync(rawRecipientId)
         : (cleanRole == 'customer'
             ? (_normalizePhone(rawRecipientId).isNotEmpty
                 ? _normalizePhone(rawRecipientId)
@@ -2909,7 +2985,7 @@ class AppState extends ChangeNotifier {
             if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
             'data': dataPayload,
           },
-        ).timeout(const Duration(seconds: 6));
+        ).timeout(const Duration(seconds: 15));
       } catch (_) {}
     }());
 
@@ -3002,6 +3078,92 @@ class AppState extends ChangeNotifier {
         });
   }
 
+  void _handleIncomingChatMessage(
+    Map<String, dynamic> msg, {
+    bool showSystemLocal = true,
+  }) {
+    if (_isDisposed) return;
+    final msgId = (msg['id'] ?? '').toString().trim();
+    final sender = (msg['sender_type'] ?? '').toString().trim();
+    final rawText = (msg['message_text'] ?? '').toString().trim();
+    final orderId = msg['order_id']?.toString().trim() ?? '';
+    if (rawText.isEmpty) return;
+
+    if (msgId.isNotEmpty) {
+      final msgKey = 'msg_seen_$msgId';
+      if (_seenNotificationKeys.contains(msgKey)) return;
+      _registerSeenNotificationKey(msgKey);
+    }
+
+    if (_isChatCurrentlyOpen(orderId)) {
+      return;
+    }
+
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    final matchedOrder = orders.firstWhere(
+      (o) => o['id']?.toString() == orderId,
+      orElse: () => <String, dynamic>{},
+    );
+    final orderPhone = _normalizePhone(matchedOrder['phone']?.toString() ?? '');
+    final assignedCourier = (matchedOrder['assigned_courier'] ??
+            matchedOrder['driver_name'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final assignedCourierId =
+        (matchedOrder['courier_id'] ?? '').toString().trim().toLowerCase();
+
+    if (isAdminLoggedIn && currentCourier == null) {
+      if (sender != 'admin') {
+        final senderLabel = sender == 'courier' ? 'المندوب' : 'العميل';
+        final preview = _formatChatNotificationPreview(rawText);
+        addLocalNotification(
+          'رسالة من $senderLabel على الطلب #$orderId 💬',
+          preview,
+          type: 'chat_message',
+          orderId: orderId,
+          persistToDb: false,
+          showSystemLocal: showSystemLocal,
+        );
+      }
+    } else if (currentCourier != null) {
+      final myCourierName =
+          (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
+      final myCourierId =
+          (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
+      final isMyOrder =
+          (myCourierName.isNotEmpty && assignedCourier == myCourierName) ||
+              (myCourierId.isNotEmpty && assignedCourierId == myCourierId) ||
+              (myCourierId.isNotEmpty && assignedCourier == myCourierId);
+      if (isMyOrder && sender != 'courier') {
+        final senderLabel = sender == 'admin' ? 'الإدارة' : 'العميل';
+        final preview = _formatChatNotificationPreview(rawText);
+        addLocalNotification(
+          'رسالة من $senderLabel على الطلب #$orderId 💬',
+          preview,
+          type: 'chat_message',
+          orderId: orderId,
+          persistToDb: false,
+          showSystemLocal: showSystemLocal,
+        );
+      }
+    } else if (sender != 'customer' &&
+        myPhone.isNotEmpty &&
+        orderPhone == myPhone) {
+      final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
+      final preview = _formatChatNotificationPreview(rawText);
+      addLocalNotification(
+        'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
+        preview,
+        type: 'chat_message',
+        orderId: orderId,
+        persistToDb: false,
+        showSystemLocal: showSystemLocal,
+      );
+    }
+  }
+
   void listenToMessagesRealtime() {
     try {
       if (_messagesChannel != null) {
@@ -3015,80 +3177,10 @@ class AppState extends ChangeNotifier {
             table: 'messages',
             callback: (payload) {
               if (_isDisposed) return;
-              final msg = payload.newRecord;
-              final sender = (msg['sender_type'] ?? '').toString().trim();
-              final rawText = (msg['message_text'] ?? '').toString().trim();
-              final orderId = msg['order_id']?.toString().trim() ?? '';
-              if (rawText.isEmpty) return;
-
-              if (_isChatCurrentlyOpen(orderId)) {
-                return;
-              }
-
-              final myPhone =
-                  _normalizePhone(userProfile?['phone']?.toString() ?? '');
-              final matchedOrder = orders.firstWhere(
-                (o) => o['id']?.toString() == orderId,
-                orElse: () => <String, dynamic>{},
+              _handleIncomingChatMessage(
+                Map<String, dynamic>.from(payload.newRecord),
+                showSystemLocal: true,
               );
-              final orderPhone =
-                  _normalizePhone(matchedOrder['phone']?.toString() ?? '');
-              final assignedCourier =
-                  (matchedOrder['assigned_courier'] ?? '').toString().trim();
-              final assignedCourierId =
-                  (matchedOrder['courier_id'] ?? '').toString().trim();
-
-              if (isAdminLoggedIn && currentCourier == null) {
-                if (sender != 'admin') {
-                  final senderLabel =
-                      sender == 'courier' ? 'المندوب' : 'العميل';
-                  final preview = _formatChatNotificationPreview(rawText);
-                  addLocalNotification(
-                    'رسالة من $senderLabel على الطلب #$orderId 💬',
-                    preview,
-                    type: 'chat_message',
-                    orderId: orderId,
-                    persistToDb: false,
-                    showSystemLocal: false,
-                  );
-                }
-              } else if (currentCourier != null) {
-                final myCourierName =
-                    (currentCourier!['name'] ?? '').toString().trim();
-                final myCourierId =
-                    (currentCourier!['id'] ?? '').toString().trim();
-                final isMyOrder = (myCourierName.isNotEmpty &&
-                        assignedCourier == myCourierName) ||
-                    (myCourierId.isNotEmpty &&
-                        assignedCourierId == myCourierId);
-                if (isMyOrder && sender != 'courier') {
-                  final senderLabel =
-                      sender == 'admin' ? 'الإدارة' : 'العميل';
-                  final preview = _formatChatNotificationPreview(rawText);
-                  addLocalNotification(
-                    'رسالة من $senderLabel على الطلب #$orderId 💬',
-                    preview,
-                    type: 'chat_message',
-                    orderId: orderId,
-                    persistToDb: false,
-                    showSystemLocal: false,
-                  );
-                }
-              } else if (sender != 'customer' &&
-                  myPhone.isNotEmpty &&
-                  orderPhone == myPhone) {
-                final senderLabel =
-                    sender == 'courier' ? 'المندوب' : 'الإدارة';
-                final preview = _formatChatNotificationPreview(rawText);
-                addLocalNotification(
-                  'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
-                  preview,
-                  type: 'chat_message',
-                  orderId: orderId,
-                  persistToDb: false,
-                  showSystemLocal: false,
-                );
-              }
             },
           )
           .subscribe();
@@ -3108,9 +3200,8 @@ class AppState extends ChangeNotifier {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final cleanText = messageText.trim();
     final notifPreview = _formatChatNotificationPreview(cleanText);
-    final resolvedTarget = targetChat.trim().isNotEmpty
-        ? targetChat.trim()
-        : 'unified_order_chat';
+    // توحيد قناة المحادثة لتكون مرئية دائماً للمشرف والعميل والمندوب على نفس الطلب
+    final resolvedTarget = 'unified_order_chat';
 
     final verifiedSenderRole = (isAdminLoggedIn && currentCourier == null)
         ? 'admin'
@@ -5945,6 +6036,10 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
+    final resolvedCourierId = cleanCourier.isNotEmpty
+        ? await _resolveCanonicalCourierIdAsync(cleanCourier)
+        : '';
+
     final updateMap = <String, dynamic>{
       'delivery_fee': deliveryFeeAmount,
       'products_total': currentProdTotal,
@@ -5952,6 +6047,7 @@ class AppState extends ChangeNotifier {
       'total_amount': newTotal,
       'status': nextStatus,
       if (cleanCourier.isNotEmpty) 'assigned_courier': cleanCourier,
+      if (resolvedCourierId.isNotEmpty) 'courier_id': resolvedCourierId,
     };
 
     try {
@@ -6002,7 +6098,7 @@ class AppState extends ChangeNotifier {
     if (cleanCourier.isNotEmpty && nextStatus == 'approvedByCustomer') {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'courier',
-        recipientId: cleanCourier,
+        recipientId: resolvedCourierId.isNotEmpty ? resolvedCourierId : cleanCourier,
         title: isCourierPriced
             ? 'طلب جديد للتسعير والتوصيل #$orderId 🛵'
             : 'طلب جديد مُسند إليك #$orderId 🛵',
