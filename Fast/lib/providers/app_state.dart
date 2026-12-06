@@ -5075,8 +5075,10 @@ class AppState extends ChangeNotifier {
 
   int get totalCartItemsCount =>
       _cartItems.fold(0, (sum, item) => sum + item.quantity);
+  /// The cart total includes only items with a confirmed/fixed price.
+  /// Courier-priced items remain in the cart but are excluded until priced.
   double get totalAmount =>
-      _cartItems.fold(0.0, (sum, item) => sum + (item.price * item.quantity));
+      _cartItems.fold(0.0, (sum, item) => sum + item.lineTotal);
 
   int getProductQuantityInCart(String productId) {
     final index = _cartItems.indexWhere((item) => item.id == productId);
@@ -5105,6 +5107,7 @@ class AppState extends ChangeNotifier {
     String restaurantId = '',
     String unit = '',
     String imageUrl = '',
+    bool isVariablePrice = false,
   }) {
     final resolvedTitle = (customName ?? title ?? 'طلب خاص').trim();
     final resolvedPrice = price ?? estimatedPrice ?? 0.0;
@@ -5119,6 +5122,7 @@ class AppState extends ChangeNotifier {
       restaurantName: restaurantName.trim(),
       unit: unit.trim(),
       imageUrl: imageUrl.trim(),
+      isVariablePrice: isVariablePrice,
     ));
   }
 
@@ -5161,6 +5165,7 @@ class AppState extends ChangeNotifier {
         imageUrl: product.imageUrl,
         restaurantName: product.restaurantName,
         unit: product.unit,
+        isVariablePrice: product.isVariablePrice,
       ));
     }
     _safeNotifyListeners();
@@ -5580,24 +5585,33 @@ class AppState extends ChangeNotifier {
       final itemLines = <String>[];
       final normalizedItemsPayload = <Map<String, dynamic>>[];
 
+      bool hasCourierPricedItems = false;
       for (final item in itemsToUse) {
-        final itemTotal = item.price * item.quantity;
-        subtotal += itemTotal;
+        final itemTotal = item.lineTotal;
+        if (item.isVariablePrice) {
+          hasCourierPricedItems = true;
+        } else {
+          subtotal += itemTotal;
+        }
         final unitLabel = item.unit.trim().isNotEmpty ? item.unit.trim() : '';
         final storePrefix = item.restaurantName.trim().isNotEmpty
             ? '[${item.restaurantName.trim()}] '
             : '';
         final unitText = unitLabel.isNotEmpty ? ' ($unitLabel)' : '';
+        final priceText = item.isVariablePrice
+            ? 'السعر يحدده المندوب'
+            : '${itemTotal.toStringAsFixed(0)} ر.ي';
         itemLines.add(
-          '$storePrefix${item.name}$unitText x${item.quantity} (${itemTotal.toStringAsFixed(0)} ر.ي)',
+          '$storePrefix${item.name}$unitText x${item.quantity} ($priceText)',
         );
         normalizedItemsPayload.add({
           'id': item.id,
           'name': item.name,
-          'price': item.price,
+          'price': item.isVariablePrice ? 0.0 : item.price,
           'quantity': item.quantity,
           'unit': item.unit,
           'restaurant_name': item.restaurantName,
+          'is_variable_price': item.isVariablePrice,
         });
       }
 
@@ -5627,15 +5641,24 @@ class AppState extends ChangeNotifier {
             'طلب خاص',
           ].any((k) => lowerCat.contains(k));
 
-      final bool isCourierPricedRequest =
-          hasUnpricedKeyword || isPriceLaterByCategory;
+      // A cart containing both fixed-price and courier-priced products must
+      // retain the fixed-price subtotal. Free-form/category-only requests
+      // keep their previous separate pricing behavior.
+      final bool isCourierPricedRequest = hasCourierPricedItems ||
+          (!hasItems && (hasUnpricedKeyword || isPriceLaterByCategory));
 
       final resolvedOverrideTotal = productsTotal ?? customTotal;
-      final double productsAmount = isCourierPricedRequest
-          ? 0.0
-          : (resolvedOverrideTotal != null && resolvedOverrideTotal > 0
+      final double productsAmount = hasItems
+          ? (resolvedOverrideTotal != null &&
+                  resolvedOverrideTotal > 0 &&
+                  !hasCourierPricedItems
               ? resolvedOverrideTotal
-              : subtotal);
+              : subtotal)
+          : (isCourierPricedRequest
+              ? 0.0
+              : (resolvedOverrideTotal != null && resolvedOverrideTotal > 0
+                  ? resolvedOverrideTotal
+                  : subtotal));
 
       final itemsSummary = <String>[
         if (itemLines.isNotEmpty) itemLines.join(' / '),
@@ -5753,11 +5776,13 @@ class AppState extends ChangeNotifier {
       if (itemsToUse.isNotEmpty && intOrderId != null) {
         try {
           final orderItemsRows = itemsToUse.map((item) {
+            final safePrice = item.isVariablePrice ? 0.0 : item.price;
             return {
               'order_id': intOrderId,
               'product_name': item.name,
               'quantity': item.quantity,
-              'unit_price': item.price,
+              'price': safePrice,
+              'total_price': safePrice * item.quantity,
             };
           }).toList();
           await supabase
@@ -5837,9 +5862,11 @@ class AppState extends ChangeNotifier {
       }
       _safeNotifyListeners();
 
-      final orderPriceLabel = isCourierPricedRequest
-          ? 'سيتم تسعير المنتجات من المندوب'
-          : 'الإجمالي: ${productsAmount.toStringAsFixed(0)} ر.ي';
+      final orderPriceLabel = hasCourierPricedItems
+          ? 'إجمالي المنتجات ثابتة السعر: ${productsAmount.toStringAsFixed(0)} ر.ي، وتوجد منتجات يحدد المندوب سعرها'
+          : (isCourierPricedRequest
+              ? 'سيتم تسعير المنتجات من المندوب'
+              : 'الإجمالي: ${productsAmount.toStringAsFixed(0)} ر.ي');
 
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'admin',
