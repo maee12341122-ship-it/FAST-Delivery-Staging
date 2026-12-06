@@ -26,6 +26,23 @@ int _stableNotificationIdFromKey(String key) {
   return hash == 0 ? 1 : hash;
 }
 
+String _normalizeRoleName(String rawRole) {
+  final r = rawRole.trim().toLowerCase();
+  if (r == 'admin' ||
+      r == 'supervisor' ||
+      r == 'support' ||
+      r == 'manager') {
+    return 'admin';
+  }
+  if (r == 'courier' || r == 'driver' || r == 'delivery') {
+    return 'courier';
+  }
+  if (r == 'customer' || r == 'client' || r == 'user') {
+    return 'customer';
+  }
+  return r;
+}
+
 String _normalizePhoneDigitsBg(String phone) {
   var digitsOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
   if (digitsOnly.startsWith('00967') && digitsOnly.length > 9) {
@@ -43,13 +60,13 @@ String _normalizePhoneDigitsBg(String phone) {
 Future<bool> _shouldDisplayIncomingDataOnDevice(
   Map<String, dynamic> data,
 ) async {
-  final targetRole = (data['recipient_role'] ??
-          data['recipient_type'] ??
-          data['target_role'] ??
-          '')
-      .toString()
-      .trim()
-      .toLowerCase();
+  final targetRole = _normalizeRoleName(
+    (data['recipient_role'] ??
+            data['recipient_type'] ??
+            data['target_role'] ??
+            '')
+        .toString(),
+  );
   final targetId = (data['recipient_id'] ??
           data['target_id'] ??
           data['courier_id'] ??
@@ -60,16 +77,33 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
 
   try {
     final prefs = await SharedPreferences.getInstance();
-    var activeRole =
-        (prefs.getString('fcm_last_role') ?? '').trim().toLowerCase();
+    var activeRole = _normalizeRoleName(
+      prefs.getString('fcm_last_role') ??
+          prefs.getString('userRole') ??
+          prefs.getString('user_role') ??
+          '',
+    );
     var activeId = (prefs.getString('fcm_last_row_id') ?? '').trim();
     var activePhone = (prefs.getString('fcm_last_phone') ??
             prefs.getString('userPhone') ??
             '')
         .trim();
 
+    final savedCourierJson = prefs.getString('courierSessionJson') ??
+        prefs.getString('saved_courier_session') ??
+        '';
+    final savedAdminJson = prefs.getString('adminSessionJson') ??
+        prefs.getString('saved_admin_session') ??
+        '';
+
     if (activeRole.isEmpty) {
-      if (activePhone.isNotEmpty) {
+      if (savedCourierJson.trim().isNotEmpty) {
+        activeRole = 'courier';
+      } else if (savedAdminJson.trim().isNotEmpty ||
+          prefs.getBool('isAdmin') == true ||
+          prefs.getBool('is_admin') == true) {
+        activeRole = 'admin';
+      } else if (activePhone.isNotEmpty) {
         activeRole = 'customer';
       } else {
         return true;
@@ -80,7 +114,16 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
       return false;
     }
 
-    if (targetId.isEmpty || targetId.toLowerCase() == 'all') {
+    if (activeRole == 'admin') {
+      return true;
+    }
+
+    final targetLower = targetId.toLowerCase();
+    if (targetId.isEmpty ||
+        targetLower == 'all' ||
+        targetLower == 'couriers' ||
+        targetLower == 'all_couriers' ||
+        targetLower == 'broadcast') {
       return true;
     }
 
@@ -96,33 +139,59 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
     }
 
     if (activeRole == 'courier') {
-      if (activeId.isNotEmpty &&
-          targetId.toLowerCase() == activeId.toLowerCase()) {
-        return true;
-      }
-      final savedCourierJson = prefs.getString('courierSessionJson') ??
-          prefs.getString('saved_courier_session') ??
-          '';
+      final normTarget = _normalizePhoneDigitsBg(targetId);
+      final candidateIds = <String>{
+        if (activeId.isNotEmpty) activeId.toLowerCase(),
+        if (activePhone.isNotEmpty) activePhone.toLowerCase(),
+        if ((prefs.getString('courierId') ?? '').trim().isNotEmpty)
+          prefs.getString('courierId')!.trim().toLowerCase(),
+        if ((prefs.getString('courier_id') ?? '').trim().isNotEmpty)
+          prefs.getString('courier_id')!.trim().toLowerCase(),
+        if ((prefs.getString('courierPhone') ?? '').trim().isNotEmpty)
+          prefs.getString('courierPhone')!.trim().toLowerCase(),
+      };
+      final candidatePhones = <String>{
+        if (_normalizePhoneDigitsBg(activeId).isNotEmpty)
+          _normalizePhoneDigitsBg(activeId),
+        if (_normalizePhoneDigitsBg(activePhone).isNotEmpty)
+          _normalizePhoneDigitsBg(activePhone),
+        if (_normalizePhoneDigitsBg(prefs.getString('courierPhone') ?? '')
+            .isNotEmpty)
+          _normalizePhoneDigitsBg(prefs.getString('courierPhone') ?? ''),
+      };
+
       if (savedCourierJson.isNotEmpty) {
         try {
           final decoded = jsonDecode(savedCourierJson);
           if (decoded is Map) {
-            final cId = (decoded['id'] ?? '').toString().trim().toLowerCase();
-            final cName =
-                (decoded['name'] ?? '').toString().trim().toLowerCase();
-            final tLower = targetId.toLowerCase();
-            if ((cId.isNotEmpty && cId == tLower) ||
-                (cName.isNotEmpty && cName == tLower)) {
-              return true;
+            for (final key in [
+              'id',
+              'courier_id',
+              'phone',
+              'mobile',
+              'name',
+              'username',
+            ]) {
+              final val = (decoded[key] ?? '').toString().trim();
+              if (val.isNotEmpty) {
+                candidateIds.add(val.toLowerCase());
+                final norm = _normalizePhoneDigitsBg(val);
+                if (norm.isNotEmpty) {
+                  candidatePhones.add(norm);
+                }
+              }
             }
           }
         } catch (_) {}
       }
-      return false;
-    }
 
-    if (activeRole == 'admin') {
-      return true;
+      if (candidateIds.contains(targetLower)) {
+        return true;
+      }
+      if (normTarget.isNotEmpty && candidatePhones.contains(normTarget)) {
+        return true;
+      }
+      return false;
     }
   } catch (_) {}
 
@@ -157,7 +226,7 @@ bool _isDuplicateBackgroundMessage(RemoteMessage message, String contentKey) {
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp().timeout(const Duration(seconds: 8));
+      await Firebase.initializeApp().timeout(const Duration(seconds: 15));
     }
   } catch (e) {
     debugPrint('FCM Background init error: $e');
@@ -262,6 +331,8 @@ class FcmPushService {
   static bool _refreshListenerAttached = false;
   static Future<void>? _initFuture;
   static Future<String?>? _tokenInFlightFuture;
+  static Timer? _pendingSyncTimer;
+  static int _pendingSyncAttempt = 0;
   static void Function(Map<String, dynamic> payload)? _onTapCallback;
   static void Function(Map<String, dynamic> messageData)? _onForegroundMessage;
   static void Function(String rawPayload)? _onLocalPayloadTap;
@@ -339,7 +410,7 @@ class FcmPushService {
     _initFuture = () async {
       try {
         if (Firebase.apps.isEmpty) {
-          await Firebase.initializeApp().timeout(const Duration(seconds: 10));
+          await Firebase.initializeApp().timeout(const Duration(seconds: 16));
         }
         _firebaseReady = Firebase.apps.isNotEmpty;
       } catch (e) {
@@ -574,8 +645,22 @@ class FcmPushService {
           rowId ??= prefs.getString('fcm_last_row_id');
           phone ??= prefs.getString('fcm_last_phone') ??
               prefs.getString('userPhone');
-          if (role == null && phone != null && phone.trim().isNotEmpty) {
-            role = 'customer';
+          if (role == null) {
+            if ((prefs.getString('courierSessionJson') ??
+                    prefs.getString('saved_courier_session') ??
+                    '')
+                .trim()
+                .isNotEmpty) {
+              role = 'courier';
+            } else if ((prefs.getString('adminSessionJson') ??
+                    prefs.getString('saved_admin_session') ??
+                    '')
+                .trim()
+                .isNotEmpty) {
+              role = 'admin';
+            } else if (phone != null && phone.trim().isNotEmpty) {
+              role = 'customer';
+            }
           }
         } catch (_) {}
       }
@@ -602,7 +687,7 @@ class FcmPushService {
             badge: true,
             sound: true,
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 15));
       try {
         final androidPlugin = localNotificationsPlugin
             .resolvePlatformSpecificImplementation<
@@ -630,7 +715,7 @@ class FcmPushService {
     );
   }
 
-  static Future<String?> getTokenSafe({int retries = 4}) async {
+  static Future<String?> getTokenSafe({int retries = 5}) async {
     if (_cachedToken != null && _cachedToken!.trim().isNotEmpty) {
       return _cachedToken;
     }
@@ -644,9 +729,11 @@ class FcmPushService {
 
       for (int attempt = 1; attempt <= retries; attempt++) {
         try {
+          // مهلة أطول تدريجياً لتناسب الشبكات المنزلية ذات الاستجابة البطيئة
+          final timeoutSeconds = 15 + (attempt * 4);
           final token = await FirebaseMessaging.instance
               .getToken()
-              .timeout(const Duration(seconds: 10));
+              .timeout(Duration(seconds: timeoutSeconds));
           if (token != null && token.trim().isNotEmpty) {
             _cachedToken = token.trim();
             debugPrint('FCM Token obtained (attempt $attempt): $_cachedToken');
@@ -684,7 +771,7 @@ class FcmPushService {
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cleanRole = (role ?? '').trim().toLowerCase();
+      final cleanRole = _normalizeRoleName(role ?? '');
       if (cleanRole.isNotEmpty) {
         await prefs.setString('fcm_last_role', cleanRole);
       }
@@ -703,6 +790,35 @@ class FcmPushService {
     } catch (_) {}
   }
 
+  static void _scheduleRetryTokenSync() {
+    if (_pendingSyncTimer?.isActive == true) return;
+    if (_pendingSyncAttempt >= 6) return;
+
+    const delaysInSeconds = [6, 15, 30, 45, 60, 90];
+    final delaySec = delaysInSeconds[_pendingSyncAttempt.clamp(0, 5)];
+    _pendingSyncAttempt++;
+
+    _pendingSyncTimer = Timer(Duration(seconds: delaySec), () async {
+      final ok = await syncTokenForCurrentUser(isRetry: true);
+      if (ok) {
+        _pendingSyncAttempt = 0;
+        _pendingSyncTimer?.cancel();
+        _pendingSyncTimer = null;
+      }
+    });
+  }
+
+  static Future<void> retryPendingTokenSyncIfNeeded() async {
+    if (_lastRole != null && (_lastRowId != null || _lastPhone != null || _lastRole == 'admin')) {
+      final ok = await syncTokenForCurrentUser(isRetry: true);
+      if (ok) {
+        _pendingSyncAttempt = 0;
+        _pendingSyncTimer?.cancel();
+        _pendingSyncTimer = null;
+      }
+    }
+  }
+
   static Future<void> _detachTokenFromOtherRoles(
     String token, {
     required String activeRole,
@@ -716,7 +832,9 @@ class FcmPushService {
       try {
         await supabase
             .from(otherTable)
-            .update({'fcm_token': null}).eq('fcm_token', token.trim());
+            .update({'fcm_token': null})
+            .eq('fcm_token', token.trim())
+            .timeout(const Duration(seconds: 15));
       } catch (_) {}
     }
   }
@@ -726,9 +844,16 @@ class FcmPushService {
     dynamic rowId,
     String? phone,
     String? explicitToken,
+    bool isRetry = false,
   }) async {
+    if (!isRetry) {
+      _pendingSyncAttempt = 0;
+      _pendingSyncTimer?.cancel();
+      _pendingSyncTimer = null;
+    }
+
     if (role != null && role.trim().isNotEmpty) {
-      final nextRole = role.trim().toLowerCase();
+      final nextRole = _normalizeRoleName(role);
       if (_lastRole != null && _lastRole != nextRole) {
         _lastRowId = null;
         _lastPhone = null;
@@ -742,11 +867,12 @@ class FcmPushService {
       _lastPhone = phone.trim();
     }
 
-    unawaited(_persistTargetMeta(
+    // نحفظ بيانات الدور والهوية مباشرة قبل أي عملية شبكة حتى لا تُرفض الإشعارات الواردة
+    await _persistTargetMeta(
       role: _lastRole,
       rowId: _lastRowId,
       phone: _lastPhone,
-    ));
+    );
 
     final effectiveRole = _lastRole;
     final effectiveId = _lastRowId;
@@ -757,7 +883,8 @@ class FcmPushService {
         : await getTokenSafe();
 
     if (token == null || token.isEmpty) {
-      debugPrint('FCM syncTokenForCurrentUser aborted: token is null/empty');
+      debugPrint('FCM syncTokenForCurrentUser postponed: token is null/empty');
+      _scheduleRetryTokenSync();
       return false;
     }
 
@@ -766,7 +893,8 @@ class FcmPushService {
     final hasValidPhone =
         effectivePhone != null && effectivePhone.trim().isNotEmpty;
 
-    if (effectiveRole == null || (!hasValidId && !hasValidPhone)) {
+    if (effectiveRole == null ||
+        (effectiveRole != 'admin' && !hasValidId && !hasValidPhone)) {
       debugPrint(
         'FCM syncTokenForCurrentUser aborted: missing role/id/phone (role=$effectiveRole, id=$effectiveId, phone=$effectivePhone)',
       );
@@ -790,7 +918,9 @@ class FcmPushService {
       try {
         await supabase
             .from(table)
-            .update({'fcm_token': null}).eq('fcm_token', token);
+            .update({'fcm_token': null})
+            .eq('fcm_token', token)
+            .timeout(const Duration(seconds: 15));
       } catch (_) {}
       await _detachTokenFromOtherRoles(token, activeRole: effectiveRole);
 
@@ -798,13 +928,37 @@ class FcmPushService {
         final idVal = effectiveId.toString().trim();
         final parsedIntId = int.tryParse(idVal);
         final filterId = parsedIntId ?? idVal;
-        final updatedById = await supabase
-            .from(table)
-            .update({'fcm_token': token})
-            .eq('id', filterId)
-            .select('id');
-        if (updatedById.isNotEmpty) {
-          debugPrint('FCM synced to $table by id=$filterId');
+        try {
+          final updatedById = await supabase
+              .from(table)
+              .update({'fcm_token': token})
+              .eq('id', filterId)
+              .select('id')
+              .timeout(const Duration(seconds: 18));
+          if (updatedById.isNotEmpty) {
+            final resolvedId = updatedById.first['id'] ?? filterId;
+            _lastRowId = resolvedId;
+            await _persistTargetMeta(
+              role: effectiveRole,
+              rowId: resolvedId,
+              phone: effectivePhone,
+            );
+            debugPrint('FCM synced to $table by id=$resolvedId');
+            return true;
+          }
+        } catch (e) {
+          // في حال منعت سياسة RLS قراءة الصف بعد التحديث، ننفذ التحديث مباشرة بدون select
+          debugPrint('FCM update with select fallback ($table by id): $e');
+          await supabase
+              .from(table)
+              .update({'fcm_token': token})
+              .eq('id', filterId)
+              .timeout(const Duration(seconds: 18));
+          await _persistTargetMeta(
+            role: effectiveRole,
+            rowId: filterId,
+            phone: effectivePhone,
+          );
           return true;
         }
       }
@@ -822,21 +976,70 @@ class FcmPushService {
 
         if (candidates.isNotEmpty) {
           final orFilter = candidates.map((c) => 'phone.eq.$c').join(',');
-          final updatedByPhone = await supabase
-              .from(table)
-              .update({'fcm_token': token})
-              .or(orFilter)
-              .select('id');
-          if (updatedByPhone.isNotEmpty) {
-            debugPrint('FCM synced to $table by phone candidates=$candidates');
+          try {
+            final updatedByPhone = await supabase
+                .from(table)
+                .update({'fcm_token': token})
+                .or(orFilter)
+                .select('id')
+                .timeout(const Duration(seconds: 18));
+            if (updatedByPhone.isNotEmpty) {
+              final resolvedId = updatedByPhone.first['id'];
+              if (resolvedId != null) {
+                _lastRowId = resolvedId;
+                await _persistTargetMeta(
+                  role: effectiveRole,
+                  rowId: resolvedId,
+                  phone: effectivePhone,
+                );
+              }
+              debugPrint(
+                  'FCM synced to $table by phone candidates=$candidates');
+              return true;
+            }
+          } catch (e) {
+            debugPrint(
+                'FCM update with select fallback ($table by phone): $e');
+            await supabase
+                .from(table)
+                .update({'fcm_token': token})
+                .or(orFilter)
+                .timeout(const Duration(seconds: 18));
             return true;
           }
         }
       }
 
+      // في حال كان الدور مشرفاً (admin) ولم يُمرر معرف أو رقم هاتف، نربط التوكن بأول سجل مشرف نشط
+      if (effectiveRole == 'admin') {
+        final admins = await supabase
+            .from('admins')
+            .select('id')
+            .limit(1)
+            .timeout(const Duration(seconds: 18));
+        if (admins.isNotEmpty && admins.first['id'] != null) {
+          final adminId = admins.first['id'];
+          await supabase
+              .from('admins')
+              .update({'fcm_token': token})
+              .eq('id', adminId)
+              .timeout(const Duration(seconds: 18));
+          _lastRowId = adminId;
+          await _persistTargetMeta(
+            role: 'admin',
+            rowId: adminId,
+            phone: effectivePhone,
+          );
+          debugPrint('FCM synced to admins fallback id=$adminId');
+          return true;
+        }
+      }
+
+      _scheduleRetryTokenSync();
       return false;
     } catch (e) {
       debugPrint('Error syncing FCM token to Supabase ($effectiveRole): $e');
+      _scheduleRetryTokenSync();
       return false;
     }
   }
@@ -846,6 +1049,9 @@ class FcmPushService {
     dynamic rowId,
     String? phone,
   }) async {
+    _pendingSyncTimer?.cancel();
+    _pendingSyncTimer = null;
+    _pendingSyncAttempt = 0;
     _lastRole = null;
     _lastRowId = null;
     _lastPhone = null;
@@ -858,7 +1064,7 @@ class FcmPushService {
     } catch (_) {}
 
     try {
-      final cleanRole = (role ?? '').trim().toLowerCase();
+      final cleanRole = _normalizeRoleName(role ?? '');
       if (cleanRole.isEmpty) return;
 
       final supabase = Supabase.instance.client;
@@ -878,7 +1084,9 @@ class FcmPushService {
         final filterId = int.tryParse(rawId) ?? rawId;
         await supabase
             .from(table)
-            .update({'fcm_token': null}).eq('id', filterId);
+            .update({'fcm_token': null})
+            .eq('id', filterId)
+            .timeout(const Duration(seconds: 15));
         return;
       }
 
@@ -893,7 +1101,11 @@ class FcmPushService {
         }.where((s) => s.isNotEmpty).toList();
         if (candidates.isNotEmpty) {
           final orFilter = candidates.map((c) => 'phone.eq.$c').join(',');
-          await supabase.from(table).update({'fcm_token': null}).or(orFilter);
+          await supabase
+              .from(table)
+              .update({'fcm_token': null})
+              .or(orFilter)
+              .timeout(const Duration(seconds: 15));
         }
       }
     } catch (e) {
@@ -923,7 +1135,8 @@ class FcmPushService {
         'type': cleanEventType,
     };
 
-    for (int attempt = 1; attempt <= 2; attempt++) {
+    // زيادة المهلة وعدد المحاولات لضمان عمل الإرسال على الشبكات المنزلية البطيئة
+    for (int attempt = 1; attempt <= 3; attempt++) {
       try {
         final response = await Supabase.instance.client.functions
             .invoke(
@@ -936,7 +1149,7 @@ class FcmPushService {
                 'data': payloadData,
               },
             )
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 25));
         debugPrint(
           'FCM send-fcm-push response (attempt $attempt, status ${response.status}): ${response.data}',
         );
@@ -946,8 +1159,8 @@ class FcmPushService {
       } catch (e) {
         debugPrint('FCM send-fcm-push error (attempt $attempt): $e');
       }
-      if (attempt < 2) {
-        await Future.delayed(const Duration(seconds: 1));
+      if (attempt < 3) {
+        await Future.delayed(Duration(seconds: attempt * 2));
       }
     }
     return false;
