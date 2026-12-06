@@ -11,10 +11,11 @@ import '../screens/notifications_screen.dart';
 import '../screens/order_tracking_screen.dart';
 import '../screens/courier_screen.dart';
 import '../screens/admin_screen.dart';
+import 'fcm_push_service.dart';
 
 class NotificationService {
   static final FlutterLocalNotificationsPlugin _notificationsPlugin =
-      FlutterLocalNotificationsPlugin();
+      FcmPushService.localNotificationsPlugin;
 
   static bool _isInitialized = false;
   static void Function(Map<String, dynamic> notification)?
@@ -33,15 +34,7 @@ class NotificationService {
   static bool isAdminActive = false;
 
   static const AndroidNotificationChannel _defaultChannel =
-      AndroidNotificationChannel(
-    'fast_high_importance_channel',
-    'تنبيهات تطبيق FAST',
-    description: 'إشعارات الطلبات والمحادثات والتسعير وحالة التوصيل',
-    importance: Importance.max,
-    playSound: true,
-    enableVibration: true,
-    showBadge: true,
-  );
+      kFastHighImportanceChannel;
 
   static String _normalizeRole(String? rawRole) {
     final r = (rawRole ?? '').trim().toLowerCase();
@@ -181,18 +174,33 @@ class NotificationService {
     return 'customer';
   }
 
+  static Future<bool> checkPermissionsStatus() async {
+    try {
+      await _persistActiveContextToPrefs();
+      final fcmPerm = await FcmPushService.hasNotificationPermission();
+      final androidPlugin =
+          _notificationsPlugin.resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      if (androidPlugin != null) {
+        final enabled = await androidPlugin.areNotificationsEnabled();
+        return (enabled ?? true) && fcmPerm;
+      }
+      return fcmPerm;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> requestPermissionAndFetchToken() async {
+    await _persistActiveContextToPrefs();
     if (!_isInitialized) {
       await initialize();
-      return;
     }
-    final androidPlugin =
-        _notificationsPlugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    if (androidPlugin != null) {
-      await androidPlugin.createNotificationChannel(_defaultChannel);
-      await androidPlugin.requestNotificationsPermission();
-    }
+    await FcmPushService.requestPermissionAndSyncToken(
+      role: activeUserRole ?? currentUserRole ?? (isAdminActive ? 'admin' : null),
+      rowId: activeCourierId ?? activeRecipientId,
+      phone: activeUserPhone,
+    );
   }
 
   static Future<void> initialize({
@@ -202,12 +210,18 @@ class NotificationService {
       _onExternalNotification = onExternalNotification;
     }
 
+    await FcmPushService.ensureLocalNotificationsInitialized(
+      onLocalPayloadTap: (raw) {
+        unawaited(_handleNotificationPayloadString(raw));
+      },
+    );
+
     if (_isInitialized) {
       return;
     }
 
     const AndroidInitializationSettings androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
+        AndroidInitializationSettings('@drawable/ic_stat_notification');
 
     const DarwinInitializationSettings darwinSettings =
         DarwinInitializationSettings(
@@ -237,6 +251,7 @@ class NotificationService {
     }
 
     _isInitialized = true;
+    unawaited(FcmPushService.retryPendingTokenSyncIfNeeded());
   }
 
   @pragma('vm:entry-point')
@@ -301,7 +316,8 @@ class NotificationService {
   static bool _isDuplicateKey(String? key) {
     if (key == null || key.trim().isEmpty) return false;
     final cleanKey = key.trim();
-    if (_recentDedupeKeys.contains(cleanKey)) {
+    if (_recentDedupeKeys.contains(cleanKey) ||
+        FcmPushService.isDuplicateKey(cleanKey)) {
       return true;
     }
     _recentDedupeKeys.add(cleanKey);
@@ -434,15 +450,15 @@ class NotificationService {
     }
 
     const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'fast_high_importance_channel',
-      'تنبيهات تطبيق FAST',
-      channelDescription: 'إشعارات الطلبات والمحادثات والتسعير وحالة التوصيل',
+      'fast_delivery_alerts_v2',
+      'إشعارات Fast Delivery',
+      channelDescription: 'قناة إشعارات الطلبات والمحادثات والتقييمات الفورية',
       importance: Importance.max,
       priority: Priority.high,
       playSound: true,
       enableVibration: true,
       showWhen: true,
-      icon: '@mipmap/ic_launcher',
+      icon: '@drawable/ic_stat_notification',
     );
 
     const DarwinNotificationDetails darwinDetails = DarwinNotificationDetails(
