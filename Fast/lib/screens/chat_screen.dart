@@ -151,9 +151,21 @@ class _ChatScreenState extends State<ChatScreen> {
               'admin')
           .trim();
     }
+    final dynamic dynAppState = appState;
+    String? statePhone;
+    try {
+      final rawPhone = dynAppState.userPhone;
+      if (rawPhone != null) statePhone = rawPhone.toString();
+    } catch (_) {
+      try {
+        final rawPhone = dynAppState.phone;
+        if (rawPhone != null) statePhone = rawPhone.toString();
+      } catch (_) {}
+    }
+
     return (NotificationService.activeUserPhone ??
             NotificationService.activeRecipientId ??
-            appState.userPhone ??
+            statePhone ??
             'customer')
         .trim();
   }
