@@ -87,6 +87,7 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
           data['target_id'] ??
           data['courier_id'] ??
           data['customer_id'] ??
+          data['customer_phone'] ??
           '')
       .toString()
       .trim();
@@ -122,7 +123,7 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
       } else if (activePhone.isNotEmpty) {
         activeRole = 'customer';
       } else {
-        return true;
+        return targetId.isEmpty;
       }
     }
 
@@ -135,27 +136,43 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
     }
 
     final targetLower = targetId.toLowerCase();
-    if (targetId.isEmpty ||
-        targetLower == 'all' ||
+    if (targetLower == 'all' ||
         targetLower == 'couriers' ||
         targetLower == 'all_couriers' ||
         targetLower == 'broadcast') {
-      return true;
+      return activeRole == 'courier' || targetLower == 'all' || targetLower == 'broadcast';
     }
 
     if (activeRole == 'customer') {
-      final normTarget = _normalizePhoneDigitsBg(targetId);
-      final normActive = _normalizePhoneDigitsBg(
-        activePhone.isNotEmpty ? activePhone : activeId,
-      );
-      if (normTarget.isNotEmpty && normActive.isNotEmpty) {
-        return normTarget == normActive;
+      if (targetId.isEmpty) {
+        return false;
       }
-      return targetId.toLowerCase() == activeId.toLowerCase() ||
-          targetId == activePhone;
+      final normTarget = _normalizePhoneDigitsBg(targetId);
+      final normActivePhone = _normalizePhoneDigitsBg(activePhone);
+      final normActiveId = _normalizePhoneDigitsBg(activeId);
+
+      if (normTarget.isNotEmpty) {
+        if (normActivePhone.isNotEmpty && normTarget == normActivePhone) {
+          return true;
+        }
+        if (normActiveId.isNotEmpty && normTarget == normActiveId) {
+          return true;
+        }
+      }
+
+      if (activeId.isNotEmpty && targetLower == activeId.toLowerCase()) {
+        return true;
+      }
+      if (activePhone.isNotEmpty && targetLower == activePhone.toLowerCase()) {
+        return true;
+      }
+      return false;
     }
 
     if (activeRole == 'courier') {
+      if (targetId.isEmpty) {
+        return true;
+      }
       final normTarget = _normalizePhoneDigitsBg(targetId);
       final candidateIds = <String>{
         if (activeId.isNotEmpty) activeId.toLowerCase(),
@@ -214,7 +231,7 @@ Future<bool> _shouldDisplayIncomingDataOnDevice(
     }
   } catch (_) {}
 
-  return true;
+  return false;
 }
 
 final Map<String, DateTime> _bgRecentMessageTimestamps = <String, DateTime>{};
@@ -395,7 +412,8 @@ class FcmPushService {
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
-        // يُرجى التأكد من استيراد permission_handler إذا أردت فتح الإعدادات العامة مباشرة
+        final granted = await androidPlugin.requestNotificationsPermission();
+        return granted ?? false;
       }
     } catch (_) {}
     return false;
