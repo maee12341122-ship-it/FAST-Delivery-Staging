@@ -232,7 +232,7 @@ class NotificationService {
 
     const InitializationSettings initSettings = InitializationSettings(
       android: androidSettings,
-      iOS: darwinDetails,
+      iOS: darwinSettings,
     );
 
     await _notificationsPlugin.initialize(
