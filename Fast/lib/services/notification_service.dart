@@ -232,7 +232,7 @@ class NotificationService {
 
     const InitializationSettings initSettings = InitializationSettings(
       android: androidSettings,
-      iOS: darwinSettings,
+      iOS: darwinDetails,
     );
 
     await _notificationsPlugin.initialize(
@@ -571,9 +571,7 @@ class NotificationService {
       final String targetChat =
           (merged['target_chat']?.toString().trim().isNotEmpty == true)
               ? merged['target_chat'].toString().trim()
-              : (effectiveRole == 'courier'
-                  ? 'admin_courier'
-                  : 'unified_order_chat');
+              : 'unified_order_chat';
 
       _pushSafely(
         MaterialPageRoute(
