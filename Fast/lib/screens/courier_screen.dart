@@ -1501,6 +1501,16 @@ class _CourierScreenState extends State<CourierScreen> {
     return appState.getOrderProductsTotal(order);
   }
 
+  double _resolveFixedProductsPriceForRepricing(AppState appState, Map order) {
+    if (_isWassalliServiceOrder(order)) return 0.0;
+    final totalProducts = appState.getOrderProductsTotal(order);
+    final variableProducts =
+        double.tryParse(order['variable_items_price']?.toString() ?? '0') ??
+            0.0;
+    final fixedOnly = totalProducts - variableProducts;
+    return fixedOnly > 0 ? fixedOnly : 0.0;
+  }
+
   void _showCourierReviewsDialog(
     BuildContext context,
     AppState appState,
@@ -2466,7 +2476,8 @@ class _CourierScreenState extends State<CourierScreen> {
                                         order,
                                         orderId,
                                         deliveryFee,
-                                        0.0,
+                                        _resolveFixedProductsPriceForRepricing(
+                                            appState, order),
                                       ),
                               icon: const Icon(Icons.edit, size: 15),
                               label: const Text(
