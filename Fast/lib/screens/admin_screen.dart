@@ -171,8 +171,6 @@ class _AdminScreenState extends State<AdminScreen>
     return _resolveCourierStatus(appState, courier) == 'مشغول';
   }
 
-  /// يتحقق مما إذا كان المندوب قد فعّل حضوره اليوم عبر AppState
-  /// مع التأكد من أن المتجر ضمن أوقات العمل.
   bool _isCourierCheckedInToday(AppState appState, Map courier) {
     final isStoreOpen = appState.isStoreOpen ||
         OrderTimeHelper.isWithinStoreHours(
