@@ -71,7 +71,7 @@ class AdminScreen extends StatefulWidget {
 class _AdminScreenState extends State<AdminScreen>
     with SingleTickerProviderStateMixin {
   int _selectedNavIndex = 0;
-  late TabController _ordersTabController;
+  late final TabController _ordersTabController;
 
   final Map<String, TextEditingController> _feeControllers = {};
   final Map<String, String> _selectedCouriersForOrder = {};
@@ -95,7 +95,7 @@ class _AdminScreenState extends State<AdminScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final appState = Provider.of<AppState>(context, listen: false);
+      final appState = context.read<AppState>();
       if (!_hoursControllersInitialized) {
         _startHourController.text = appState.startHour.toString();
         _endHourController.text = appState.endHour.toString();
@@ -113,7 +113,7 @@ class _AdminScreenState extends State<AdminScreen>
 
   Future<void> _verifyAdminSecurity() async {
     try {
-      final appState = Provider.of<AppState>(context, listen: false);
+      final appState = context.read<AppState>();
       final session = Supabase.instance.client.auth.currentSession;
 
       if (session != null &&
@@ -186,6 +186,14 @@ class _AdminScreenState extends State<AdminScreen>
     super.dispose();
   }
 
+  bool _isStoreCurrentlyOpen(AppState appState) {
+    return appState.isStoreOpen ||
+        OrderTimeHelper.isWithinStoreHours(
+          appState.startHour,
+          appState.endHour,
+        );
+  }
+
   bool _isCourierPricedCategoryOrder(AppState appState, Map order) {
     return appState.orderHasUnpricedItems(order);
   }
@@ -195,12 +203,7 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   String _resolveCourierStatus(AppState appState, Map courier) {
-    final isStoreOpen = appState.isStoreOpen ||
-        OrderTimeHelper.isWithinStoreHours(
-          appState.startHour,
-          appState.endHour,
-        );
-    if (!isStoreOpen) return 'غير مداوم';
+    if (!_isStoreCurrentlyOpen(appState)) return 'غير مداوم';
     return appState.resolveCourierEffectiveStatus(
       Map<String, dynamic>.from(courier),
       appState.orders,
@@ -212,12 +215,7 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   bool _isCourierCheckedInToday(AppState appState, Map courier) {
-    final isStoreOpen = appState.isStoreOpen ||
-        OrderTimeHelper.isWithinStoreHours(
-          appState.startHour,
-          appState.endHour,
-        );
-    if (!isStoreOpen) return false;
+    if (!_isStoreCurrentlyOpen(appState)) return false;
     return appState.isCourierCheckedInToday(Map<String, dynamic>.from(courier));
   }
 
@@ -1172,9 +1170,7 @@ class _AdminScreenState extends State<AdminScreen>
 
           var totalCourierEarnings = 0.0;
           for (final order in courierUnsettledOrders) {
-            totalCourierEarnings +=
-                double.tryParse(order['delivery_fee']?.toString() ?? '0') ??
-                    0.0;
+            totalCourierEarnings += _parseDouble(order['delivery_fee']);
           }
 
           final adminCommission = totalCourierEarnings * 0.20;
@@ -1487,6 +1483,8 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   Widget _buildSettingsTab(AppState appState) {
+    final bool isOpenNow = _isStoreCurrentlyOpen(appState);
+
     return Padding(
       padding: const EdgeInsets.all(16.0),
       child: ListView(
@@ -1563,21 +1561,15 @@ class _AdminScreenState extends State<AdminScreen>
                 Row(
                   children: [
                     Icon(
-                      OrderTimeHelper.isWithinStoreHours(
-                              appState.startHour, appState.endHour)
-                          ? Icons.check_circle
-                          : Icons.schedule,
+                      isOpenNow ? Icons.check_circle : Icons.schedule,
                       size: 16,
-                      color: OrderTimeHelper.isWithinStoreHours(
-                              appState.startHour, appState.endHour)
-                          ? Colors.greenAccent
-                          : Colors.orangeAccent,
+                      color:
+                          isOpenNow ? Colors.greenAccent : Colors.orangeAccent,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        OrderTimeHelper.isWithinStoreHours(
-                                appState.startHour, appState.endHour)
+                        isOpenNow
                             ? 'الحالة الآن: التطبيق مفتوح لاستقبال الطلبات'
                             : 'الحالة الآن: التطبيق خارج أوقات العمل',
                         style: const TextStyle(
@@ -1657,12 +1649,77 @@ class _AdminScreenState extends State<AdminScreen>
     );
   }
 
+  void _showNotificationsDialog(BuildContext context, AppState appState) {
+    showDialog(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: const Row(
+            children: [
+              Icon(Icons.notifications, color: Colors.amber),
+              SizedBox(width: 8),
+              Text('إشعارات النظام الفورية 🛎️',
+                  style: TextStyle(color: Colors.amber, fontSize: 16)),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 350,
+            child: appState.notifications.isEmpty
+                ? const Center(
+                    child: Text('لا توجد إشعارات جديدة حالياً 📭',
+                        style: TextStyle(color: Colors.grey)))
+                : ListView.builder(
+                    itemCount: appState.notifications.length,
+                    itemBuilder: (_, idx) {
+                      final notif = appState.notifications[idx];
+                      return Card(
+                        color: const Color(0xFF121212),
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        child: ListTile(
+                          title: Text(notif['title']?.toString() ?? '',
+                              style: const TextStyle(
+                                  color: Colors.amber,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13)),
+                          subtitle: Text(notif['body']?.toString() ?? '',
+                              style: const TextStyle(
+                                  color: Colors.white70, fontSize: 12)),
+                          trailing: const Icon(Icons.arrow_forward_ios,
+                              color: Colors.amber, size: 14),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _handleAdminNotificationTap(context, notif);
+                          },
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إغلاق', style: TextStyle(color: Colors.grey)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppState>();
 
     final totalCompletedOrdersCount =
         appState.orders.where((o) => o['status'] == 'delivered').length;
+    final urgentOrdersCount = appState.orders
+        .where((o) =>
+            o['status'] == 'waitingForPricing' ||
+            o['status'] == 'rejectedByCourier')
+        .length;
 
     final adminPages = <Widget>[
       _buildOrdersManagementWithTabs(appState),
@@ -1692,81 +1749,9 @@ class _AdminScreenState extends State<AdminScreen>
                   icon: const Icon(Icons.notifications_active,
                       color: Colors.amber, size: 24),
                   tooltip: 'سجل الإشعارات والطلبات الجديدة',
-                  onPressed: () {
-                    showDialog(
-                      context: context,
-                      builder: (ctx) => Directionality(
-                        textDirection: TextDirection.rtl,
-                        child: AlertDialog(
-                          backgroundColor: const Color(0xFF1E1E1E),
-                          title: const Row(
-                            children: [
-                              Icon(Icons.notifications, color: Colors.amber),
-                              SizedBox(width: 8),
-                              Text('إشعارات النظام الفورية 🛎️',
-                                  style: TextStyle(
-                                      color: Colors.amber, fontSize: 16)),
-                            ],
-                          ),
-                          content: SizedBox(
-                            width: double.maxFinite,
-                            height: 350,
-                            child: appState.notifications.isEmpty
-                                ? const Center(
-                                    child: Text(
-                                        'لا توجد إشعارات جديدة حالياً 📭',
-                                        style: TextStyle(color: Colors.grey)))
-                                : ListView.builder(
-                                    itemCount: appState.notifications.length,
-                                    itemBuilder: (_, idx) {
-                                      final notif = appState.notifications[idx];
-                                      return Card(
-                                        color: const Color(0xFF121212),
-                                        margin: const EdgeInsets.symmetric(
-                                            vertical: 4),
-                                        child: ListTile(
-                                          title: Text(
-                                              notif['title']?.toString() ?? '',
-                                              style: const TextStyle(
-                                                  color: Colors.amber,
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 13)),
-                                          subtitle: Text(
-                                              notif['body']?.toString() ?? '',
-                                              style: const TextStyle(
-                                                  color: Colors.white70,
-                                                  fontSize: 12)),
-                                          trailing: const Icon(
-                                              Icons.arrow_forward_ios,
-                                              color: Colors.amber,
-                                              size: 14),
-                                          onTap: () {
-                                            Navigator.pop(ctx);
-                                            _handleAdminNotificationTap(
-                                                context, notif);
-                                          },
-                                        ),
-                                      );
-                                    },
-                                  ),
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(ctx),
-                              child: const Text('إغلاق',
-                                  style: TextStyle(color: Colors.grey)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+                  onPressed: () => _showNotificationsDialog(context, appState),
                 ),
-                if (appState.orders
-                    .where((o) =>
-                        o['status'] == 'waitingForPricing' ||
-                        o['status'] == 'rejectedByCourier')
-                    .isNotEmpty)
+                if (urgentOrdersCount > 0)
                   Positioned(
                     top: 8,
                     right: 8,
@@ -1777,7 +1762,7 @@ class _AdminScreenState extends State<AdminScreen>
                       constraints:
                           const BoxConstraints(minWidth: 18, minHeight: 18),
                       child: Text(
-                        '${appState.orders.where((o) => o['status'] == 'waitingForPricing' || o['status'] == 'rejectedByCourier').length}',
+                        '$urgentOrdersCount',
                         style: const TextStyle(
                             color: Colors.white,
                             fontSize: 10,
@@ -1897,7 +1882,7 @@ class _AdminScreenState extends State<AdminScreen>
           onTap: (index) {
             setState(() => _selectedNavIndex = index);
             if (index == 2) {
-              final st = Provider.of<AppState>(context, listen: false);
+              final st = context.read<AppState>();
               st.listenToCouriersRealtime();
               unawaited(st.fetchCouriersFromSupabase());
             }
