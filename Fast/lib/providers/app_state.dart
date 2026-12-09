@@ -7326,19 +7326,20 @@ class AppState extends ChangeNotifier {
   void markNotificationAsRead(String id) {
     final index = notifications.indexWhere((n) => n['id'].toString() == id);
     if (index >= 0) {
+      final dbId = notifications[index]['db_id']?.toString() ?? '';
       notifications[index]['is_read'] = true;
-      final dbId = notifications[index]['db_id']?.toString() ?? id;
       unawaited(_persistNotificationsForCurrentRole());
       _safeNotifyListeners();
 
-      final parsedDbId = int.tryParse(dbId);
-      if (parsedDbId != null) {
+      final targetDbId = dbId.isNotEmpty ? dbId : id;
+      final parsedId = int.tryParse(targetDbId);
+      if (parsedId != null) {
         unawaited(() async {
           try {
             await supabase
                 .from('notifications')
                 .update({'is_read': true})
-                .eq('id', parsedDbId)
+                .eq('id', parsedId)
                 .timeout(_fastNetworkTimeout);
           } catch (_) {}
         }());
@@ -7347,51 +7348,72 @@ class AppState extends ChangeNotifier {
   }
 
   void markAllNotificationsAsRead() {
-    final dbIds = <int>[];
     for (final n in notifications) {
       n['is_read'] = true;
-      final parsed =
-          int.tryParse((n['db_id'] ?? n['id'] ?? '').toString().trim());
-      if (parsed != null) dbIds.add(parsed);
     }
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
 
-    if (dbIds.isNotEmpty) {
+    final role = _currentRecipientRole();
+    final recId = _currentRecipientId();
+    if (recId.isNotEmpty) {
       unawaited(() async {
         try {
           await supabase
               .from('notifications')
               .update({'is_read': true})
-              .inFilter('id', dbIds)
+              .eq('recipient_role', role)
+              .eq('recipient_id', recId)
               .timeout(_fastNetworkTimeout);
         } catch (_) {}
       }());
     }
   }
 
-  List<Map<String, dynamic>> get activeOrders => orders
-      .where((o) =>
-          o['status'] != 'delivered' &&
-          o['status'] != 'cancelled' &&
-          o['status'] != 'cancelledByCustomer')
-      .toList();
+  void clearNotifications() {
+    notifications.clear();
+    unawaited(_persistNotificationsForCurrentRole());
+    _safeNotifyListeners();
+  }
 
   List<Map<String, dynamic>> get customerOrders {
-    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-    if (myPhone.isEmpty) return [];
+    final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (phone.isEmpty) return [];
     return orders.where((o) {
       final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
-      return orderPhone == myPhone;
+      return orderPhone == phone;
     }).toList();
   }
 
-  List<Map<String, dynamic>> get activeCustomerOrders => customerOrders
-      .where((o) =>
-          o['status'] != 'delivered' &&
-          o['status'] != 'cancelled' &&
-          o['status'] != 'cancelledByCustomer')
-      .toList();
+  List<Map<String, dynamic>> get courierOrders {
+    if (currentCourier == null) return [];
+    final myName =
+        (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+
+    return orders.where((o) {
+      final status = (o['status'] ?? '').toString().trim();
+      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final assignedId = (o['courier_id'] ?? '').toString().trim().toLowerCase();
+
+      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
+          (myId.isNotEmpty && assignedId == myId);
+      if (matchesMe) return true;
+
+      if ((status == 'approvedByCustomer' ||
+              status == 'waitingCourierApproval' ||
+              status == 'waiting_courier_approval') &&
+          assignedName.isEmpty &&
+          assignedId.isEmpty) {
+        return true;
+      }
+
+      return false;
+    }).toList();
+  }
 }
 
 class _UserMock {
