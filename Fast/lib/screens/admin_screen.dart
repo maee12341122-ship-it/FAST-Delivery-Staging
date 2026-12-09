@@ -11,6 +11,30 @@ import 'admin/admin_products_screen.dart';
 import 'admin/admin_reports_screen.dart';
 import 'home_screen.dart';
 
+class _AdminOrderLineItem {
+  final String name;
+  final String quantityText;
+  final String priceText;
+
+  const _AdminOrderLineItem({
+    required this.name,
+    required this.quantityText,
+    required this.priceText,
+  });
+}
+
+class _AdminOrderSectionGroup {
+  final String sectionTitle;
+  final String sectionKind;
+  final List<_AdminOrderLineItem> items;
+
+  const _AdminOrderSectionGroup({
+    required this.sectionTitle,
+    required this.sectionKind,
+    required this.items,
+  });
+}
+
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
   final cleanId = (rawOrderId ?? '').toString().trim();
   if (cleanId.isEmpty) return 'طلب';
@@ -181,22 +205,295 @@ class _AdminScreenState extends State<AdminScreen>
     return appState.isCourierCheckedInToday(Map<String, dynamic>.from(courier));
   }
 
-  String _formatOrderItemsSummary(Map order) {
+  String _cleanOrderAddress(Map order) {
+    final rawAddr = order['address']?.toString().trim() ?? '';
+    if (rawAddr.isEmpty) return 'غير محدد';
+    final cleaned = rawAddr
+        .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+        .replaceAll(
+            RegExp(r'\(\s*[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?\s*\)'),
+            '')
+        .replaceAll(RegExp(r'\s+-\s*$'), '')
+        .trim();
+    return cleaned.isNotEmpty ? cleaned : 'غير محدد';
+  }
+
+  String _classifySectionKind(String rawSectionTitle) {
+    final lower = rawSectionTitle.toLowerCase();
+    if (lower.contains('حلو') ||
+        lower.contains('كيك') ||
+        lower.contains('معجن') ||
+        lower.contains('sweet')) {
+      return 'sweets';
+    }
+    if (lower.contains('مطعم') ||
+        lower.contains('مشاو') ||
+        lower.contains('بروست') ||
+        lower.contains('وجب') ||
+        lower.contains('restaurant')) {
+      return 'restaurant';
+    }
+    return 'store';
+  }
+
+  IconData _sectionIcon(String kind) {
+    switch (kind) {
+      case 'sweets':
+        return Icons.cake_rounded;
+      case 'restaurant':
+        return Icons.restaurant_rounded;
+      default:
+        return Icons.storefront_rounded;
+    }
+  }
+
+  List<_AdminOrderSectionGroup> _parseOrderSections(Map order) {
     final raw = (order['items_description'] ??
             order['items_desc'] ??
             order['itemsDesc'] ??
             '')
         .toString()
         .trim();
-    if (raw.isEmpty) return 'بدون وصف';
-    if (raw.contains(' / ')) {
-      return raw
-          .split(' / ')
-          .map((part) => part.trim())
-          .where((part) => part.isNotEmpty)
-          .join('\n• ');
+    if (raw.isEmpty) return const [];
+
+    final String primaryPart = raw.split(' — ').first.trim();
+    final List<String> tokens = primaryPart
+        .split(RegExp(r'\s*/\s*|\n+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    final Map<String, List<_AdminOrderLineItem>> grouped = {};
+    final Map<String, String> kindsBySection = {};
+    final List<String> sectionOrder = [];
+
+    for (var token in tokens) {
+      String sectionName = 'الأصناف المطلوبة';
+
+      final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
+      if (bracketMatch != null) {
+        final inside = (bracketMatch.group(1) ?? '').trim();
+        if (inside.isNotEmpty && inside != 'طلب خاص') {
+          sectionName = inside;
+        }
+        token = token.replaceAll(RegExp(r'\[[^\]]+\]\s*'), '').trim();
+      } else {
+        final storeMatch = RegExp(
+          r'^(مطعم\s+[^:\-–—(]+|قسم\s+[^:\-–—(]+|حلويات\s+[^:\-–—(]+)\s*[:\-–—]\s*(.+)$',
+        ).firstMatch(token);
+        if (storeMatch != null) {
+          sectionName = (storeMatch.group(1) ?? sectionName).trim();
+          token = (storeMatch.group(2) ?? token).trim();
+        }
+      }
+
+      if (token.isEmpty) continue;
+
+      String qtyText = '1';
+      String working = token;
+
+      final xMatch = RegExp(
+        r'(?:\(|×|x|X)\s*(\d+(?:\.\d+)?)\s*\)?',
+      ).firstMatch(working);
+      if (xMatch != null) {
+        qtyText = (xMatch.group(1) ?? '1').trim();
+        working = working
+            .replaceAll(
+              RegExp(r'\s*(?:\(|×|x|X)\s*\d+(?:\.\d+)?\s*\)?'),
+              ' ',
+            )
+            .trim();
+      } else {
+        final leadQtyMatch = RegExp(r'^(\d+(?:\.\d+)?)\s*[-–—]\s*(.+)$')
+            .firstMatch(working);
+        if (leadQtyMatch != null) {
+          qtyText = (leadQtyMatch.group(1) ?? '1').trim();
+          working = (leadQtyMatch.group(2) ?? working).trim();
+        }
+      }
+
+      String priceText = '';
+      final isVariable = working.contains('يحدد') ||
+          working.contains('متغير') ||
+          raw.contains('السعر يحدد لاحقاً من المندوب');
+
+      final priceMatch = RegExp(
+        r'\(\s*([0-9][0-9,\.]*\s*(?:ر\.ي|ريال)?)\s*\)',
+      ).allMatches(working).toList();
+      if (priceMatch.isNotEmpty) {
+        final lastPrice = priceMatch.last;
+        priceText = (lastPrice.group(1) ?? '').trim();
+        working =
+            working.replaceRange(lastPrice.start, lastPrice.end, '').trim();
+      }
+
+      working = working
+          .replaceAll(
+              RegExp(
+                  r'\(?\s*(?:السعر\s*)?يحدده?\s*(?:لاحقاً\s*)?(?:من\s*)?المندوب\s*\)?'),
+              '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(RegExp(r'^[-–—/,\s]+|[-–—/,\s]+$'), '')
+          .trim();
+
+      if (working.isEmpty) continue;
+
+      if (priceText.isEmpty && isVariable) {
+        priceText = 'يحدده المندوب';
+      }
+
+      if (!grouped.containsKey(sectionName)) {
+        grouped[sectionName] = [];
+        kindsBySection[sectionName] = _classifySectionKind(sectionName);
+        sectionOrder.add(sectionName);
+      }
+
+      grouped[sectionName]!.add(
+        _AdminOrderLineItem(
+          name: working,
+          quantityText: qtyText,
+          priceText: priceText,
+        ),
+      );
     }
-    return raw;
+
+    return sectionOrder
+        .map(
+          (sec) => _AdminOrderSectionGroup(
+            sectionTitle: sec,
+            sectionKind: kindsBySection[sec] ?? 'store',
+            items: grouped[sec] ?? const [],
+          ),
+        )
+        .where((g) => g.items.isNotEmpty)
+        .toList();
+  }
+
+  Widget _buildStructuredAdminItemsView(Map order) {
+    final sections = _parseOrderSections(order);
+    if (sections.isEmpty) {
+      return const Text(
+        'بدون وصف',
+        style: TextStyle(color: Colors.amberAccent, fontSize: 12),
+      );
+    }
+
+    int serial = 1;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '🛒 تفاصيل الطلب:',
+          style: TextStyle(
+              color: Colors.amberAccent,
+              fontSize: 12,
+              fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        ...sections.map((group) {
+          final accent = group.sectionKind == 'restaurant'
+              ? Colors.orangeAccent
+              : (group.sectionKind == 'sweets'
+                  ? Colors.pinkAccent
+                  : Colors.amber);
+          return Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: accent.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(_sectionIcon(group.sectionKind),
+                        color: accent, size: 15),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        group.sectionTitle,
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${group.items.length} صنف',
+                      style: TextStyle(color: accent, fontSize: 10.5),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ...group.items.map((item) {
+                  final idx = serial++;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 20,
+                          height: 20,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '$idx',
+                            style: const TextStyle(
+                              color: Colors.amber,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            item.name,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'الكمية: ${item.quantityText}',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if (item.priceText.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            item.priceText,
+                            style: TextStyle(
+                              color: item.priceText.contains('مندوب')
+                                  ? Colors.orangeAccent
+                                  : Colors.greenAccent,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          );
+        }),
+      ],
+    );
   }
 
   void _openAdminChatPicker(BuildContext context, String orderId) {
@@ -1864,7 +2161,7 @@ class _AdminScreenState extends State<AdminScreen>
 
           final assignedCourierDisplay =
               (order['assigned_courier'] ?? '').toString().trim();
-          final formattedItemsSummary = _formatOrderItemsSummary(order);
+          final cleanAddressDisplay = _cleanOrderAddress(order);
 
           return Card(
             color: const Color(0xFF1E1E1E),
@@ -2122,7 +2419,7 @@ class _AdminScreenState extends State<AdminScreen>
                             fontWeight: FontWeight.bold,
                             fontSize: 13)),
                     const SizedBox(height: 6),
-                    Text('📍 العنوان: ${order['address'] ?? ''}',
+                    Text('📍 العنوان: $cleanAddressDisplay',
                         style: const TextStyle(
                             color: Colors.white70, fontSize: 12)),
                     if (assignedCourierDisplay.isNotEmpty) ...[
@@ -2134,10 +2431,7 @@ class _AdminScreenState extends State<AdminScreen>
                               fontWeight: FontWeight.bold)),
                     ],
                     const SizedBox(height: 6),
-                    Text(
-                        '🛒 تفاصيل الطلب:\n$formattedItemsSummary',
-                        style: const TextStyle(
-                            color: Colors.amberAccent, fontSize: 12)),
+                    _buildStructuredAdminItemsView(order),
                     const SizedBox(height: 6),
                     Text(
                         '🕒 وقت الطلب: ${OrderTimeHelper.formatDateTime(order['created_at'])}',
