@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 
 /// مراحل حالة الطلب للعميل
 enum CustomerOrderStage {
-  pending,    // بانتظار قبول الطلب أو التسعير
-  preparing,  // جاري التجهيز / الاستلام
-  onTheWay,   // المندوب في الطريق إليك
-  delivered,  // تم التسليم بنجاح
-  cancelled,  // ملغي
+  pending, // بانتظار قبول الطلب أو التسعير
+  preparing, // جاري التجهيز / الاستلام
+  onTheWay, // المندوب في الطريق إليك
+  delivered, // تم التسليم بنجاح
+  cancelled, // ملغي
 }
 
 CustomerOrderStage parseCustomerOrderStage(String? rawStatus) {
@@ -75,7 +75,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
       case CustomerOrderStage.onTheWay:
         return 0.74;
       case CustomerOrderStage.delivered:
-        return 0.56;
+        return 1.0;
       case CustomerOrderStage.cancelled:
         return 0.0;
     }
@@ -151,6 +151,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
     final isCancelled = stage == CustomerOrderStage.cancelled;
     final accentColor =
         isCancelled ? const Color(0xFFEF5350) : const Color(0xFFFFC107);
+    final canRate = isDelivered && !isRated && onSubmitRating != null;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -161,12 +162,12 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
           color: const Color(0xFF181818),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: accentColor.withOpacity(0.55),
+            color: accentColor.withValues(alpha: 0.55),
             width: 1.3,
           ),
           boxShadow: [
             BoxShadow(
-              color: accentColor.withOpacity(0.10),
+              color: accentColor.withValues(alpha: 0.10),
               blurRadius: 16,
               spreadRadius: 1,
             ),
@@ -240,7 +241,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                           if (!isCancelled)
                             Positioned(
                               left: curvePoint.dx - 24,
-                              top: curvePoint.dy + 12,
+                              top: curvePoint.dy - 24,
                               child: Container(
                                 width: 48,
                                 height: 48,
@@ -249,7 +250,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                                   shape: BoxShape.circle,
                                   boxShadow: [
                                     BoxShadow(
-                                      color: accentColor.withOpacity(0.65),
+                                      color: accentColor.withValues(alpha: 0.65),
                                       blurRadius: 22,
                                       spreadRadius: 4,
                                     ),
@@ -273,9 +274,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
             Material(
               color: Colors.transparent,
               child: InkWell(
-                onTap: (isDelivered && !isRated && onSubmitRating != null)
-                    ? () => _openRatingSheet(context)
-                    : null,
+                onTap: canRate ? () => _openRatingSheet(context) : null,
                 borderRadius: BorderRadius.circular(12),
                 child: Container(
                   padding:
@@ -283,9 +282,9 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: const Color(0xFF282828),
                     borderRadius: BorderRadius.circular(12),
-                    border: (isDelivered && !isRated && onSubmitRating != null)
+                    border: canRate
                         ? Border.all(
-                            color: accentColor.withOpacity(0.55),
+                            color: accentColor.withValues(alpha: 0.55),
                             width: 1.1,
                           )
                         : null,
@@ -298,7 +297,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                           _encouragementText(stage, status),
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: (isDelivered && !isRated)
+                            color: canRate
                                 ? const Color(0xFFE6E6E6)
                                 : Colors.grey.shade400,
                             fontSize: 13.5,
@@ -306,9 +305,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (isDelivered &&
-                          !isRated &&
-                          onSubmitRating != null) ...[
+                      if (canRate) ...[
                         const SizedBox(width: 8),
                         Icon(
                           Icons.star_rounded,
@@ -383,7 +380,7 @@ class _GlowingCurvedPathPainter extends CustomPainter {
       );
 
     final glowPaint = Paint()
-      ..color = color.withOpacity(0.42)
+      ..color = color.withValues(alpha: 0.42)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 12.0
       ..strokeCap = StrokeCap.round
@@ -527,7 +524,7 @@ class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
                 return FilterChip(
                   label: Text(tag),
                   selected: selected,
-                  selectedColor: gold.withOpacity(0.22),
+                  selectedColor: gold.withValues(alpha: 0.22),
                   checkmarkColor: gold,
                   backgroundColor: const Color(0xFF262626),
                   labelStyle: TextStyle(
