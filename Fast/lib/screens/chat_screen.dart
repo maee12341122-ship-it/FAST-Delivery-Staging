@@ -107,6 +107,56 @@ class _ChatScreenState extends State<ChatScreen> {
 
   dynamic get _parsedOrderId => int.tryParse(_cleanOrderId) ?? _cleanOrderId;
 
+  bool get _isPrivilegedUser {
+    final role = _normalizeRole(widget.userRole);
+    return role == 'admin' || role == 'courier';
+  }
+
+  String get _displayOrderCode {
+    final cleanId = _cleanOrderId;
+    if (cleanId.isEmpty) return '';
+    if (_isPrivilegedUser) return '#$cleanId';
+
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    int hash = 2166136261;
+    for (final codeUnit in cleanId.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+
+    final buf = StringBuffer();
+    int current = hash;
+    for (int i = 0; i < 4; i++) {
+      buf.write(chars[current % chars.length]);
+      current ~/= chars.length;
+      if (current == 0) current = hash + (i + 1) * 31;
+    }
+    return '#${buf.toString()}';
+  }
+
+  String _formatOrderCodeForRole(String targetRole) {
+    final cleanId = _cleanOrderId;
+    if (cleanId.isEmpty) return '';
+    final normalized = _normalizeRole(targetRole);
+    if (normalized == 'admin' || normalized == 'courier') {
+      return '#$cleanId';
+    }
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    int hash = 2166136261;
+    for (final codeUnit in cleanId.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    final buf = StringBuffer();
+    int current = hash;
+    for (int i = 0; i < 4; i++) {
+      buf.write(chars[current % chars.length]);
+      current ~/= chars.length;
+      if (current == 0) current = hash + (i + 1) * 31;
+    }
+    return '#${buf.toString()}';
+  }
+
   String get _effectiveTargetChat => widget.targetChat.trim().isNotEmpty
       ? widget.targetChat.trim()
       : 'unified_order_chat';
@@ -188,7 +238,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final senderRole = _normalizeRole(widget.userRole);
     final senderLabel = _getSenderDisplayName(senderRole);
     final preview = _buildNotificationPreview(rawMessagePayload);
-    final title = 'رسالة جديدة من $senderLabel • طلب #$_cleanOrderId';
+    final customerTitle =
+        'رسالة جديدة من $senderLabel • طلب ${_formatOrderCodeForRole('customer')}';
+    final privilegedTitle =
+        'رسالة جديدة من $senderLabel • طلب ${_formatOrderCodeForRole('admin')}';
     final client = Supabase.instance.client;
 
     try {
@@ -217,7 +270,7 @@ class _ChatScreenState extends State<ChatScreen> {
           await client.from('notifications').insert({
             'recipient_role': 'customer',
             'recipient_id': customerNormPhone,
-            'title': title,
+            'title': customerTitle,
             'body': preview,
             'order_id': _cleanOrderId,
             'chat_id': _cleanOrderId,
@@ -257,7 +310,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (tokens.isNotEmpty) {
             await FcmPushService.sendPushToTokens(
               tokens: tokens,
-              title: title,
+              title: customerTitle,
               body: preview,
               eventType: 'chat_message',
               data: {
@@ -287,7 +340,7 @@ class _ChatScreenState extends State<ChatScreen> {
           await client.from('notifications').insert({
             'recipient_role': 'courier',
             'recipient_id': targetCourierRecipient,
-            'title': title,
+            'title': privilegedTitle,
             'body': preview,
             'order_id': _cleanOrderId,
             'chat_id': _cleanOrderId,
@@ -330,7 +383,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (tokens.isNotEmpty) {
               await FcmPushService.sendPushToTokens(
                 tokens: tokens,
-                title: title,
+                title: privilegedTitle,
                 body: preview,
                 eventType: 'chat_message',
                 data: {
@@ -356,7 +409,7 @@ class _ChatScreenState extends State<ChatScreen> {
           await client.from('notifications').insert({
             'recipient_role': 'admin',
             'recipient_id': 'all',
-            'title': title,
+            'title': privilegedTitle,
             'body': preview,
             'order_id': _cleanOrderId,
             'chat_id': _cleanOrderId,
@@ -387,7 +440,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (tokens.isNotEmpty) {
             await FcmPushService.sendPushToTokens(
               tokens: tokens,
-              title: title,
+              title: privilegedTitle,
               body: preview,
               eventType: 'chat_message',
               data: {
@@ -793,7 +846,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   String _buildChatTitle() {
-    return 'محادثة الطلب الموحدة • طلب #$_cleanOrderId';
+    final code = _displayOrderCode;
+    return code.isNotEmpty
+        ? 'محادثة الطلب الموحدة • طلب $code'
+        : 'محادثة الطلب الموحدة';
   }
 
   Color _getSenderBadgeColor(String senderType) {
@@ -1872,6 +1928,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final itemsText =
         (order['items_description'] ?? order['items_desc'] ?? '').toString();
     final addressText = (order['address'] ?? '').toString();
+    final code = _displayOrderCode;
 
     return Container(
       width: double.infinity,
@@ -1891,7 +1948,7 @@ class _ChatScreenState extends State<ChatScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'طلب #$_cleanOrderId${statusLabel.isNotEmpty ? ' • $statusLabel' : ''}',
+                  'طلب $code${statusLabel.isNotEmpty ? ' • $statusLabel' : ''}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
