@@ -391,12 +391,6 @@ void main() async {
     debugPrint('⚠️ خطأ في تهيئة إشعارات FCM: $e');
   }
 
-  unawaited(FcmPushService.requestPermissionSafe());
-
-  Future.delayed(const Duration(milliseconds: 800), () {
-    unawaited(appState.syncFcmTokenForCurrentUsers());
-  });
-
   runApp(
     MultiProvider(
       providers: [
@@ -408,6 +402,13 @@ void main() async {
       ),
     ),
   );
+
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(FcmPushService.requestPermissionSafe());
+    Future.delayed(const Duration(milliseconds: 900), () {
+      unawaited(appState.syncFcmTokenForCurrentUsers());
+    });
+  });
 }
 
 String? _extractOrderIdFromNotification(String title, String body) {
@@ -441,7 +442,7 @@ class _FastAppState extends State<FastApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _connectionWatchdogTimer = Timer.periodic(
-      const Duration(seconds: 25),
+      const Duration(minutes: 2),
       (_) => _keepRealtimeAndTokensAlive(widget.appState),
     );
   }
@@ -462,40 +463,43 @@ class _FastAppState extends State<FastApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
-
-    return MaterialApp(
-      title: 'Fast',
-      debugShowCheckedModeBanner: false,
-      navigatorKey: navigatorKey,
-      themeMode: appState.isDarkMode ? ThemeMode.dark : ThemeMode.light,
-      theme: ThemeData(
-        brightness: Brightness.light,
-        scaffoldBackgroundColor: Colors.grey[100],
-        primaryColor: Colors.amber,
-        colorScheme: const ColorScheme.light(
-          primary: Colors.amber,
-          secondary: Colors.amber,
-          surface: Colors.white,
-        ),
-      ),
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF121212),
-        primaryColor: Colors.amber,
-        colorScheme: const ColorScheme.dark(
-          primary: Colors.amber,
-          secondary: Colors.amber,
-          surface: Color(0xFF1E1E1E),
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF1E1E1E),
-          foregroundColor: Colors.amber,
-        ),
-      ),
-      home: widget.hasSeenOnboarding
-          ? const SplashScreen()
-          : const OnboardingScreen(),
+    return Selector<AppState, bool>(
+      selector: (_, state) => state.isDarkMode,
+      builder: (context, isDarkMode, _) {
+        return MaterialApp(
+          title: 'Fast',
+          debugShowCheckedModeBanner: false,
+          navigatorKey: navigatorKey,
+          themeMode: isDarkMode ? ThemeMode.dark : ThemeMode.light,
+          theme: ThemeData(
+            brightness: Brightness.light,
+            scaffoldBackgroundColor: Colors.grey[100],
+            primaryColor: Colors.amber,
+            colorScheme: const ColorScheme.light(
+              primary: Colors.amber,
+              secondary: Colors.amber,
+              surface: Colors.white,
+            ),
+          ),
+          darkTheme: ThemeData(
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: const Color(0xFF121212),
+            primaryColor: Colors.amber,
+            colorScheme: const ColorScheme.dark(
+              primary: Colors.amber,
+              secondary: Colors.amber,
+              surface: Color(0xFF1E1E1E),
+            ),
+            appBarTheme: const AppBarTheme(
+              backgroundColor: Color(0xFF1E1E1E),
+              foregroundColor: Colors.amber,
+            ),
+          ),
+          home: widget.hasSeenOnboarding
+              ? const SplashScreen()
+              : const OnboardingScreen(),
+        );
+      },
     );
   }
 }
