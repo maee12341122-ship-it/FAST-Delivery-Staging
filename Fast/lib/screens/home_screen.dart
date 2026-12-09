@@ -553,6 +553,112 @@ class _HomeScreenState extends State<HomeScreen>
     return trimmed;
   }
 
+  /// استخراج تفاصيل المنتجات/الأصناف بشكل منظم ومرتب دون لخبطة أو ضياع لأي حقل
+  String extractOrderItemsDetails(Map<dynamic, dynamic> order) {
+    final rawCandidates = [
+      order['items_desc'],
+      order['items_description'],
+      order['items'],
+      order['order_items'],
+      order['details'],
+      order['notes'],
+    ];
+
+    for (final candidate in rawCandidates) {
+      if (candidate == null) continue;
+      if (candidate is List) {
+        final formattedList = candidate
+            .map((e) {
+              if (e is Map) {
+                final name = (e['name'] ?? e['title'] ?? e['item_name'] ?? '')
+                    .toString()
+                    .trim();
+                final qty = (e['quantity'] ?? e['qty'] ?? '').toString().trim();
+                final note =
+                    (e['notes'] ?? e['details'] ?? e['description'] ?? '')
+                        .toString()
+                        .trim();
+                final parts = <String>[
+                  if (name.isNotEmpty) name,
+                  if (qty.isNotEmpty) '(x$qty)',
+                  if (note.isNotEmpty) '— $note',
+                ];
+                return parts.join(' ').trim();
+              }
+              return e.toString().trim();
+            })
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (formattedList.isNotEmpty) {
+          return _normalizeItemsText(formattedList.join('\n'));
+        }
+      } else {
+        final str = candidate.toString().trim();
+        if (str.isNotEmpty && str.toLowerCase() != 'null') {
+          return _normalizeItemsText(str);
+        }
+      }
+    }
+
+    return 'لا توجد تفاصيل مسجلة للمنتجات';
+  }
+
+  String _normalizeItemsText(String raw) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'\s*\|\s*'), '\n• ')
+        .replaceAll(RegExp(r'\s*,\s*(?=(?:\d+\s*-|\[|طلب|صنف))'), '\n• ')
+        .trim();
+    return cleaned.isEmpty ? 'لا توجد تفاصيل مسجلة للمنتجات' : cleaned;
+  }
+
+  double _parseDoubleSafe(dynamic val, {double fallback = 0.0}) {
+    if (val == null) return fallback;
+    if (val is num) return val.isFinite ? val.toDouble() : fallback;
+    final cleaned = val
+        .toString()
+        .replaceAll(RegExp(r'[^0-9.\-]'), '')
+        .trim();
+    if (cleaned.isEmpty) return fallback;
+    final parsed = double.tryParse(cleaned);
+    return (parsed != null && parsed.isFinite) ? parsed : fallback;
+  }
+
+  Map<String, double> extractOrderFinancials(Map<dynamic, dynamic> order) {
+    final double deliveryFee =
+        _parseDoubleSafe(order['delivery_fee'] ?? order['deliveryFee'],
+            fallback: 0.0);
+
+    final dynamic rawExplicitProducts = order['products_total'] ??
+        order['products_price'] ??
+        order['items_price'] ??
+        order['subtotal'];
+
+    final double totalPriceField =
+        _parseDoubleSafe(order['total_price'] ?? order['totalPrice'],
+            fallback: 0.0);
+
+    final double productsPrice = rawExplicitProducts != null &&
+            rawExplicitProducts.toString().trim().isNotEmpty
+        ? _parseDoubleSafe(rawExplicitProducts, fallback: 0.0)
+        : ((deliveryFee > 0 && totalPriceField >= deliveryFee)
+            ? (totalPriceField - deliveryFee)
+            : totalPriceField);
+
+    final double dbTotalAmount = _parseDoubleSafe(
+      order['total_amount'] ?? order['total'] ?? order['grand_total'],
+      fallback: 0.0,
+    );
+
+    final double grandTotal =
+        dbTotalAmount > 0 ? dbTotalAmount : (productsPrice + deliveryFee);
+
+    return {
+      'productsPrice': productsPrice,
+      'deliveryFee': deliveryFee,
+      'grandTotal': grandTotal,
+    };
+  }
+
   bool _isPharmacyCategory(String? categoryName) {
     final c = (categoryName ?? '').trim().toLowerCase();
     return c == 'الصيدلية الآمنة' || c == 'الصيدلية' || c == 'الصيدليات';
@@ -603,8 +709,6 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   bool _isLaterPricedProduct(ProductModel product) {
-    // Use the explicit product flag; do not infer courier pricing from a
-    // broad category such as groceries or pharmacy.
     return product.isVariablePrice;
   }
 
@@ -1462,28 +1566,10 @@ class _HomeScreenState extends State<HomeScreen>
         _isPricingDialogShowing = true;
         final formattedOrderCode =
             formatUnifiedOrderCode(orderId, isAdmin: false);
-        final double deliveryFee =
-            double.tryParse(order['delivery_fee']?.toString() ?? '0') ?? 0.0;
-        final double? explicitProductsPrice = double.tryParse(
-            (order['products_total'] ??
-                    order['products_price'] ??
-                    order['items_price'] ??
-                    '')
-                .toString());
-        final double totalPriceField =
-            double.tryParse(order['total_price']?.toString() ?? '0') ?? 0.0;
-        final double finalProductsPrice = explicitProductsPrice ??
-            ((deliveryFee > 0 && totalPriceField >= deliveryFee)
-                ? (totalPriceField - deliveryFee)
-                : totalPriceField);
-        final double dbTotalAmount = double.tryParse(
-                order['total_amount']?.toString() ??
-                    order['total']?.toString() ??
-                    '0') ??
-            0.0;
-        final double grandTotal = dbTotalAmount > 0
-            ? dbTotalAmount
-            : (finalProductsPrice + deliveryFee);
+        final financials = extractOrderFinancials(order);
+        final double deliveryFee = financials['deliveryFee'] ?? 0.0;
+        final double finalProductsPrice = financials['productsPrice'] ?? 0.0;
+        final double grandTotal = financials['grandTotal'] ?? 0.0;
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!context.mounted) {
@@ -2252,8 +2338,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Map<String, dynamic> _resolveRestaurantOrderInfo(
       AppState appState, Map<dynamic, dynamic> order) {
-    final String itemsText =
-        (order['items_desc'] ?? order['items_description'] ?? '').toString();
+    final String itemsText = extractOrderItemsDetails(order);
     if (_isCustomOrSpecialOrder(order, itemsText)) {
       return {
         'isRestaurant': false,
@@ -6418,12 +6503,66 @@ class _OrdersTabView extends StatelessWidget {
     }
   }
 
+  Widget _buildDetailBlock({
+    required IconData icon,
+    required String label,
+    required String value,
+    Color? valueColor,
+    bool boldValue = false,
+  }) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF141414) : Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.grey.withOpacity(0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: accent),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            value,
+            style: TextStyle(
+              color: valueColor ?? textColor,
+              fontSize: 12.5,
+              height: 1.45,
+              fontWeight: boldValue ? FontWeight.bold : FontWeight.normal,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showCustomerStatusDetailsSheet(
       BuildContext context, AppState appState, Map<dynamic, dynamic> order) {
     final status = order['status']?.toString() ?? '';
+    final arabicStatus = _getArabicStatus(status);
+    final explanation = _getCustomerStatusExplanation(status);
     final formattedAddress = state.formatLocationAddress(order['address']);
-    final itemsText =
-        (order['items_desc'] ?? order['items_description'] ?? '').toString();
+    final itemsText = state.extractOrderItemsDetails(order);
+    final financials = state.extractOrderFinancials(order);
+    final double deliveryFee = financials['deliveryFee'] ?? 0.0;
+    final double finalProductsPrice = financials['productsPrice'] ?? 0.0;
+    final double grandTotal = financials['grandTotal'] ?? 0.0;
+
     final intOrderId = int.tryParse(order['id']?.toString() ?? '') ?? 0;
     final formattedOrderCode =
         formatUnifiedOrderCode(order['id'], isAdmin: false);
@@ -6435,6 +6574,13 @@ class _OrdersTabView extends StatelessWidget {
     final bool isRestaurantOrder = restaurantInfo['isRestaurant'] as bool;
     final String detectedRestaurantName =
         restaurantInfo['restaurantName'] as String;
+    final String paymentMethodText =
+        (order['payment_method']?.toString() == 'cash' ||
+                order['payment_method'] == null)
+            ? 'الدفع نقداً عند الاستلام'
+            : order['payment_method'].toString();
+    final String orderTimeText =
+        OrderTimeHelper.formatDateTime(order['created_at']);
 
     showModalBottomSheet(
       context: context,
@@ -6448,6 +6594,9 @@ class _OrdersTabView extends StatelessWidget {
             final existingStars = liveState.ratedCourierOrderStars[intOrderId];
 
             return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+              ),
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
               decoration: BoxDecoration(
                 color: cardBg,
@@ -6456,6 +6605,7 @@ class _OrdersTabView extends StatelessWidget {
                 border: Border.all(color: accent.withOpacity(0.45)),
               ),
               child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -6465,10 +6615,10 @@ class _OrdersTabView extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.inventory_2_rounded, color: accent),
+                            Icon(Icons.receipt_long_rounded, color: accent),
                             const SizedBox(width: 8),
                             Text(
-                              'حالة الطلب $formattedOrderCode',
+                              'تفاصيل الطلب $formattedOrderCode',
                               style: TextStyle(
                                 color: accent,
                                 fontWeight: FontWeight.bold,
@@ -6510,19 +6660,42 @@ class _OrdersTabView extends StatelessWidget {
                         }
                       },
                     ),
-                    const SizedBox(height: 14),
-                    Text(
-                      'العنوان: $formattedAddress',
-                      style: TextStyle(color: textColor, fontSize: 12.5),
+                    const SizedBox(height: 12),
+                    _buildDetailBlock(
+                      icon: Icons.info_outline,
+                      label: 'حالة الطلب الحالية',
+                      value: '$arabicStatus\n$explanation',
+                      valueColor: Colors.green,
+                      boldValue: true,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'المنتجات / التفاصيل: $itemsText',
-                      style: TextStyle(
-                          color: textColor.withOpacity(0.85), fontSize: 12.5),
+                    _buildDetailBlock(
+                      icon: Icons.shopping_bag_outlined,
+                      label: 'المنتجات والأصناف المطلوبة',
+                      value: itemsText,
+                      boldValue: true,
+                    ),
+                    _buildDetailBlock(
+                      icon: Icons.location_on_outlined,
+                      label: 'عنوان التوصيل',
+                      value: formattedAddress,
+                    ),
+                    _buildDetailBlock(
+                      icon: Icons.payments_outlined,
+                      label: 'الملخص المالي وطريقة الدفع',
+                      value:
+                          'سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي\n'
+                          'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي\n'
+                          'الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي\n'
+                          'طريقة الدفع: $paymentMethodText',
+                      boldValue: true,
+                    ),
+                    _buildDetailBlock(
+                      icon: Icons.access_time_rounded,
+                      label: 'وقت إنشاء الطلب',
+                      value: orderTimeText,
                     ),
                     if (isRestaurantOrder) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 6),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
@@ -6554,7 +6727,7 @@ class _OrdersTabView extends StatelessWidget {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
@@ -6567,7 +6740,7 @@ class _OrdersTabView extends StatelessWidget {
                           ),
                         ),
                         onPressed: () => Navigator.pop(sheetCtx),
-                        child: const Text('حسناً',
+                        child: const Text('إغلاق التفاصيل',
                             style: TextStyle(
                                 fontWeight: FontWeight.bold, fontSize: 14)),
                       ),
@@ -6687,30 +6860,12 @@ class _OrdersTabView extends StatelessWidget {
                         restaurantInfo['restaurantName'] as String;
                     final formattedAddress =
                         state.formatLocationAddress(order['address']);
-                    final double deliveryFee = double.tryParse(
-                            order['delivery_fee']?.toString() ?? '0') ??
-                        0.0;
-                    final double? explicitProductsPrice = double.tryParse(
-                        (order['products_total'] ??
-                                order['products_price'] ??
-                                order['items_price'] ??
-                                '')
-                            .toString());
-                    final double totalPriceField = double.tryParse(
-                            order['total_price']?.toString() ?? '0') ??
-                        0.0;
-                    final double finalProductsPrice = explicitProductsPrice ??
-                        ((deliveryFee > 0 && totalPriceField >= deliveryFee)
-                            ? (totalPriceField - deliveryFee)
-                            : totalPriceField);
-                    final double dbTotalAmount = double.tryParse(
-                            order['total_amount']?.toString() ??
-                                order['total']?.toString() ??
-                                '0') ??
-                        0.0;
-                    final double grandTotal = dbTotalAmount > 0
-                        ? dbTotalAmount
-                        : (finalProductsPrice + deliveryFee);
+                    final itemsText = state.extractOrderItemsDetails(order);
+                    final financials = state.extractOrderFinancials(order);
+                    final double deliveryFee = financials['deliveryFee'] ?? 0.0;
+                    final double finalProductsPrice =
+                        financials['productsPrice'] ?? 0.0;
+                    final double grandTotal = financials['grandTotal'] ?? 0.0;
 
                     final bool isAdminInitialPricing =
                         status == 'pricingSentToCustomer' ||
@@ -6768,7 +6923,8 @@ class _OrdersTabView extends StatelessWidget {
                                           final invoiceText =
                                               '''فاتورة تطبيق FAST - تعز
 رقم الطلب: $formattedOrderCode
-المنتجات: ${order['items_desc'] ?? order['items_description']}
+المنتجات:
+$itemsText
 العنوان: $formattedAddress
 سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي
 رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي
@@ -6970,11 +7126,19 @@ class _OrdersTabView extends StatelessWidget {
                               Text('العنوان: $formattedAddress',
                                   style: TextStyle(
                                       color: textColor, fontSize: 13)),
-                              Text(
-                                  'المنتجات: ${order['items_desc'] ?? order['items_description']}',
-                                  style: TextStyle(
-                                      color: textColor, fontSize: 13)),
                               const SizedBox(height: 4),
+                              Text('المنتجات:',
+                                  style: TextStyle(
+                                      color: accent,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13)),
+                              const SizedBox(height: 2),
+                              Text(itemsText,
+                                  style: TextStyle(
+                                      color: textColor,
+                                      fontSize: 13,
+                                      height: 1.45)),
+                              const SizedBox(height: 6),
                               Text(
                                   'وقت الطلب: ${OrderTimeHelper.formatDateTime(order['created_at'])}',
                                   style: const TextStyle(
@@ -7264,138 +7428,110 @@ class _ProfileTabView extends StatelessWidget {
                             Padding(
                               padding: const EdgeInsets.only(top: 4),
                               child: Text(
-                                'العنوان: ${state.formatLocationAddress(profile['address']?.toString(), forProfile: true)}',
+                                'العنوان: ${state.formatLocationAddress(profile['address'], forProfile: true)}',
+                                style: const TextStyle(
+                                    color: Colors.grey, fontSize: 12),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: accent,
-                                  fontSize: 12,
-                                ),
                               ),
                             ),
                         ],
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => appState.logoutUser(),
-                      child: const Text('خروج',
-                          style: TextStyle(
-                              color: Colors.redAccent,
-                              fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: Icon(Icons.edit, color: accent),
+                      tooltip: 'تعديل الملف الشخصي',
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          PageRouteBuilder(
+                            pageBuilder:
+                                (context, animation, secondaryAnimation) =>
+                                    const EditProfileScreen(),
+                            transitionsBuilder: (context, animation,
+                                secondaryAnimation, child) {
+                              return FadeTransition(
+                                  opacity: animation, child: child);
+                            },
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),
               ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 15),
+        _buildProfileItem(
+            Icons.favorite,
+            'المفضلة',
+            () => Navigator.push(
+                  context,
+                  PageRouteBuilder(
+                    pageBuilder: (context, animation, secondaryAnimation) =>
+                        const FavoritesScreen(),
+                    transitionsBuilder:
+                        (context, animation, secondaryAnimation, child) {
+                      return FadeTransition(opacity: animation, child: child);
+                    },
+                  ),
+                )),
+        const SizedBox(height: 10),
+        _buildProfileItem(
+            Icons.location_on,
+            'عناويني المحفوظة',
+            () => Navigator.push(
+                  context,
+                  PageRouteBuilder(
+                    pageBuilder: (context, animation, secondaryAnimation) =>
+                        const AddressesScreen(),
+                    transitionsBuilder:
+                        (context, animation, secondaryAnimation, child) {
+                      return FadeTransition(opacity: animation, child: child);
+                    },
+                  ),
+                )),
+        const SizedBox(height: 10),
+        _buildProfileItem(Icons.help_center, 'كيفية استخدام التطبيق',
+            () => state._showHowToUseDialog(context, appState, cardBg, textColor)),
+        const SizedBox(height: 10),
+        _buildProfileItem(
+            Icons.headset_mic,
+            'تواصل معنا وخدمة العملاء',
+            () => state._showContactUsDialog(context, appState, cardBg, textColor)),
+        const SizedBox(height: 10),
+        _buildProfileItem(
+          isDark ? Icons.light_mode : Icons.dark_mode,
+          isDark ? 'الوضع النهاري (Light Mode)' : 'الوضع الليلي (Dark Mode)',
+          () => appState.toggleDarkMode(!isDark),
+        ),
+        const SizedBox(height: 10),
+        _buildProfileItem(Icons.exit_to_app, 'خروج من التطبيق',
+            () => state.showExitConfirmationDialog(context, appState, cardBg, textColor)),
         if (profile != null) ...[
-          _buildProfileItem(Icons.edit, 'تعديل البيانات الشخصية', () {
-            Navigator.push(
-              context,
-              PageRouteBuilder(
-                pageBuilder: (context, animation, secondaryAnimation) =>
-                    const EditProfileScreen(),
-                transitionsBuilder:
-                    (context, animation, secondaryAnimation, child) {
-                  return FadeTransition(opacity: animation, child: child);
-                },
-              ),
-            );
-          }),
-          _buildProfileItem(Icons.location_on, 'إدارة عناويني المحفوظة', () {
-            Navigator.push(
-              context,
-              PageRouteBuilder(
-                pageBuilder: (context, animation, secondaryAnimation) =>
-                    const AddressesScreen(),
-                transitionsBuilder:
-                    (context, animation, secondaryAnimation, child) {
-                  return FadeTransition(opacity: animation, child: child);
-                },
-              ),
-            );
+          const SizedBox(height: 10),
+          _buildProfileItem(Icons.logout, 'تسجيل الخروج من الحساب', () {
+            appState.logoutCustomer();
+            state._showCleanSnackBar(context, 'تم تسجيل الخروج بنجاح');
           }),
         ],
-        _buildProfileItem(Icons.favorite, 'المنتجات المفضلة', () {
-          Navigator.push(
-            context,
-            PageRouteBuilder(
-              pageBuilder: (context, animation, secondaryAnimation) =>
-                  const FavoritesScreen(),
-              transitionsBuilder:
-                  (context, animation, secondaryAnimation, child) {
-                return FadeTransition(opacity: animation, child: child);
-              },
-            ),
-          );
-        }),
-        _buildProfileItem(Icons.headset_mic, 'خدمة العملاء وتواصل معنا', () {
-          state._showContactUsDialog(context, appState, cardBg, textColor);
-        }),
-        _buildProfileItem(
-            Icons.help_center_outlined, 'كيفية استخدام التطبيق', () {
-          state._showHowToUseDialog(context, appState, cardBg, textColor);
-        }),
-        _buildProfileItem(
-            Icons.privacy_tip_outlined, 'سياسة الخصوصية والاستخدام', () {
-          appState.setPrivacyPolicyAccepted(false);
-          state._checkAndShowPrivacyPolicyDialog(context, appState);
-        }),
-        _buildProfileItem(
-            Icons.dark_mode,
-            'مظهر التطبيق (${isDark ? "الوضع الداكن" : "الوضع الفاتح"})', () {
-          appState.toggleTheme();
-        }),
-        _buildProfileItem(
-            Icons.location_city, 'المدينة (تعز - اليمن - حصرياً)', () {
-          state._showCleanSnackBar(
-              context, 'تطبيق FAST مخصص لخدمة مدينة تعز بكل سرعة');
-        }),
-        _buildProfileItem(Icons.share, 'مشاركة التطبيق مع الأصدقاء', () {
-          appState.shareApp();
-        }),
-        const SizedBox(height: 25),
-        Center(
-          child: Column(
-            children: [
-              Text(
-                'الإصدار: 2.0.65',
-                style: TextStyle(
-                    color: textColor.withOpacity(0.6),
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'تم التطوير بواسطة Eng. Maeen Almurish',
-                style: TextStyle(
-                  color: isDark ? Colors.amber.shade700 : const Color(0xFF0D47A1),
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 15),
       ],
     );
   }
 
   Widget _buildProfileItem(IconData icon, String title, VoidCallback onTap) {
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
         color: cardBg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.withOpacity(0.2)),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.grey.withOpacity(0.18)),
       ),
       child: ListTile(
         leading: Icon(icon, color: accent),
         title: Text(title,
             style: TextStyle(
                 color: textColor, fontWeight: FontWeight.bold, fontSize: 14)),
-        trailing:
-            const Icon(Icons.arrow_forward_ios, size: 16, color: Colors.grey),
+        trailing: Icon(Icons.arrow_forward_ios,
+            color: textColor.withOpacity(0.5), size: 16),
         onTap: onTap,
       ),
     );
