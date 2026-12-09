@@ -47,6 +47,7 @@ CustomerOrderStage parseCustomerOrderStage(String? rawStatus) {
 /// ملاحظة: التتبع الحي (GPS) يبقى مخصصاً للمندوب والمشرف فقط.
 class CustomerCurvedOrderTrackingCard extends StatelessWidget {
   final dynamic orderId;
+  final String? formattedOrderCode;
   final String? status;
   final String? courierId;
   final String? courierName;
@@ -58,6 +59,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
   const CustomerCurvedOrderTrackingCard({
     super.key,
     required this.orderId,
+    this.formattedOrderCode,
     required this.status,
     this.courierId,
     this.courierName,
@@ -66,7 +68,11 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
     this.onSubmitRating,
   });
 
-  double _targetProgress(CustomerOrderStage stage) {
+  double _targetProgress(CustomerOrderStage stage, String? rawStatus) {
+    final raw = (rawStatus ?? '').trim().toLowerCase();
+    if (raw == 'arrivedtocustomer' || raw == 'arrived') {
+      return 0.88;
+    }
     switch (stage) {
       case CustomerOrderStage.pending:
         return 0.14;
@@ -129,16 +135,22 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
   }
 
   void _openRatingSheet(BuildContext context) {
-    if (onSubmitRating == null) return;
+    if (onSubmitRating == null || isRated) return;
+    final displayCode = (formattedOrderCode != null &&
+            formattedOrderCode!.trim().isNotEmpty)
+        ? formattedOrderCode!.trim()
+        : '#$orderId';
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => CourierRatingBottomSheet(
         orderId: orderId,
+        displayOrderCode: displayCode,
         courierName: (courierName != null && courierName!.trim().isNotEmpty)
             ? courierName!.trim()
             : 'مندوب التوصيل',
+        initialStars: existingRating ?? 5,
         onSubmit: onSubmitRating!,
       ),
     );
@@ -152,6 +164,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
     final accentColor =
         isCancelled ? const Color(0xFFEF5350) : const Color(0xFFFFC107);
     final canRate = isDelivered && !isRated && onSubmitRating != null;
+    final target = _targetProgress(stage, status);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -217,7 +230,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
               height: 155,
               width: double.infinity,
               child: TweenAnimationBuilder<double>(
-                tween: Tween<double>(begin: 0.0, end: _targetProgress(stage)),
+                tween: Tween<double>(begin: 0.0, end: target),
                 duration: const Duration(milliseconds: 950),
                 curve: Curves.easeOutCubic,
                 builder: (context, progress, _) {
@@ -235,7 +248,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
                             size: size,
                             painter: _GlowingCurvedPathPainter(
                               color: accentColor,
-                              progress: isCancelled ? 0.0 : 1.0,
+                              progress: isCancelled ? 0.0 : progress,
                             ),
                           ),
                           if (!isCancelled)
@@ -365,10 +378,46 @@ class _GlowingCurvedPathPainter extends CustomPainter {
     return Offset(x, y);
   }
 
+  Path _buildSubPath(List<Offset> pts, double tEnd) {
+    final clamped = tEnd.clamp(0.0, 1.0);
+    final subPath = Path();
+    if (clamped <= 0.0) return subPath;
+    const int steps = 40;
+    final int activeSteps = (steps * clamped).ceil().clamp(1, steps);
+    for (int i = 0; i <= activeSteps; i++) {
+      final frac = (i / steps).clamp(0.0, clamped);
+      final pt = _evalCubic(pts, frac);
+      if (i == 0) {
+        subPath.moveTo(pt.dx, pt.dy);
+      } else {
+        subPath.lineTo(pt.dx, pt.dy);
+      }
+    }
+    return subPath;
+  }
+
+  static Offset _evalCubic(List<Offset> pts, double t) {
+    final u = 1.0 - t;
+    final tt = t * t;
+    final uu = u * u;
+    final uuu = uu * u;
+    final ttt = tt * t;
+    return Offset(
+      uuu * pts[0].dx +
+          3 * uu * t * pts[1].dx +
+          3 * u * tt * pts[2].dx +
+          ttt * pts[3].dx,
+      uuu * pts[0].dy +
+          3 * uu * t * pts[1].dy +
+          3 * u * tt * pts[2].dy +
+          ttt * pts[3].dy,
+    );
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final pts = _controlPoints(size);
-    final path = Path()
+    final fullPath = Path()
       ..moveTo(pts[0].dx, pts[0].dy)
       ..cubicTo(
         pts[1].dx,
@@ -379,21 +428,32 @@ class _GlowingCurvedPathPainter extends CustomPainter {
         pts[3].dy,
       );
 
-    final glowPaint = Paint()
-      ..color = color.withValues(alpha: 0.42)
+    final trackPaint = Paint()
+      ..color = color.withValues(alpha: 0.16)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 12.0
-      ..strokeCap = StrokeCap.round
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9);
-
-    final linePaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5.5
+      ..strokeWidth = 4.0
       ..strokeCap = StrokeCap.round;
 
-    canvas.drawPath(path, glowPaint);
-    canvas.drawPath(path, linePaint);
+    canvas.drawPath(fullPath, trackPaint);
+
+    if (progress > 0.0) {
+      final activePath = _buildSubPath(pts, progress);
+      final glowPaint = Paint()
+        ..color = color.withValues(alpha: 0.42)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 12.0
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9);
+
+      final linePaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.5
+        ..strokeCap = StrokeCap.round;
+
+      canvas.drawPath(activePath, glowPaint);
+      canvas.drawPath(activePath, linePaint);
+    }
   }
 
   @override
@@ -405,14 +465,18 @@ class _GlowingCurvedPathPainter extends CustomPainter {
 /// نافذة تقييم المندوب التفاعلية عند التسليم
 class CourierRatingBottomSheet extends StatefulWidget {
   final dynamic orderId;
+  final String? displayOrderCode;
   final String courierName;
+  final int initialStars;
   final Future<void> Function(int rating, String comment, List<String> tags)
       onSubmit;
 
   const CourierRatingBottomSheet({
     super.key,
     required this.orderId,
+    this.displayOrderCode,
     required this.courierName,
+    this.initialStars = 5,
     required this.onSubmit,
   });
 
@@ -422,7 +486,7 @@ class CourierRatingBottomSheet extends StatefulWidget {
 }
 
 class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
-  int _selectedStars = 5;
+  late int _selectedStars;
   bool _submitting = false;
   final TextEditingController _commentController = TextEditingController();
   final Set<String> _selectedTags = {};
@@ -433,6 +497,12 @@ class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
     'الطلب وصل بحالة ممتازة',
     'التزام بالموعد',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedStars = widget.initialStars.clamp(1, 5);
+  }
 
   @override
   void dispose() {
@@ -464,6 +534,10 @@ class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
   Widget build(BuildContext context) {
     const gold = Color(0xFFFFC107);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final codeLabel = (widget.displayOrderCode != null &&
+            widget.displayOrderCode!.trim().isNotEmpty)
+        ? widget.displayOrderCode!.trim()
+        : '#${widget.orderId}';
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -486,7 +560,7 @@ class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
             ),
             const SizedBox(height: 16),
             Text(
-              'تقييم المندوب — طلب #${widget.orderId}',
+              'تقييم المندوب — طلب $codeLabel',
               style: const TextStyle(
                 color: gold,
                 fontSize: 17,
