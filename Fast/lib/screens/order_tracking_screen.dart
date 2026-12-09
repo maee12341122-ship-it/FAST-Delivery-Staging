@@ -56,6 +56,28 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     return widget.orderMap?['id']?.toString().trim() ?? '';
   }
 
+  String _formatTrackingOrderCode(String orderId, bool isPrivileged) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return '';
+    if (isPrivileged) return '#$cleanId';
+
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    int hash = 2166136261;
+    for (final codeUnit in cleanId.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+
+    final buf = StringBuffer();
+    int current = hash;
+    for (int i = 0; i < 4; i++) {
+      buf.write(chars[current % chars.length]);
+      current ~/= chars.length;
+      if (current == 0) current = hash + (i + 1) * 31;
+    }
+    return '#${buf.toString()}';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -918,6 +940,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         : appState.getArabicStatus(rawStatus);
     final String cleanAddress = _cleanAddressForCustomer(order);
     final String narrativeText = _stageNarrative(rawStatus, currentStep);
+    final String displayCode = _formatTrackingOrderCode(orderId, false);
 
     final milestones = [
       ('استلام وتأسيس الطلب', 'تم تسجيل طلبك وحفظ بياناته', currentStep >= 0),
@@ -973,7 +996,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                           color: Colors.amber, size: 13),
                       const SizedBox(width: 5),
                       Text(
-                        'بطاقة متابعة الطلب #${orderId.isNotEmpty ? orderId : ''}',
+                        displayCode.isNotEmpty
+                            ? 'بطاقة متابعة الطلب $displayCode'
+                            : 'بطاقة متابعة الطلب',
                         style: const TextStyle(
                           color: Colors.amber,
                           fontSize: 11,
@@ -1346,6 +1371,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     // الموقع الحي للمشرف والمندوب فقط؛ العميل يحصل على شاشة كلاسيكية إبداعية
     final bool isManagerOrCourier = _isPrivilegedUser(appState);
     final bool canShowLiveMap = isManagerOrCourier;
+    final String headerOrderCode =
+        _formatTrackingOrderCode(targetId, isManagerOrCourier);
 
     final bool isAdminInitialPricing = rawStatus == 'pricingSentToCustomer' ||
         rawStatus == 'pricing_sent_to_customer';
@@ -1373,7 +1400,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         appBar: AppBar(
           backgroundColor: const Color(0xFF1E1E1E),
           elevation: 0,
-          title: Text('تتبع الطلب #$targetId',
+          title: Text(
+              headerOrderCode.isNotEmpty
+                  ? 'تتبع الطلب $headerOrderCode'
+                  : 'تتبع الطلب',
               style: const TextStyle(
                   color: Colors.amber,
                   fontWeight: FontWeight.bold,
