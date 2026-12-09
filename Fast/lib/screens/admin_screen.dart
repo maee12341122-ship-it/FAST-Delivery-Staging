@@ -77,6 +77,11 @@ class _AdminScreenState extends State<AdminScreen>
   final Map<String, String> _selectedCouriersForOrder = {};
   final Set<String> _pricingOrderIds = {};
   final Set<String> _settlingCourierKeys = {};
+  late final TextEditingController _startHourController;
+  late final TextEditingController _endHourController;
+  bool _hoursControllersInitialized = false;
+  bool _isRedirectingUnauthorized = false;
+
   String _ordersPeriodFilter = 'all'; // all, today, custom
   DateTime? _customStartDate;
   DateTime? _customEndDate;
@@ -85,10 +90,18 @@ class _AdminScreenState extends State<AdminScreen>
   void initState() {
     super.initState();
     _ordersTabController = TabController(length: 3, vsync: this);
+    _startHourController = TextEditingController(text: '8');
+    _endHourController = TextEditingController(text: '23');
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _verifyAdminSecurity();
+      if (!mounted) return;
       final appState = Provider.of<AppState>(context, listen: false);
+      if (!_hoursControllersInitialized) {
+        _startHourController.text = appState.startHour.toString();
+        _endHourController.text = appState.endHour.toString();
+        _hoursControllersInitialized = true;
+      }
+      unawaited(_verifyAdminSecurity());
       appState.listenToCouriersRealtime();
       unawaited(appState.fetchCourierAverages());
       unawaited(appState.fetchCouriersFromSupabase());
@@ -150,7 +163,8 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   void _kickOutUnauthorizedUser(String message) {
-    if (!mounted) return;
+    if (!mounted || _isRedirectingUnauthorized) return;
+    _isRedirectingUnauthorized = true;
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (context) => const HomeScreen()),
@@ -164,6 +178,8 @@ class _AdminScreenState extends State<AdminScreen>
   @override
   void dispose() {
     _ordersTabController.dispose();
+    _startHourController.dispose();
+    _endHourController.dispose();
     for (final controller in _feeControllers.values) {
       controller.dispose();
     }
@@ -1471,11 +1487,6 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   Widget _buildSettingsTab(AppState appState) {
-    final startHourController =
-        TextEditingController(text: appState.startHour.toString());
-    final endHourController =
-        TextEditingController(text: appState.endHour.toString());
-
     return Padding(
       padding: const EdgeInsets.all(16.0),
       child: ListView(
@@ -1503,7 +1514,7 @@ class _AdminScreenState extends State<AdminScreen>
                   children: [
                     Expanded(
                       child: TextField(
-                        controller: startHourController,
+                        controller: _startHourController,
                         keyboardType: TextInputType.number,
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
@@ -1515,7 +1526,7 @@ class _AdminScreenState extends State<AdminScreen>
                     const SizedBox(width: 10),
                     Expanded(
                       child: TextField(
-                        controller: endHourController,
+                        controller: _endHourController,
                         keyboardType: TextInputType.number,
                         style: const TextStyle(color: Colors.white),
                         decoration: const InputDecoration(
@@ -1532,8 +1543,8 @@ class _AdminScreenState extends State<AdminScreen>
                       backgroundColor: Colors.amber,
                       minimumSize: const Size(double.infinity, 44)),
                   onPressed: () async {
-                    final newStart = int.tryParse(startHourController.text);
-                    final newEnd = int.tryParse(endHourController.text);
+                    final newStart = int.tryParse(_startHourController.text);
+                    final newEnd = int.tryParse(_endHourController.text);
                     if (newStart != null && newEnd != null) {
                       await appState.updateStoreHours(newStart, newEnd);
                       if (context.mounted) {
