@@ -6894,6 +6894,35 @@ class AppState extends ChangeNotifier {
     await fetchProductsFromSupabase();
   }
 
+  Future<void> upsertProduct(ProductModel product) async {
+    final cleanId = product.id.trim();
+    final existsInList =
+        cleanId.isNotEmpty && _products.any((p) => p.id.trim() == cleanId);
+
+    if (existsInList) {
+      await updateProductInSupabase(product);
+      return;
+    }
+
+    if (cleanId.isNotEmpty) {
+      try {
+        final parsedId = int.tryParse(cleanId) ?? cleanId;
+        final existingRow = await supabase
+            .from('products')
+            .select('id')
+            .eq('id', parsedId)
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        if (existingRow != null) {
+          await updateProductInSupabase(product);
+          return;
+        }
+      } catch (_) {}
+    }
+
+    await addProductToSupabase(product);
+  }
+
   Future<void> toggleProductAvailability(String productId, bool available) async {
     if (_hasConfiguredBackend) {
       try {
@@ -6938,6 +6967,10 @@ class AppState extends ChangeNotifier {
         .eq('id', parsedId)
         .timeout(_fastNetworkTimeout);
     await fetchProductsFromSupabase();
+  }
+
+  Future<void> removeProduct(String productId) async {
+    await deleteProductFromSupabase(productId);
   }
 
   Future<void> deleteOrderFromSupabase(dynamic orderId) async {
@@ -7310,9 +7343,9 @@ class AppState extends ChangeNotifier {
                 type: (row['event_type'] ?? 'general').toString(),
                 orderId: row['order_id']?.toString(),
                 isRead: row['is_read'] == true,
-                createdAt:
-                    (row['created_at'] ?? DateTime.now().toIso8601String())
-                        .toString(),
+                createdAt: (row['created_at'] ??
+                        DateTime.now().toIso8601String())
+                    .toString(),
                 showSystemLocal: true,
               );
             },
@@ -7323,31 +7356,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void markNotificationAsRead(String id) {
-    final index = notifications.indexWhere((n) => n['id'].toString() == id);
-    if (index >= 0) {
-      final dbId = notifications[index]['db_id']?.toString() ?? '';
-      notifications[index]['is_read'] = true;
-      unawaited(_persistNotificationsForCurrentRole());
-      _safeNotifyListeners();
-
-      final targetDbId = dbId.isNotEmpty ? dbId : id;
-      final parsedId = int.tryParse(targetDbId);
-      if (parsedId != null) {
-        unawaited(() async {
-          try {
-            await supabase
-                .from('notifications')
-                .update({'is_read': true})
-                .eq('id', parsedId)
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {}
-        }());
-      }
-    }
-  }
-
-  void markAllNotificationsAsRead() {
+  Future<void> markAllNotificationsAsRead() async {
     for (final n in notifications) {
       n['is_read'] = true;
     }
@@ -7356,18 +7365,37 @@ class AppState extends ChangeNotifier {
 
     final role = _currentRecipientRole();
     final recId = _currentRecipientId();
-    if (recId.isNotEmpty) {
-      unawaited(() async {
-        try {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .eq('recipient_role', role)
-              .eq('recipient_id', recId)
-              .timeout(_fastNetworkTimeout);
-        } catch (_) {}
-      }());
-    }
+    if (role == 'customer' && recId.isEmpty) return;
+
+    try {
+      dynamic query = supabase
+          .from('notifications')
+          .update({'is_read': true})
+          .eq('recipient_role', role)
+          .eq('is_read', false);
+
+      if (role == 'admin') {
+        query = query.inFilter('recipient_id', ['all', 'admin']);
+      } else if (role == 'courier') {
+        final myId = (currentCourier?['id'] ?? '').toString().trim();
+        final myName = (currentCourier?['name'] ?? '').toString().trim();
+        final candidates = <String>{
+          if (myId.isNotEmpty) myId,
+          if (myName.isNotEmpty) myName,
+        }.toList();
+        if (candidates.isEmpty) return;
+        query = query.inFilter('recipient_id', candidates);
+      } else {
+        query = query.inFilter('recipient_id', [
+          recId,
+          '0$recId',
+          '+967$recId',
+          '967$recId',
+        ]);
+      }
+
+      await query.timeout(_fastNetworkTimeout);
+    } catch (_) {}
   }
 
   void clearNotifications() {
@@ -7377,41 +7405,52 @@ class AppState extends ChangeNotifier {
   }
 
   List<Map<String, dynamic>> get customerOrders {
-    final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-    if (phone.isEmpty) return [];
+    final phone = userProfile?['phone'];
+    final phoneStr = _normalizePhone(phone?.toString() ?? '');
+    if (phoneStr.isEmpty) return [];
+
     return orders.where((o) {
       final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
-      return orderPhone == phone;
+      return orderPhone.isNotEmpty && orderPhone == phoneStr;
     }).toList();
   }
 
   List<Map<String, dynamic>> get courierOrders {
     if (currentCourier == null) return [];
-    final myName =
-        (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
-    final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+    final courierName =
+        currentCourier!['name']?.toString().trim().toLowerCase() ?? '';
+    final courierId = currentCourier!['id']?.toString().trim().toLowerCase() ?? '';
 
     return orders.where((o) {
+      final assignedCourier =
+          (o['assigned_courier'] ?? o['driver_name'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+      final assignedCourierId =
+          (o['courier_id'] ?? '').toString().trim().toLowerCase();
+
+      final matchesMe =
+          (courierName.isNotEmpty && assignedCourier == courierName) ||
+              (courierId.isNotEmpty && assignedCourierId == courierId);
+      if (!matchesMe) return false;
+
       final status = (o['status'] ?? '').toString().trim();
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId = (o['courier_id'] ?? '').toString().trim().toLowerCase();
-
-      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
-          (myId.isNotEmpty && assignedId == myId);
-      if (matchesMe) return true;
-
-      if ((status == 'approvedByCustomer' ||
-              status == 'waitingCourierApproval' ||
-              status == 'waiting_courier_approval') &&
-          assignedName.isEmpty &&
-          assignedId.isEmpty) {
-        return true;
-      }
-
-      return false;
+      return status == 'approvedByCustomer' ||
+          status == 'waitingCourierApproval' ||
+          status == 'waiting_courier_approval' ||
+          status == 'acceptedByCourier' ||
+          status == 'accepted' ||
+          status == 'assigned' ||
+          status == 'finalPricingSentToCustomer' ||
+          status == 'final_pricing_sent_to_customer' ||
+          status == 'finalPricingApproved' ||
+          status == 'final_pricing_approved' ||
+          status == 'onTheWay' ||
+          status == 'on_the_way' ||
+          status == 'arrivedToCustomer' ||
+          status == 'arrived' ||
+          status == 'delivered';
     }).toList();
   }
 }
@@ -7420,4 +7459,5 @@ class _UserMock {
   final String name;
   final String phone;
   _UserMock(this.name, this.phone);
+  String? get uid => phone;
 }
