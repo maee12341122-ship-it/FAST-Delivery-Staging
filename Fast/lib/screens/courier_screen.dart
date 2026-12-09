@@ -13,6 +13,30 @@ import 'order_tracking_screen.dart';
 import 'home_screen.dart';
 import '../services/notification_service.dart';
 
+class _CourierOrderLineItem {
+  final String name;
+  final String quantityText;
+  final String priceText;
+
+  const _CourierOrderLineItem({
+    required this.name,
+    required this.quantityText,
+    required this.priceText,
+  });
+}
+
+class _CourierOrderSectionGroup {
+  final String sectionTitle;
+  final String sectionKind;
+  final List<_CourierOrderLineItem> items;
+
+  const _CourierOrderSectionGroup({
+    required this.sectionTitle,
+    required this.sectionKind,
+    required this.items,
+  });
+}
+
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
   final cleanId = (rawOrderId ?? '').toString().trim();
   if (cleanId.isEmpty) return 'طلب';
@@ -482,8 +506,8 @@ class _CourierScreenState extends State<CourierScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: effectiveActive
-              ? Colors.greenAccent.withOpacity(0.55)
-              : Colors.amber.withOpacity(0.45),
+              ? Colors.greenAccent.withValues(alpha: 0.55)
+              : Colors.amber.withValues(alpha: 0.45),
           width: 1.4,
         ),
       ),
@@ -493,8 +517,8 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(9),
             decoration: BoxDecoration(
               color: effectiveActive
-                  ? Colors.green.withOpacity(0.18)
-                  : Colors.amber.withOpacity(0.14),
+                  ? Colors.green.withValues(alpha: 0.18)
+                  : Colors.amber.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -540,7 +564,7 @@ class _CourierScreenState extends State<CourierScreen> {
                 )
               : Switch(
                   value: effectiveActive,
-                  activeColor: Colors.greenAccent,
+                  activeThumbColor: Colors.greenAccent,
                   onChanged: (val) =>
                       _toggleDailyAttendance(appState, courier, val),
                 ),
@@ -881,7 +905,7 @@ class _CourierScreenState extends State<CourierScreen> {
                   backgroundColor: const Color(0xFF1E1E1E),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: Colors.amber.withOpacity(0.5)),
+                    side: BorderSide(color: Colors.amber.withValues(alpha: 0.5)),
                   ),
                   title: Row(
                     children: [
@@ -1176,6 +1200,297 @@ class _CourierScreenState extends State<CourierScreen> {
     );
   }
 
+  String _cleanAddressDisplay(String rawAddress) {
+    final trimmed = rawAddress.trim();
+    if (trimmed.isEmpty) return 'غير محدد';
+    final cleaned = trimmed
+        .replaceAll(RegExp(r'\(الإحداثيات:.*?\)'), '')
+        .replaceAll(
+            RegExp(r'\(\s*[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?\s*\)'),
+            '')
+        .replaceAll(RegExp(r'\s+-\s*$'), '')
+        .trim();
+    return cleaned.isNotEmpty ? cleaned : 'غير محدد';
+  }
+
+  String _classifySectionKind(String rawSectionTitle) {
+    final lower = rawSectionTitle.toLowerCase();
+    if (lower.contains('حلو') ||
+        lower.contains('كيك') ||
+        lower.contains('معجن') ||
+        lower.contains('sweet')) {
+      return 'sweets';
+    }
+    if (lower.contains('مطعم') ||
+        lower.contains('مشاو') ||
+        lower.contains('بروست') ||
+        lower.contains('وجب') ||
+        lower.contains('restaurant')) {
+      return 'restaurant';
+    }
+    return 'store';
+  }
+
+  IconData _sectionIcon(String kind) {
+    switch (kind) {
+      case 'sweets':
+        return Icons.cake_rounded;
+      case 'restaurant':
+        return Icons.restaurant_rounded;
+      default:
+        return Icons.storefront_rounded;
+    }
+  }
+
+  List<_CourierOrderSectionGroup> _parseOrderSections(Map order) {
+    final raw = (order['items_description'] ??
+            order['items_desc'] ??
+            order['itemsDesc'] ??
+            '')
+        .toString()
+        .trim();
+    if (raw.isEmpty) return const [];
+
+    final String primaryPart = raw.split(' — ').first.trim();
+    final List<String> tokens = primaryPart
+        .split(RegExp(r'\s*/\s*|\n+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    final Map<String, List<_CourierOrderLineItem>> grouped = {};
+    final Map<String, String> kindsBySection = {};
+    final List<String> sectionOrder = [];
+
+    for (var token in tokens) {
+      String sectionName = 'الأصناف المطلوبة';
+
+      final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
+      if (bracketMatch != null) {
+        final inside = (bracketMatch.group(1) ?? '').trim();
+        if (inside.isNotEmpty && inside != 'طلب خاص') {
+          sectionName = inside;
+        }
+        token = token.replaceAll(RegExp(r'\[[^\]]+\]\s*'), '').trim();
+      } else {
+        final storeMatch = RegExp(
+          r'^(مطعم\s+[^:\-–—(]+|قسم\s+[^:\-–—(]+|حلويات\s+[^:\-–—(]+)\s*[:\-–—]\s*(.+)$',
+        ).firstMatch(token);
+        if (storeMatch != null) {
+          sectionName = (storeMatch.group(1) ?? sectionName).trim();
+          token = (storeMatch.group(2) ?? token).trim();
+        }
+      }
+
+      if (token.isEmpty) continue;
+
+      String qtyText = '1';
+      String working = token;
+
+      final xMatch = RegExp(
+        r'(?:\(|×|x|X)\s*(\d+(?:\.\d+)?)\s*\)?',
+      ).firstMatch(working);
+      if (xMatch != null) {
+        qtyText = (xMatch.group(1) ?? '1').trim();
+        working = working
+            .replaceAll(
+              RegExp(r'\s*(?:\(|×|x|X)\s*\d+(?:\.\d+)?\s*\)?'),
+              ' ',
+            )
+            .trim();
+      } else {
+        final leadQtyMatch = RegExp(r'^(\d+(?:\.\d+)?)\s*[-–—]\s*(.+)$')
+            .firstMatch(working);
+        if (leadQtyMatch != null) {
+          qtyText = (leadQtyMatch.group(1) ?? '1').trim();
+          working = (leadQtyMatch.group(2) ?? working).trim();
+        }
+      }
+
+      String priceText = '';
+      final isVariable = working.contains('يحدد') ||
+          working.contains('متغير') ||
+          raw.contains('السعر يحدد لاحقاً من المندوب');
+
+      final priceMatch = RegExp(
+        r'\(\s*([0-9][0-9,\.]*\s*(?:ر\.ي|ريال)?)\s*\)',
+      ).allMatches(working).toList();
+      if (priceMatch.isNotEmpty) {
+        final lastPrice = priceMatch.last;
+        priceText = (lastPrice.group(1) ?? '').trim();
+        working =
+            working.replaceRange(lastPrice.start, lastPrice.end, '').trim();
+      }
+
+      working = working
+          .replaceAll(
+              RegExp(
+                  r'\(?\s*(?:السعر\s*)?يحدده?\s*(?:لاحقاً\s*)?(?:من\s*)?المندوب\s*\)?'),
+              '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(RegExp(r'^[-–—/,\s]+|[-–—/,\s]+$'), '')
+          .trim();
+
+      if (working.isEmpty) continue;
+
+      if (priceText.isEmpty && isVariable) {
+        priceText = 'يحدده المندوب';
+      }
+
+      if (!grouped.containsKey(sectionName)) {
+        grouped[sectionName] = [];
+        kindsBySection[sectionName] = _classifySectionKind(sectionName);
+        sectionOrder.add(sectionName);
+      }
+
+      grouped[sectionName]!.add(
+        _CourierOrderLineItem(
+          name: working,
+          quantityText: qtyText,
+          priceText: priceText,
+        ),
+      );
+    }
+
+    return sectionOrder
+        .map(
+          (sec) => _CourierOrderSectionGroup(
+            sectionTitle: sec,
+            sectionKind: kindsBySection[sec] ?? 'store',
+            items: grouped[sec] ?? const [],
+          ),
+        )
+        .where((g) => g.items.isNotEmpty)
+        .toList();
+  }
+
+  Widget _buildStructuredCourierItemsView(Map order) {
+    final sections = _parseOrderSections(order);
+    if (sections.isEmpty) {
+      return const Text(
+        'بدون وصف',
+        style: TextStyle(color: Colors.amberAccent, fontSize: 12),
+      );
+    }
+
+    int serial = 1;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '🛒 تفاصيل الطلب:',
+          style: TextStyle(
+              color: Colors.amberAccent,
+              fontSize: 12,
+              fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        ...sections.map((group) {
+          final accent = group.sectionKind == 'restaurant'
+              ? Colors.orangeAccent
+              : (group.sectionKind == 'sweets'
+                  ? Colors.pinkAccent
+                  : Colors.amber);
+          return Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: accent.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(_sectionIcon(group.sectionKind),
+                        color: accent, size: 15),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        group.sectionTitle,
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${group.items.length} صنف',
+                      style: TextStyle(color: accent, fontSize: 10.5),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ...group.items.map((item) {
+                  final idx = serial++;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 20,
+                          height: 20,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '$idx',
+                            style: const TextStyle(
+                              color: Colors.amber,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            item.name,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'الكمية: ${item.quantityText}',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if (item.priceText.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            item.priceText,
+                            style: TextStyle(
+                              color: item.priceText.contains('مندوب')
+                                  ? Colors.orangeAccent
+                                  : Colors.greenAccent,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
   bool _isWassalliServiceOrder(Map order) {
     final itemsText =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['itemsDesc'] ?? ''} ${order['notes'] ?? ''}';
@@ -1240,8 +1555,8 @@ class _CourierScreenState extends State<CourierScreen> {
     String orderStatus,
   ) {
     final route = _parseWassalliRoute(order);
-    final pickupLocation = route['pickup']!;
-    final dropoffLocation = route['dropoff']!;
+    final pickupLocation = _cleanAddressDisplay(route['pickup']!);
+    final dropoffLocation = _cleanAddressDisplay(route['dropoff']!);
 
     final pickupCoords = appState.extractPickupCoordinatesFromOrder(order);
     final dropoffCoords = appState.extractDropoffCoordinatesFromOrder(order);
@@ -1261,9 +1576,10 @@ class _CourierScreenState extends State<CourierScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.amber.withOpacity(0.08),
+        color: Colors.amber.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amber.withOpacity(0.55), width: 1.2),
+        border:
+            Border.all(color: Colors.amber.withValues(alpha: 0.55), width: 1.2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1289,13 +1605,13 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: !isOnDeliveryLeg
-                  ? Colors.amber.withOpacity(0.16)
+                  ? Colors.amber.withValues(alpha: 0.16)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: !isOnDeliveryLeg
                     ? Colors.amber
-                    : Colors.greenAccent.withOpacity(0.5),
+                    : Colors.greenAccent.withValues(alpha: 0.5),
               ),
             ),
             child: Column(
@@ -1341,7 +1657,7 @@ class _CourierScreenState extends State<CourierScreen> {
                               borderRadius: BorderRadius.circular(8)),
                         ),
                         onPressed: () => _openMap(
-                          pickupLocation,
+                          route['pickup']!,
                           explicitCoords: pickupCoords,
                         ),
                         icon: const Icon(Icons.near_me,
@@ -1397,7 +1713,7 @@ class _CourierScreenState extends State<CourierScreen> {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: isOnDeliveryLeg
-                  ? Colors.cyan.withOpacity(0.14)
+                  ? Colors.cyan.withValues(alpha: 0.14)
                   : Colors.black26,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
@@ -1449,7 +1765,7 @@ class _CourierScreenState extends State<CourierScreen> {
                               borderRadius: BorderRadius.circular(8)),
                         ),
                         onPressed: () => _openMap(
-                          dropoffLocation,
+                          route['dropoff']!,
                           explicitCoords: dropoffCoords,
                         ),
                         icon: Icon(
@@ -1480,7 +1796,7 @@ class _CourierScreenState extends State<CourierScreen> {
                             borderRadius: BorderRadius.circular(8)),
                       ),
                       onPressed: () => _openMap(
-                        dropoffLocation,
+                        route['dropoff']!,
                         explicitCoords: dropoffCoords,
                         preferPinSearch: true,
                       ),
@@ -1549,7 +1865,7 @@ class _CourierScreenState extends State<CourierScreen> {
           backgroundColor: const Color(0xFF1E1E1E),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withOpacity(0.45)),
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.45)),
           ),
           title: Row(
             children: [
@@ -1597,7 +1913,7 @@ class _CourierScreenState extends State<CourierScreen> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.amber.withOpacity(0.15),
+                              color: Colors.amber.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1900,10 +2216,10 @@ class _CourierScreenState extends State<CourierScreen> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: !isActiveToday
-                      ? Colors.grey.withOpacity(0.4)
+                      ? Colors.grey.withValues(alpha: 0.4)
                       : (isBusy
-                          ? Colors.orangeAccent.withOpacity(0.5)
-                          : Colors.greenAccent.withOpacity(0.45)),
+                          ? Colors.orangeAccent.withValues(alpha: 0.5)
+                          : Colors.greenAccent.withValues(alpha: 0.45)),
                 ),
               ),
               child: Row(
@@ -1932,10 +2248,10 @@ class _CourierScreenState extends State<CourierScreen> {
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: !isActiveToday
-                                  ? Colors.grey.withOpacity(0.2)
+                                  ? Colors.grey.withValues(alpha: 0.2)
                                   : (isBusy
-                                      ? Colors.orange.withOpacity(0.2)
-                                      : Colors.green.withOpacity(0.2)),
+                                      ? Colors.orange.withValues(alpha: 0.2)
+                                      : Colors.green.withValues(alpha: 0.2)),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -1976,10 +2292,10 @@ class _CourierScreenState extends State<CourierScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: Colors.amber.withOpacity(0.14),
+                            color: Colors.amber.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                                color: Colors.amber.withOpacity(0.45)),
+                                color: Colors.amber.withValues(alpha: 0.45)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -2026,7 +2342,7 @@ class _CourierScreenState extends State<CourierScreen> {
                 color: const Color(0xFF1E1E1E),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                    color: Colors.green.withOpacity(0.4), width: 1.5),
+                    color: Colors.green.withValues(alpha: 0.4), width: 1.5),
               ),
               child: Column(
                 children: [
@@ -2154,7 +2470,9 @@ class _CourierScreenState extends State<CourierScreen> {
         final orderId = order['id'].toString();
         final courierOrderLabel =
             formatUnifiedOrderCode(orderId, isAdmin: false);
-        final customerAddress = order['address']?.toString() ?? '';
+        final customerAddress =
+            _cleanAddressDisplay(order['address']?.toString() ?? '');
+        final rawAddress = order['address']?.toString() ?? '';
         final orderStatus = order['status']?.toString().trim() ?? '';
         final isUpdating = _updatingOrderIds.contains(orderId);
         final bool isWassalli = _isWassalliServiceOrder(order);
@@ -2166,7 +2484,7 @@ class _CourierScreenState extends State<CourierScreen> {
                 _pickedUpWassalliOrderIds.contains(orderId));
         final String mapTargetAddress = isWassalli
             ? (isDropoffLeg ? route!['dropoff']! : route!['pickup']!)
-            : customerAddress;
+            : rawAddress;
         final Map<String, double>? mapTargetCoords = isWassalli
             ? (isDropoffLeg
                 ? appState.extractDropoffCoordinatesFromOrder(order)
@@ -2186,7 +2504,7 @@ class _CourierScreenState extends State<CourierScreen> {
           elevation: 4,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.amber.withOpacity(0.2)),
+            side: BorderSide(color: Colors.amber.withValues(alpha: 0.2)),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -2216,7 +2534,8 @@ class _CourierScreenState extends State<CourierScreen> {
                         children: [
                           IconButton(
                             style: IconButton.styleFrom(
-                                backgroundColor: Colors.amber.withOpacity(0.2)),
+                                backgroundColor:
+                                    Colors.amber.withValues(alpha: 0.2)),
                             icon: const Icon(Icons.map,
                                 color: Colors.amber, size: 20),
                             tooltip: 'تتبع الطلب',
@@ -2233,7 +2552,8 @@ class _CourierScreenState extends State<CourierScreen> {
                           const SizedBox(width: 6),
                           ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber.withOpacity(0.16),
+                              backgroundColor:
+                                  Colors.amber.withValues(alpha: 0.16),
                               foregroundColor: Colors.amber,
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(
@@ -2243,7 +2563,7 @@ class _CourierScreenState extends State<CourierScreen> {
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 side: BorderSide(
-                                    color: Colors.amber.withOpacity(0.45)),
+                                    color: Colors.amber.withValues(alpha: 0.45)),
                               ),
                             ),
                             icon: const Icon(Icons.chat_rounded,
@@ -2337,19 +2657,8 @@ class _CourierScreenState extends State<CourierScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      const Icon(Icons.shopping_bag,
-                          size: 16, color: Colors.amberAccent),
-                      const SizedBox(width: 6),
-                      Expanded(
-                          child: Text(
-                              'المنتجات: ${order['items_description'] ?? order['items_desc'] ?? ''}',
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 13))),
-                    ],
-                  ),
+                  const SizedBox(height: 8),
+                  _buildStructuredCourierItemsView(order),
                   const SizedBox(height: 6),
                   Text(
                       '🕒 وقت الطلب: ${OrderTimeHelper.formatDateTime(order['created_at'])}',
@@ -2408,10 +2717,10 @@ class _CourierScreenState extends State<CourierScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: Colors.orange.withOpacity(0.12),
+                        color: Colors.orange.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
-                            color: Colors.orangeAccent.withOpacity(0.4)),
+                            color: Colors.orangeAccent.withValues(alpha: 0.4)),
                       ),
                       child: const Text(
                         '💡 هذا الطلب يتطلب إدخال التسعيرة أولاً وإرسالها للعميل للموافقة قبل قبول الطلب والبدء بالتوصيل.',
@@ -2463,7 +2772,7 @@ class _CourierScreenState extends State<CourierScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                          color: Colors.orange.withOpacity(0.15),
+                          color: Colors.orange.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(8)),
                       child: Column(
                         children: [
@@ -2513,10 +2822,10 @@ class _CourierScreenState extends State<CourierScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: Colors.green.withOpacity(0.14),
+                        color: Colors.green.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
-                            color: Colors.greenAccent.withOpacity(0.45)),
+                            color: Colors.greenAccent.withValues(alpha: 0.45)),
                       ),
                       child: const Text(
                         '✅ وافق العميل على السعر النهائي، يمكنك الآن بدء التوصيل مباشرة.',
