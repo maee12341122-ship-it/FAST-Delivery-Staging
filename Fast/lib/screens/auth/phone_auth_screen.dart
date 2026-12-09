@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../providers/app_state.dart';
@@ -38,6 +39,7 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
   bool _isLoading = false;
   bool _obscurePassword = true;
   bool _isSubmittingCredentials = false;
+  String? _phoneValidationError;
 
   final SupabaseClient _supabase = Supabase.instance.client;
   String _formattedPhone = '';
@@ -53,12 +55,39 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
     unawaited(_checkExistingAdminOrCourierSession());
   }
 
+  /// استخراج الأرقام فقط وإزالة بادئة اليمن أو الصفر المحلي إن وجدت
+  String _extractDigitsOnly(String rawPhone) {
+    return rawPhone.replaceAll(RegExp(r'[^0-9]'), '').trim();
+  }
+
   String _normalizePhone(String rawPhone) {
-    String clean = rawPhone.trim().replaceAll(' ', '');
-    if (clean.startsWith('+967')) clean = clean.substring(4);
-    if (clean.startsWith('0')) clean = clean.substring(1);
-    if (clean.startsWith('967')) clean = clean.substring(3);
+    String clean = _extractDigitsOnly(rawPhone);
+    if (clean.startsWith('00967') && clean.length > 9) {
+      clean = clean.substring(5);
+    } else if (clean.startsWith('967') && clean.length > 9) {
+      clean = clean.substring(3);
+    } else if (clean.startsWith('0') && clean.length > 9) {
+      clean = clean.substring(1);
+    }
     return clean;
+  }
+
+  /// التحقق الصارم من أن الرقم يمني صحيح مكون من 9 أرقام فقط (ويرفض أي رقم من 10 أرقام أو أكثر أو أقل)
+  String? _validateYemenPhoneInput(String rawPhone) {
+    final digitsOnly = _extractDigitsOnly(rawPhone);
+    if (digitsOnly.isEmpty) {
+      return 'الرجاء إدخال رقم الهاتف';
+    }
+    if (digitsOnly.length >= 10) {
+      return 'رقم الهاتف يجب أن يتكون من 9 أرقام فقط ولا يُسمح بإدخال 10 أرقام أو أكثر';
+    }
+    if (digitsOnly.length < 9) {
+      return 'رقم الهاتف ناقص؛ يجب أن يتكون من 9 أرقام';
+    }
+    if (!RegExp(r'^(77|78|73|71|70)\d{7}$').hasMatch(digitsOnly)) {
+      return 'رقم الهاتف غير صحيح؛ يجب أن يبدأ بـ 77 أو 78 أو 73 أو 71 أو 70';
+    }
+    return null;
   }
 
   List<String> _buildLoginEmailCandidates(
@@ -363,18 +392,31 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
   }
 
   Future<void> _sendSupabaseOTP(AppState appState) async {
-    final phone = _phoneController.text.trim();
-    if (phone.isEmpty || phone.length < 9) {
+    final rawPhone = _phoneController.text.trim();
+    final validationMsg = _validateYemenPhoneInput(rawPhone);
+    if (validationMsg != null) {
+      setState(() => _phoneValidationError = validationMsg);
+      ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('الرجاء إدخال رقم هاتف صحيح')),
+        SnackBar(
+          content: Text(validationMsg),
+          backgroundColor: Colors.redAccent,
+        ),
       );
       return;
     }
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _phoneValidationError = null;
+      _isLoading = true;
+    });
 
     try {
-      final clean = _normalizePhone(phone);
+      final clean = _normalizePhone(rawPhone);
+      if (clean.length != 9) {
+        throw Exception(
+            'رقم الهاتف يجب أن يتكون من 9 أرقام فقط ولا يُسمح بإدخال 10 أرقام');
+      }
       _cleanPhoneInput = clean;
       _formattedPhone = '+967$clean';
       _pendingUserRecord = null;
@@ -818,6 +860,10 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
     const cardColor = Color(0xFF1E1E1E);
     const primaryGold = Colors.amber;
 
+    final int currentDigitsCount =
+        _extractDigitsOnly(_phoneController.text).length;
+    final bool isTenOrMoreDigits = currentDigitsCount >= 10;
+
     return GestureDetector(
       onTap: () => FocusScope.of(context).unfocus(),
       child: Directionality(
@@ -906,7 +952,7 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'أدخل رقم هاتفك لتلقي رمز التحقق عبر الواتساب',
+                        'أدخل رقم هاتفك (9 أرقام) لتلقي رمز التحقق عبر الواتساب',
                         style: TextStyle(color: Colors.grey, fontSize: 13),
                         textAlign: TextAlign.center,
                       ),
@@ -915,9 +961,30 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
                         controller: _phoneController,
                         focusNode: _phoneFocus,
                         keyboardType: TextInputType.phone,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(9),
+                        ],
+                        onChanged: (val) {
+                          setState(() {
+                            final digits = _extractDigitsOnly(val);
+                            if (digits.length >= 10) {
+                              _phoneValidationError =
+                                  'رقم الهاتف يجب أن يتكون من 9 أرقام فقط ولا يُسمح بإدخال 10 أرقام';
+                            } else if (_phoneValidationError != null) {
+                              _phoneValidationError =
+                                  _validateYemenPhoneInput(val);
+                            }
+                          });
+                        },
                         style: const TextStyle(color: Colors.white),
                         decoration: InputDecoration(
-                          labelText: 'رقم الهاتف',
+                          labelText: 'رقم الهاتف (9 أرقام)',
+                          hintText: '77xxxxxxx',
+                          hintStyle: const TextStyle(color: Colors.grey),
+                          errorText: _phoneValidationError,
+                          errorStyle: const TextStyle(
+                              color: Colors.redAccent, fontSize: 11.5),
                           labelStyle: const TextStyle(color: Colors.grey),
                           prefixIcon: const Icon(Icons.phone_android,
                               color: primaryGold),
@@ -932,6 +999,16 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
                             borderSide:
                                 const BorderSide(color: primaryGold, width: 2),
                           ),
+                          errorBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(
+                                color: Colors.redAccent, width: 1.5),
+                          ),
+                          focusedErrorBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(
+                                color: Colors.redAccent, width: 2),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 25),
@@ -942,8 +1019,9 @@ class _PhoneAuthScreenState extends State<PhoneAuthScreen> {
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
-                        onPressed:
-                            _isLoading ? null : () => _sendSupabaseOTP(appState),
+                        onPressed: (_isLoading || isTenOrMoreDigits)
+                            ? null
+                            : () => _sendSupabaseOTP(appState),
                         child: _isLoading
                             ? const SizedBox(
                                 width: 24,
