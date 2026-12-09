@@ -11,6 +11,7 @@ import 'order_time_helper.dart';
 import 'chat_screen.dart';
 import 'order_tracking_screen.dart';
 import 'home_screen.dart';
+import '../services/notification_service.dart';
 
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
   final cleanId = (rawOrderId ?? '').toString().trim();
@@ -75,7 +76,6 @@ class _CourierScreenState extends State<CourierScreen> {
       _verifyAndRestoreCourierSession();
     });
 
-    // مراقبة أوقات عمل المتجر وتغيّر اليوم لإغلاق الدوام تلقائياً بعد إغلاق المتجر
     _storeShiftWatcherTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
       final appState = Provider.of<AppState>(context, listen: false);
@@ -84,6 +84,23 @@ class _CourierScreenState extends State<CourierScreen> {
         unawaited(_evaluateDailyAttendance(appState, courier));
       }
     });
+  }
+
+  void _applyCourierNotificationContext(Map<String, dynamic> courier) {
+    final courierId = (courier['id'] ?? '').toString().trim();
+    final courierName =
+        (courier['name'] ?? courier['full_name'] ?? '').toString().trim();
+    final phone = (courier['phone'] ?? '').toString().trim();
+
+    NotificationService.setActiveContext(
+      phone: phone.isNotEmpty ? phone : null,
+      role: 'courier',
+      recipientId: courierId.isNotEmpty ? courierId : null,
+      courierId: courierId.isNotEmpty ? courierId : null,
+      courierName: courierName.isNotEmpty ? courierName : null,
+      isAdmin: false,
+    );
+    unawaited(NotificationService.requestPermissionAndFetchToken());
   }
 
   bool _isSameCourier(Map? a, Map? b) {
@@ -147,18 +164,17 @@ class _CourierScreenState extends State<CourierScreen> {
       unawaited(appState.fetchCourierAverages());
 
       if (appState.currentCourier != null) {
-        final courierId = (appState.currentCourier!['id'] ??
-                appState.currentCourier!['name'] ??
-                '')
-            .toString()
-            .trim();
+        final courierMap = Map<String, dynamic>.from(appState.currentCourier!);
+        _applyCourierNotificationContext(courierMap);
+        final courierId =
+            (courierMap['id'] ?? courierMap['name'] ?? '').toString().trim();
         if (courierId.isNotEmpty) {
           unawaited(_startLiveLocationUpdates(courierId));
         }
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
-        await _evaluateDailyAttendance(appState, appState.currentCourier!);
+        await _evaluateDailyAttendance(appState, courierMap);
         if (mounted) setState(() => _isLoadingSession = false);
         return;
       }
@@ -170,6 +186,7 @@ class _CourierScreenState extends State<CourierScreen> {
         final courierData =
             Map<String, dynamic>.from(jsonDecode(savedCourierJson) as Map);
         appState.currentCourier = courierData;
+        _applyCourierNotificationContext(courierData);
         final courierId =
             (courierData['id'] ?? courierData['name'] ?? '').toString().trim();
         if (courierId.isNotEmpty) {
@@ -207,18 +224,20 @@ class _CourierScreenState extends State<CourierScreen> {
         _kickOutUnauthorizedUser(
             'عذراً، لا تمتلك صلاحيات مندوب توصيل للوصول إلى هذه اللوحة 🚫');
       } else {
-        appState.currentCourier = courierRes;
-        await prefs.setString('saved_courier_session', jsonEncode(courierRes));
+        final courierMap = Map<String, dynamic>.from(courierRes);
+        appState.currentCourier = courierMap;
+        _applyCourierNotificationContext(courierMap);
+        await prefs.setString('saved_courier_session', jsonEncode(courierMap));
 
         final courierId =
-            (courierRes['id'] ?? courierRes['name'] ?? '').toString().trim();
+            (courierMap['id'] ?? courierMap['name'] ?? '').toString().trim();
         if (courierId.isNotEmpty) {
           unawaited(_startLiveLocationUpdates(courierId));
         }
         if (appState.orders.isEmpty) {
           unawaited(appState.fetchOrders());
         }
-        await _evaluateDailyAttendance(appState, courierRes);
+        await _evaluateDailyAttendance(appState, courierMap);
         if (mounted) setState(() => _isLoadingSession = false);
       }
     } catch (e) {
@@ -280,7 +299,6 @@ class _CourierScreenState extends State<CourierScreen> {
 
       final shouldBeCheckedIn = isStoreOpen && isSameDay && hasDbAttendanceFlag;
 
-      // إغلاق تلقائي إذا انتهى وقت عمل المتجر أو تغيّر اليوم
       if (!shouldBeCheckedIn && hasDbAttendanceFlag) {
         await _persistDailyAttendance(
           appState,
@@ -798,7 +816,6 @@ class _CourierScreenState extends State<CourierScreen> {
     if (_isWassalliServiceOrder(order)) return false;
     final status = order['status']?.toString().trim() ?? '';
 
-    // منع إعادة طلب إدخال سعر المنتجات بعد موافقة العميل النهائية أو أثناء التوصيل
     const blockedStatuses = {
       'delivered',
       'cancelled',
