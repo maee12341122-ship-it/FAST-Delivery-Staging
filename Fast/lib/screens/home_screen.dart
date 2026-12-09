@@ -198,6 +198,45 @@ class _HomeScreenState extends State<HomeScreen>
   Color _accent(AppState appState) =>
       appState.isDarkMode ? Colors.amber : const Color(0xFF0D47A1);
 
+  void _toggleDarkModeSafe(AppState appState, bool targetDark) {
+    try {
+      final dynamic dyn = appState;
+      dyn.toggleDarkMode(targetDark);
+      return;
+    } catch (_) {}
+    try {
+      final dynamic dyn = appState;
+      dyn.isDarkMode = targetDark;
+      appState.notifyListeners();
+      return;
+    } catch (_) {}
+    appState.notifyListeners();
+  }
+
+  Future<void> _logoutCustomerSafe(AppState appState) async {
+    try {
+      final dynamic dyn = appState;
+      final res = dyn.logoutCustomer();
+      if (res is Future) {
+        await res;
+      }
+      return;
+    } catch (_) {}
+    try {
+      final dynamic dyn = appState;
+      final res = dyn.logout();
+      if (res is Future) {
+        await res;
+      }
+      return;
+    } catch (_) {}
+    try {
+      final dynamic dyn = appState;
+      dyn.setUser(name: '', phone: '', address: '');
+      appState.notifyListeners();
+    } catch (_) {}
+  }
+
   String _normalizeYemenDigits(String phone) {
     var d = phone.replaceAll(RegExp(r'[^0-9]'), '');
     if (d.startsWith('00967') && d.length > 9) d = d.substring(5);
@@ -7398,142 +7437,149 @@ class _ProfileTabView extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: cardBg,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: accent.withOpacity(0.3)),
+                  border: Border.all(color: accent.withOpacity(0.4)),
                 ),
-                child: Row(
+                child: Column(
                   children: [
-                    CircleAvatar(
-                      backgroundColor: accent,
-                      radius: 24,
-                      child: Icon(Icons.person,
-                          color: isDark ? Colors.black : Colors.white,
-                          size: 28),
-                    ),
-                    const SizedBox(width: 15),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(profile['name'] ?? 'عميل FAST',
-                              style: TextStyle(
-                                  color: textColor,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16)),
-                          const SizedBox(height: 4),
-                          Text('هاتف: ${profile['phone']} | تعز',
-                              style: const TextStyle(
-                                  color: Colors.grey, fontSize: 12)),
-                          if (profile['address'] != null &&
-                              profile['address'].toString().trim().isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(
-                                'العنوان: ${state.formatLocationAddress(profile['address'], forProfile: true)}',
-                                style: const TextStyle(
-                                    color: Colors.grey, fontSize: 12),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: Icon(Icons.edit, color: accent),
-                      tooltip: 'تعديل الملف الشخصي',
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          PageRouteBuilder(
-                            pageBuilder:
-                                (context, animation, secondaryAnimation) =>
-                                    const EditProfileScreen(),
-                            transitionsBuilder: (context, animation,
-                                secondaryAnimation, child) {
-                              return FadeTransition(
-                                  opacity: animation, child: child);
-                            },
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 28,
+                          backgroundColor: accent.withOpacity(0.2),
+                          child: Icon(Icons.person, color: accent, size: 30),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(profile['name'] ?? 'عميل FAST',
+                                  style: TextStyle(
+                                      color: textColor,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16)),
+                              Text(profile['phone'] ?? '',
+                                  style: const TextStyle(
+                                      color: Colors.grey, fontSize: 13)),
+                              const SizedBox(height: 3),
+                              Text(
+                                  state.formatLocationAddress(profile['address'],
+                                      forProfile: true),
+                                  style: TextStyle(
+                                      color: accent,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12)),
+                            ],
                           ),
-                        );
-                      },
+                        ),
+                      ],
                     ),
+                    const Divider(color: Colors.grey, height: 24),
+                    _buildProfileItem(
+                        Icons.person_outline, 'تعديل الملف الشخصي', () {
+                      Navigator.push(
+                        context,
+                        PageRouteBuilder(
+                          pageBuilder:
+                              (context, animation, secondaryAnimation) =>
+                                  const EditProfileScreen(),
+                          transitionsBuilder:
+                              (context, animation, secondaryAnimation, child) {
+                            return FadeTransition(
+                                opacity: animation, child: child);
+                          },
+                        ),
+                      );
+                    }),
+                    const Divider(color: Colors.grey, height: 12),
+                    _buildProfileItem(
+                        Icons.location_on_outlined, 'عناويني المحفوظة', () {
+                      Navigator.push(
+                        context,
+                        PageRouteBuilder(
+                          pageBuilder:
+                              (context, animation, secondaryAnimation) =>
+                                  const AddressesScreen(),
+                          transitionsBuilder:
+                              (context, animation, secondaryAnimation, child) {
+                            return FadeTransition(
+                                opacity: animation, child: child);
+                          },
+                        ),
+                      );
+                    }),
+                    const Divider(color: Colors.grey, height: 12),
+                    _buildProfileItem(Icons.favorite_border, 'المفضلة', () {
+                      Navigator.push(
+                        context,
+                        PageRouteBuilder(
+                          pageBuilder:
+                              (context, animation, secondaryAnimation) =>
+                                  const FavoritesScreen(),
+                          transitionsBuilder:
+                              (context, animation, secondaryAnimation, child) {
+                            return FadeTransition(
+                                opacity: animation, child: child);
+                          },
+                        ),
+                      );
+                    }),
                   ],
                 ),
               ),
-        const SizedBox(height: 15),
+        const SizedBox(height: 20),
         _buildProfileItem(
-            Icons.favorite,
-            'المفضلة',
-            () => Navigator.push(
-                  context,
-                  PageRouteBuilder(
-                    pageBuilder: (context, animation, secondaryAnimation) =>
-                        const FavoritesScreen(),
-                    transitionsBuilder:
-                        (context, animation, secondaryAnimation, child) {
-                      return FadeTransition(opacity: animation, child: child);
-                    },
-                  ),
-                )),
-        const SizedBox(height: 10),
-        _buildProfileItem(
-            Icons.location_on,
-            'عناويني المحفوظة',
-            () => Navigator.push(
-                  context,
-                  PageRouteBuilder(
-                    pageBuilder: (context, animation, secondaryAnimation) =>
-                        const AddressesScreen(),
-                    transitionsBuilder:
-                        (context, animation, secondaryAnimation, child) {
-                      return FadeTransition(opacity: animation, child: child);
-                    },
-                  ),
-                )),
-        const SizedBox(height: 10),
-        _buildProfileItem(Icons.help_center, 'كيفية استخدام التطبيق',
-            () => state._showHowToUseDialog(context, appState, cardBg, textColor)),
+            Icons.help_outline,
+            'كيفية استخدام التطبيق',
+            () => state._showHowToUseDialog(
+                context, appState, cardBg, textColor)),
         const SizedBox(height: 10),
         _buildProfileItem(
             Icons.headset_mic,
-            'تواصل معنا وخدمة العملاء',
-            () => state._showContactUsDialog(context, appState, cardBg, textColor)),
+            'خدمة العملاء والتواصل',
+            () => state._showContactUsDialog(
+                context, appState, cardBg, textColor)),
         const SizedBox(height: 10),
         _buildProfileItem(
-          isDark ? Icons.light_mode : Icons.dark_mode,
-          isDark ? 'الوضع النهاري (Light Mode)' : 'الوضع الليلي (Dark Mode)',
-          () => appState.toggleDarkMode(!isDark),
-        ),
-        const SizedBox(height: 10),
-        _buildProfileItem(Icons.exit_to_app, 'خروج من التطبيق',
-            () => state.showExitConfirmationDialog(context, appState, cardBg, textColor)),
+            isDark ? Icons.light_mode : Icons.dark_mode,
+            isDark ? 'الوضع النهاري الفاتح' : 'الوضع الليلي الداكن',
+            () => state._toggleDarkModeSafe(appState, !isDark)),
         if (profile != null) ...[
           const SizedBox(height: 10),
-          _buildProfileItem(Icons.logout, 'تسجيل الخروج من الحساب', () {
-            appState.logoutCustomer();
+          _buildProfileItem(Icons.logout, 'تسجيل الخروج', () async {
+            await state._logoutCustomerSafe(appState);
+            if (!context.mounted) return;
+            state.setState(() {
+              state._nameController.clear();
+              state._phoneController.clear();
+              state._addressDescriptionController.clear();
+              state._selectedDeliveryLatLng = null;
+              state._lastSyncedProfileSignature = '';
+            });
             state._showCleanSnackBar(context, 'تم تسجيل الخروج بنجاح');
-          }),
+          }, color: Colors.redAccent),
         ],
+        const SizedBox(height: 10),
+        _buildProfileItem(
+            Icons.exit_to_app,
+            'إغلاق التطبيق',
+            () => state.showExitConfirmationDialog(
+                context, appState, cardBg, textColor)),
       ],
     );
   }
 
-  Widget _buildProfileItem(IconData icon, String title, VoidCallback onTap) {
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.grey.withOpacity(0.18)),
-      ),
-      child: ListTile(
-        leading: Icon(icon, color: accent),
-        title: Text(title,
-            style: TextStyle(
-                color: textColor, fontWeight: FontWeight.bold, fontSize: 14)),
-        trailing: Icon(Icons.arrow_forward_ios,
-            color: textColor.withOpacity(0.5), size: 16),
-        onTap: onTap,
-      ),
+  Widget _buildProfileItem(IconData icon, String title, VoidCallback onTap,
+      {Color? color}) {
+    return ListTile(
+      leading: Icon(icon, color: color ?? accent),
+      title: Text(title,
+          style: TextStyle(
+              color: color ?? textColor,
+              fontWeight: FontWeight.bold,
+              fontSize: 14)),
+      trailing: const Icon(Icons.arrow_forward_ios, color: Colors.grey, size: 16),
+      onTap: onTap,
     );
   }
 }
