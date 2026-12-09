@@ -164,10 +164,13 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     AppState appState,
     Map<String, dynamic> notif,
   ) async {
-    await appState.markNotificationAsRead(notif);
+    final merged = _mergeNotificationData(notif);
+    final notifId = (merged['id'] ?? '').toString().trim();
+    if (notifId.isNotEmpty) {
+      appState.markNotificationAsRead(notifId);
+    }
     if (!context.mounted) return;
 
-    final merged = _mergeNotificationData(notif);
     final orderId = _extractOrderIdFromNotification(merged);
     final chatId = _extractChatIdFromNotification(merged);
 
@@ -207,7 +210,8 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     // 3) إشعارات حالة/تحديث الطلب -> تفتح شاشة تتبع الطلب
     if (orderId != null &&
         orderId.isNotEmpty &&
-        (_isOrderTrackingNotification(merged) || _extractEventType(merged).isEmpty)) {
+        (_isOrderTrackingNotification(merged) ||
+            _extractEventType(merged).isEmpty)) {
       Navigator.push(
         context,
         MaterialPageRoute(
