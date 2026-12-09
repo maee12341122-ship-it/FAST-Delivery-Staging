@@ -468,7 +468,7 @@ class CourierRatingBottomSheet extends StatefulWidget {
   final String? displayOrderCode;
   final String courierName;
   final int initialStars;
-  final Future<void> Function(int rating, String comment, List<String> tags)
+  final Future<void> Function(int rating, String comment, List<String> tags)?
       onSubmit;
 
   const CourierRatingBottomSheet({
