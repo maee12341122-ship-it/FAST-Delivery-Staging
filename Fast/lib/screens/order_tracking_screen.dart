@@ -43,10 +43,11 @@ class OrderTrackingScreen extends StatefulWidget {
 }
 
 class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
+  static const LatLng _defaultTaizCenter = LatLng(13.5795, 44.0209);
+
   final MapController _mapController = MapController();
   LatLng? _courierPosition;
-  LatLng _customerPosition =
-      const LatLng(13.5795, 44.0209); // مركز تعز الافتراضي
+  LatLng _customerPosition = _defaultTaizCenter;
   bool _hasCustomCustomerCoords = false;
   bool _followCourier = true;
   bool _hasFittedInitialBounds = false;
@@ -65,6 +66,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   Map<String, dynamic>? _courierRatingData;
   bool _isLoadingRatings = false;
   bool _isSubmittingOrderAction = false;
+
   String? _lastObservedStatus;
   String? _lastObservedCourier;
   String? _lastObservedCourierId;
@@ -107,27 +109,27 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     super.initState();
 
     final String targetId = _resolveTargetOrderId();
-    if (targetId.isNotEmpty) {
-      Map<String, dynamic>? sourceOrder = widget.orderMap;
-      if (sourceOrder == null) {
-        final appState = context.read<AppState>();
-        final found = appState.orders.where(
-          (o) => o['id']?.toString().trim() == targetId,
-        );
-        if (found.isNotEmpty) {
-          sourceOrder = Map<String, dynamic>.from(found.first);
+    if (targetId.isEmpty) return;
+
+    Map<String, dynamic>? sourceOrder = widget.orderMap;
+    if (sourceOrder == null) {
+      final appState = context.read<AppState>();
+      for (final o in appState.orders) {
+        if (o['id']?.toString().trim() == targetId) {
+          sourceOrder = Map<String, dynamic>.from(o);
+          break;
         }
       }
-
-      if (sourceOrder != null) {
-        _applyInitialOrderSnapshot(sourceOrder);
-      } else {
-        unawaited(_fetchOrderFromSupabase(targetId));
-      }
-
-      unawaited(_subscribeToOrderUpdates(targetId));
-      unawaited(_fetchOrderRatings(targetId));
     }
+
+    if (sourceOrder != null) {
+      _applyInitialOrderSnapshot(sourceOrder);
+    } else {
+      unawaited(_fetchOrderFromSupabase(targetId));
+    }
+
+    unawaited(_subscribeToOrderUpdates(targetId));
+    unawaited(_fetchOrderRatings(targetId));
   }
 
   Future<void> _refreshOrderData() async {
@@ -145,13 +147,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
 
   void _applyInitialOrderSnapshot(Map<String, dynamic> sourceOrder) {
     _lastObservedStatus = sourceOrder['status']?.toString().trim();
-    _lastObservedCourier =
-        sourceOrder['assigned_courier']?.toString().trim();
+    _lastObservedCourier = sourceOrder['assigned_courier']?.toString().trim();
     _lastObservedCourierId = sourceOrder['courier_id']?.toString().trim();
     _extractCustomerCoordinates(sourceOrder);
 
     final appState = context.read<AppState>();
-    // إتاحة تتبع الموقع الحي للمشرف والمندوب فقط
     final isAdminOrCourier = _isPrivilegedUser(appState);
     final initialCourier = _lastObservedCourier ?? '';
     final initialCourierId = _lastObservedCourierId ?? '';
@@ -273,6 +273,12 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
+  bool _isValidLatLng(double? lat, double? lng) {
+    if (lat == null || lng == null) return false;
+    if (lat == 0.0 && lng == 0.0) return false;
+    return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  }
+
   LatLng? _parseLatLngFromText(String text) {
     if (text.isEmpty) return null;
     final matches = RegExp(
@@ -283,14 +289,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     for (final match in matches.reversed) {
       final lat = double.tryParse(match.group(1) ?? '');
       final lng = double.tryParse(match.group(2) ?? '');
-      if (lat != null &&
-          lng != null &&
-          (lat != 0.0 || lng != 0.0) &&
-          lat >= -90 &&
-          lat <= 90 &&
-          lng >= -180 &&
-          lng <= 180) {
-        return LatLng(lat, lng);
+      if (_isValidLatLng(lat, lng)) {
+        return LatLng(lat!, lng!);
       }
     }
     return null;
@@ -316,16 +316,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           double.tryParse(order['customer_lng']?.toString() ?? '') ??
           double.tryParse(order['delivery_lng']?.toString() ?? '');
 
-      if (latVal != null &&
-          lngVal != null &&
-          (latVal != 0.0 || lngVal != 0.0) &&
-          latVal >= -90 &&
-          latVal <= 90 &&
-          lngVal >= -180 &&
-          lngVal <= 180) {
+      if (_isValidLatLng(latVal, lngVal)) {
         if (mounted) {
           setState(() {
-            _customerPosition = LatLng(latVal, lngVal);
+            _customerPosition = LatLng(latVal!, lngVal!);
             _hasCustomCustomerCoords = true;
           });
         }
@@ -486,25 +480,47 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final rawLng = row['longitude'] ?? row['lng'] ?? row['lon'];
     final lat = double.tryParse(rawLat?.toString() ?? '');
     final lng = double.tryParse(rawLng?.toString() ?? '');
-    if (lat != null &&
-        lng != null &&
-        (lat != 0.0 || lng != 0.0) &&
-        lat >= -90 &&
-        lat <= 90 &&
-        lng >= -180 &&
-        lng <= 180) {
-      return LatLng(lat, lng);
+    if (_isValidLatLng(lat, lng)) {
+      return LatLng(lat!, lng!);
     }
     return null;
   }
 
+  void _updateCourierPosition(LatLng pos, {required double followZoom}) {
+    final isFirstFix = _courierPosition == null;
+    setState(() {
+      _courierPosition = pos;
+    });
+    if (isFirstFix && !_hasFittedInitialBounds) {
+      _hasFittedInitialBounds = true;
+      _fitCustomerAndCourierBounds();
+    } else if (_followCourier) {
+      safeMoveMapTo(pos, followZoom);
+    }
+  }
+
   Future<void> _fetchCourierRowOnce({
-    required String orderId,
     required Set<String> candidateKeys,
   }) async {
+    if (candidateKeys.isEmpty) return;
     Map<String, dynamic>? foundRow;
 
-    if (candidateKeys.isNotEmpty) {
+    try {
+      final res = await Supabase.instance.client
+          .from('courier_locations')
+          .select()
+          .inFilter('courier_id', candidateKeys.toList());
+
+      for (final raw in (res as List)) {
+        if (raw is Map) {
+          final candidate = Map<String, dynamic>.from(raw);
+          if (_extractCourierLatLngFromRow(candidate) != null) {
+            foundRow = candidate;
+            break;
+          }
+        }
+      }
+    } catch (_) {
       for (final key in candidateKeys) {
         try {
           final res = await Supabase.instance.client
@@ -526,16 +542,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     if (foundRow != null && mounted) {
       final pos = _extractCourierLatLngFromRow(foundRow);
       if (pos != null) {
-        final isFirstFix = _courierPosition == null;
-        setState(() {
-          _courierPosition = pos;
-        });
-        if (isFirstFix && !_hasFittedInitialBounds) {
-          _hasFittedInitialBounds = true;
-          _fitCustomerAndCourierBounds();
-        } else if (_followCourier) {
-          safeMoveMapTo(pos, 16.5);
-        }
+        _updateCourierPosition(pos, followZoom: 16.5);
       }
     }
   }
@@ -553,10 +560,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         courierName: courierName,
       );
 
-      await _fetchCourierRowOnce(
-        orderId: targetOrderId,
-        candidateKeys: candidateKeys,
-      );
+      await _fetchCourierRowOnce(candidateKeys: candidateKeys);
 
       final channelKey = targetOrderId.isNotEmpty
           ? 'order_$targetOrderId'
@@ -592,16 +596,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 if (matchesOrder || matchesCourier) {
                   final nextPos = _extractCourierLatLngFromRow(newData);
                   if (nextPos != null) {
-                    final isFirstFix = _courierPosition == null;
-                    setState(() {
-                      _courierPosition = nextPos;
-                    });
-                    if (isFirstFix && !_hasFittedInitialBounds) {
-                      _hasFittedInitialBounds = true;
-                      _fitCustomerAndCourierBounds();
-                    } else if (_followCourier) {
-                      safeMoveMapTo(nextPos, 17.0);
-                    }
+                    _updateCourierPosition(nextPos, followZoom: 17.0);
                   }
                 }
               },
@@ -613,10 +608,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
       _locationPollTimer = Timer.periodic(
         const Duration(seconds: 6),
         (_) => unawaited(
-          _fetchCourierRowOnce(
-            orderId: targetOrderId,
-            candidateKeys: candidateKeys,
-          ),
+          _fetchCourierRowOnce(candidateKeys: candidateKeys),
         ),
       );
     } catch (e) {
@@ -1228,47 +1220,44 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     super.dispose();
   }
 
+  Scaffold _buildStatusScaffold({required Widget body}) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text('تتبع الطلب', style: TextStyle(color: Colors.amber)),
+        iconTheme: const IconThemeData(color: Colors.amber),
+      ),
+      body: body,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
     final String targetId = _resolveTargetOrderId();
-    final order = appState.orders.firstWhere(
-      (o) => o['id'].toString().trim() == targetId,
-      orElse: () => _fetchedOrderFallback ?? widget.orderMap ?? {},
-    );
+    final int parsedOrderId = int.tryParse(targetId) ?? -1;
 
-    if (order.isEmpty && _isFetchingOrder) {
-      return Directionality(
-        textDirection: TextDirection.rtl,
-        child: Scaffold(
-          backgroundColor: const Color(0xFF121212),
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF1E1E1E),
-            title:
-                const Text('تتبع الطلب', style: TextStyle(color: Colors.amber)),
-            iconTheme: const IconThemeData(color: Colors.amber),
-          ),
-          body: const Center(
-            child: CircularProgressIndicator(color: Colors.amber),
-          ),
-        ),
-      );
+    Map<String, dynamic> order = const {};
+    for (final o in appState.orders) {
+      if (o['id'].toString().trim() == targetId) {
+        order = o;
+        break;
+      }
+    }
+    if (order.isEmpty) {
+      order = _fetchedOrderFallback ?? widget.orderMap ?? const {};
     }
 
     if (order.isEmpty) {
       return Directionality(
         textDirection: TextDirection.rtl,
-        child: Scaffold(
-          backgroundColor: const Color(0xFF121212),
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF1E1E1E),
-            title:
-                const Text('تتبع الطلب', style: TextStyle(color: Colors.amber)),
-            iconTheme: const IconThemeData(color: Colors.amber),
-          ),
-          body: const Center(
-            child: Text('عذراً، لم يتم العثور على تفاصيل هذا الطلب',
-                style: TextStyle(color: Colors.grey)),
+        child: _buildStatusScaffold(
+          body: Center(
+            child: _isFetchingOrder
+                ? const CircularProgressIndicator(color: Colors.amber)
+                : const Text('عذراً، لم يتم العثور على تفاصيل هذا الطلب',
+                    style: TextStyle(color: Colors.grey)),
           ),
         ),
       );
@@ -1277,13 +1266,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final String rawStatus =
         order['status']?.toString().trim() ?? 'waitingForPricing';
     final int currentStep = _stepFromStatus(rawStatus);
-    final steps = [
-      {'title': 'التأسيس', 'icon': Icons.receipt_long},
-      {'title': 'التسعير', 'icon': Icons.local_offer},
-      {'title': 'في الطريق', 'icon': Icons.two_wheeler},
-      {'title': 'الوصول', 'icon': Icons.location_on},
-      {'title': 'التسليم', 'icon': Icons.check_circle},
-    ];
     final double deliveryFee = appState.getOrderDeliveryFee(order);
     final double finalProductsPrice = appState.getOrderProductsTotal(order);
     final double grandTotal =
@@ -1291,7 +1273,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final String courierName =
         order['assigned_courier']?.toString() ?? 'مندوب عام';
 
-    // الموقع الحي للمشرف والمندوب فقط؛ العميل يحصل على البطاقة التفاعلية
     final bool isManagerOrCourier = _isPrivilegedUser(appState);
     final bool canShowLiveMap = isManagerOrCourier;
     final String headerOrderCode =
@@ -1304,6 +1285,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             rawStatus == 'final_pricing_sent_to_customer';
     final String areaDisplay = _cleanAddressForCustomer(order);
     final String distanceToCourier = _formatDistanceToCourier();
+
     final double? restaurantRatingVal = _restaurantRatingData != null
         ? double.tryParse(_restaurantRatingData!['rating']?.toString() ?? '')
         : null;
@@ -1375,298 +1357,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E1E),
-                  borderRadius: BorderRadius.circular(16),
-                  border:
-                      Border.all(color: Colors.amber.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: List.generate(steps.length, (index) {
-                    bool isCompleted = index <= currentStep;
-                    bool isCurrent = index == currentStep;
-                    return Expanded(
-                      child: Column(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color:
-                                  isCompleted ? Colors.amber : Colors.black45,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                  color: isCurrent
-                                      ? Colors.white
-                                      : Colors.transparent,
-                                  width: 2),
-                              boxShadow: isCurrent
-                                  ? [
-                                      BoxShadow(
-                                          color: Colors.amber
-                                              .withValues(alpha: 0.6),
-                                          blurRadius: 8)
-                                    ]
-                                  : [],
-                            ),
-                            child: Icon(
-                              steps[index]['icon'] as IconData,
-                              size: 16,
-                              color: isCompleted ? Colors.black : Colors.grey,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            steps[index]['title'].toString(),
-                            style: TextStyle(
-                              color: isCurrent
-                                  ? Colors.amber
-                                  : (isCompleted
-                                      ? Colors.white70
-                                      : Colors.grey),
-                              fontSize: 10,
-                              fontWeight: isCurrent
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ),
-              ),
+              _OrderProgressStepper(currentStep: currentStep),
               const SizedBox(height: 16),
               if (canShowLiveMap) ...[
-                Container(
-                  height: 280,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E1E),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                        color: Colors.amber.withValues(alpha: 0.4), width: 1.5),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    children: [
-                      FlutterMap(
-                        mapController: _mapController,
-                        options: MapOptions(
-                          initialCenter: _courierPosition ?? _customerPosition,
-                          initialZoom: 16.0,
-                          onPositionChanged: (camera, hasGesture) {
-                            if (hasGesture && _followCourier) {
-                              setState(() => _followCourier = false);
-                            }
-                          },
-                        ),
-                        children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            fallbackUrl:
-                                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-                            userAgentPackageName: 'com.fast.taiz',
-                            tileProvider: NetworkTileProvider(),
-                            maxZoom: 19,
-                            errorTileCallback: (tile, error, stackTrace) {},
-                          ),
-                          if (_courierPosition != null)
-                            PolylineLayer(
-                              polylines: [
-                                Polyline(
-                                  points: [
-                                    _courierPosition!,
-                                    _customerPosition,
-                                  ],
-                                  color: Colors.amber.withValues(alpha: 0.85),
-                                  strokeWidth: 3.5,
-                                ),
-                              ],
-                            ),
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: _customerPosition,
-                                width: 105,
-                                height: 68,
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.redAccent,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: const Text(
-                                        'موقع العميل',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    const Icon(Icons.location_pin,
-                                        color: Colors.redAccent, size: 40),
-                                  ],
-                                ),
-                              ),
-                              if (_courierPosition != null)
-                                Marker(
-                                  point: _courierPosition!,
-                                  width: 110,
-                                  height: 74,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 7, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black87,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                              color: Colors.greenAccent),
-                                        ),
-                                        child: Text(
-                                          courierName,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.greenAccent,
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Container(
-                                        padding: const EdgeInsets.all(7),
-                                        decoration: BoxDecoration(
-                                          color: Colors.amber,
-                                          shape: BoxShape.circle,
-                                          boxShadow: [
-                                            BoxShadow(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.5),
-                                                blurRadius: 8)
-                                          ],
-                                        ),
-                                        child: const Icon(
-                                            Icons.two_wheeler_rounded,
-                                            color: Colors.black,
-                                            size: 24),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      Positioned(
-                        top: 10,
-                        right: 10,
-                        left: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                                color: Colors.amber.withValues(alpha: 0.5)),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                _courierPosition != null
-                                    ? Icons.gps_fixed
-                                    : Icons.gps_not_fixed,
-                                color: _courierPosition != null
-                                    ? Colors.greenAccent
-                                    : Colors.amber,
-                                size: 15,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  _courierPosition != null
-                                      ? (distanceToCourier.isNotEmpty
-                                          ? 'تتبع حي ($courierName) • المسافة: $distanceToCourier'
-                                          : 'تتبع حي للمندوب ($courierName) • $areaDisplay')
-                                      : 'بانتظار إشارة موقع المندوب ($courierName) • $areaDisplay',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        bottom: 10,
-                        left: 10,
-                        right: 10,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            if (_courierPosition != null) ...[
-                              _buildMapOverlayChip(
-                                icon: _followCourier
-                                    ? Icons.my_location
-                                    : Icons.location_searching,
-                                label:
-                                    _followCourier ? 'متابعة حية' : 'تتبع المندوب',
-                                active: _followCourier,
-                                onTap: () {
-                                  setState(() {
-                                    _followCourier = !_followCourier;
-                                  });
-                                  if (_followCourier &&
-                                      _courierPosition != null) {
-                                    safeMoveMapTo(_courierPosition!, 16.8);
-                                  }
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                              _buildMapOverlayChip(
-                                icon: Icons.zoom_out_map_rounded,
-                                label: 'إظهار الطرفين',
-                                active: false,
-                                onTap: () {
-                                  setState(() => _followCourier = false);
-                                  _fitCustomerAndCourierBounds();
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            _buildMapOverlayChip(
-                              icon: Icons.person_pin_circle,
-                              label: 'موقع العميل',
-                              active: false,
-                              onTap: () {
-                                setState(() => _followCourier = false);
-                                safeMoveMapTo(_customerPosition, 16.5);
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                _buildLiveMapSection(
+                  courierName: courierName,
+                  areaDisplay: areaDisplay,
+                  distanceToCourier: distanceToCourier,
                 ),
                 const SizedBox(height: 16),
               ] else ...[
@@ -1676,11 +1373,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                   courierId: order['courier_id']?.toString(),
                   courierName: courierName,
                   isRated: courierRatingVal != null ||
-                      appState.ratedCourierOrderIds
-                          .contains(int.tryParse(targetId) ?? -1),
+                      appState.ratedCourierOrderIds.contains(parsedOrderId),
                   existingRating: courierRatingVal?.round() ??
-                      appState.ratedCourierOrderStars[
-                          int.tryParse(targetId) ?? -1],
+                      appState.ratedCourierOrderStars[parsedOrderId],
                   onSubmitRating: (stars, comment, tags) async {
                     final combinedComment = [
                       if (tags.isNotEmpty) tags.join(' • '),
@@ -1708,273 +1403,529 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 ),
                 const SizedBox(height: 16),
               ],
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E1E),
-                  borderRadius: BorderRadius.circular(16),
-                  border:
-                      Border.all(color: Colors.amber.withValues(alpha: 0.2)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('تفاصيل الطلب والأسعار',
-                        style: TextStyle(
-                            color: Colors.amber,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14)),
-                    const Divider(color: Colors.white12, height: 16),
-                    _buildStructuredItemsView(order),
-                    const SizedBox(height: 8),
-                    Text('العنوان: $areaDisplay',
-                        style:
-                            const TextStyle(color: Colors.grey, fontSize: 12)),
-                    const SizedBox(height: 6),
-                    Text(
-                      'وقت الطلب: ${OrderTimeHelper.formatDateTime(order['created_at'])}',
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.black26,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 13),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
-                            style: const TextStyle(
-                                color: Colors.amber,
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold),
-                          ),
-                          const Divider(color: Colors.white12, height: 8),
-                          Text(
-                            'الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
-                            style: const TextStyle(
-                                color: Colors.greenAccent,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (!isManagerOrCourier &&
-                        (isAdminInitialPricing || isFinalVariablePricing)) ...[
-                      const SizedBox(height: 14),
-                      if (isFinalVariablePricing)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Text(
-                            'تم تسعير المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي) لمتابعة الطلب؟',
-                            style: const TextStyle(
-                                color: Colors.amber,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green,
-                                foregroundColor: Colors.white,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                              ),
-                              onPressed: _isSubmittingOrderAction
-                                  ? null
-                                  : () => _handleCustomerPricingDecision(
-                                        context,
-                                        appState,
-                                        targetId,
-                                        approve: true,
-                                        isFinalVariablePricing:
-                                            isFinalVariablePricing,
-                                      ),
-                              icon: _isSubmittingOrderAction
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                          strokeWidth: 2, color: Colors.white))
-                                  : const Icon(Icons.check_circle, size: 18),
-                              label: Text(
-                                _isSubmittingOrderAction
-                                    ? 'جاري التأكيد...'
-                                    : (isFinalVariablePricing
-                                        ? 'موافقة ومتابعة الطلب'
-                                        : 'تأكيد السعر والموافقة'),
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(color: Colors.redAccent),
-                                foregroundColor: Colors.redAccent,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                              ),
-                              onPressed: _isSubmittingOrderAction
-                                  ? null
-                                  : () => _handleCustomerPricingDecision(
-                                        context,
-                                        appState,
-                                        targetId,
-                                        approve: false,
-                                      ),
-                              icon: const Icon(Icons.cancel, size: 18),
-                              label: const Text(
-                                'إلغاء الطلب',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 12),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
+              _buildOrderDetailsAndPricingCard(
+                context: context,
+                appState: appState,
+                targetId: targetId,
+                order: order,
+                areaDisplay: areaDisplay,
+                finalProductsPrice: finalProductsPrice,
+                deliveryFee: deliveryFee,
+                grandTotal: grandTotal,
+                isManagerOrCourier: isManagerOrCourier,
+                isAdminInitialPricing: isAdminInitialPricing,
+                isFinalVariablePricing: isFinalVariablePricing,
               ),
               const SizedBox(height: 16),
-              if (rawStatus == 'delivered') ...[
-                if (_isLoadingRatings)
-                  const Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: CircularProgressIndicator(color: Colors.amber),
-                    ),
-                  )
-                else if (!isManagerOrCourier) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _restaurantRatingData != null
-                                ? Colors.grey[800]
-                                : Colors.amber,
-                            foregroundColor: _restaurantRatingData != null
-                                ? Colors.white
-                                : Colors.black,
-                            minimumSize: const Size(double.infinity, 48),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                          icon: Icon(
-                              _restaurantRatingData != null
-                                  ? Icons.check
-                                  : Icons.store,
-                              size: 18),
-                          label: Text(
-                              _restaurantRatingData != null
-                                  ? 'تم تقييم المطعم'
-                                  : 'تقييم المطعم',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12)),
-                          onPressed: _restaurantRatingData != null
-                              ? null
-                              : () => _showRestaurantRatingDialog(
-                                  context, appState, targetId),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _courierRatingData != null
-                                ? Colors.grey[800]
-                                : Colors.amber,
-                            foregroundColor: _courierRatingData != null
-                                ? Colors.white
-                                : Colors.black,
-                            minimumSize: const Size(double.infinity, 48),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                          icon: Icon(
-                              _courierRatingData != null
-                                  ? Icons.check
-                                  : Icons.two_wheeler,
-                              size: 18),
-                          label: Text(
-                              _courierRatingData != null
-                                  ? 'تم تقييم المندوب'
-                                  : 'تقييم المندوب',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 12)),
-                          onPressed: _courierRatingData != null
-                              ? null
-                              : () => _showCourierRatingDialog(
-                                  context, appState, targetId, courierName),
-                        ),
-                      ),
-                    ],
-                  ),
-                ] else ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E1E),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                          color: Colors.amber.withValues(alpha: 0.3)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('تقييمات العميل لهذا الطلب:',
-                            style: TextStyle(
-                                color: Colors.amber,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14)),
-                        const SizedBox(height: 10),
-                        Text(
-                            'تقييم المطعم: ${restaurantRatingVal != null ? "$restaurantRatingVal / 5" : "لم يُقيم بعد"}',
-                            style: const TextStyle(
-                                color: Colors.white, fontSize: 13)),
-                        if (restaurantReviewVal.isNotEmpty)
-                          Text('ملاحظة المطعم: "$restaurantReviewVal"',
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 12)),
-                        const Divider(color: Colors.white12),
-                        Text(
-                            'تقييم المندوب: ${courierRatingVal != null ? "$courierRatingVal / 5" : "لم يُقيم بعد"}',
-                            style: const TextStyle(
-                                color: Colors.white, fontSize: 13)),
-                        if (courierReviewVal.isNotEmpty)
-                          Text('ملاحظة المندوب: "$courierReviewVal"',
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+              if (rawStatus == 'delivered')
+                _buildDeliveredRatingsSection(
+                  context: context,
+                  appState: appState,
+                  targetId: targetId,
+                  courierName: courierName,
+                  isManagerOrCourier: isManagerOrCourier,
+                  restaurantRatingVal: restaurantRatingVal,
+                  restaurantReviewVal: restaurantReviewVal,
+                  courierRatingVal: courierRatingVal,
+                  courierReviewVal: courierReviewVal,
+                ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildLiveMapSection({
+    required String courierName,
+    required String areaDisplay,
+    required String distanceToCourier,
+  }) {
+    return Container(
+      height: 280,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.4), width: 1.5),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: _courierPosition ?? _customerPosition,
+              initialZoom: 16.0,
+              onPositionChanged: (camera, hasGesture) {
+                if (hasGesture && _followCourier) {
+                  setState(() => _followCourier = false);
+                }
+              },
+            ),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                fallbackUrl:
+                    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                userAgentPackageName: 'com.fast.taiz',
+                tileProvider: NetworkTileProvider(),
+                maxZoom: 19,
+                errorTileCallback: (tile, error, stackTrace) {},
+              ),
+              if (_courierPosition != null)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: [
+                        _courierPosition!,
+                        _customerPosition,
+                      ],
+                      color: Colors.amber.withValues(alpha: 0.85),
+                      strokeWidth: 3.5,
+                    ),
+                  ],
+                ),
+              MarkerLayer(
+                markers: [
+                  Marker(
+                    point: _customerPosition,
+                    width: 105,
+                    height: 68,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'موقع العميل',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const Icon(Icons.location_pin,
+                            color: Colors.redAccent, size: 40),
+                      ],
+                    ),
+                  ),
+                  if (_courierPosition != null)
+                    Marker(
+                      point: _courierPosition!,
+                      width: 110,
+                      height: 74,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.black87,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.greenAccent),
+                            ),
+                            child: Text(
+                              courierName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.greenAccent,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Container(
+                            padding: const EdgeInsets.all(7),
+                            decoration: BoxDecoration(
+                              color: Colors.amber,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.5),
+                                    blurRadius: 8)
+                              ],
+                            ),
+                            child: const Icon(Icons.two_wheeler_rounded,
+                                color: Colors.black, size: 24),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          Positioned(
+            top: 10,
+            right: 10,
+            left: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    _courierPosition != null
+                        ? Icons.gps_fixed
+                        : Icons.gps_not_fixed,
+                    color: _courierPosition != null
+                        ? Colors.greenAccent
+                        : Colors.amber,
+                    size: 15,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _courierPosition != null
+                          ? (distanceToCourier.isNotEmpty
+                              ? 'تتبع حي ($courierName) • المسافة: $distanceToCourier'
+                              : 'تتبع حي للمندوب ($courierName) • $areaDisplay')
+                          : 'بانتظار إشارة موقع المندوب ($courierName) • $areaDisplay',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 10,
+            left: 10,
+            right: 10,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (_courierPosition != null) ...[
+                  _buildMapOverlayChip(
+                    icon: _followCourier
+                        ? Icons.my_location
+                        : Icons.location_searching,
+                    label: _followCourier ? 'متابعة حية' : 'تتبع المندوب',
+                    active: _followCourier,
+                    onTap: () {
+                      setState(() {
+                        _followCourier = !_followCourier;
+                      });
+                      if (_followCourier && _courierPosition != null) {
+                        safeMoveMapTo(_courierPosition!, 16.8);
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _buildMapOverlayChip(
+                    icon: Icons.zoom_out_map_rounded,
+                    label: 'إظهار الطرفين',
+                    active: false,
+                    onTap: () {
+                      setState(() => _followCourier = false);
+                      _fitCustomerAndCourierBounds();
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                _buildMapOverlayChip(
+                  icon: Icons.person_pin_circle,
+                  label: 'موقع العميل',
+                  active: false,
+                  onTap: () {
+                    setState(() => _followCourier = false);
+                    safeMoveMapTo(_customerPosition, 16.5);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderDetailsAndPricingCard({
+    required BuildContext context,
+    required AppState appState,
+    required String targetId,
+    required Map<String, dynamic> order,
+    required String areaDisplay,
+    required double finalProductsPrice,
+    required double deliveryFee,
+    required double grandTotal,
+    required bool isManagerOrCourier,
+    required bool isAdminInitialPricing,
+    required bool isFinalVariablePricing,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('تفاصيل الطلب والأسعار',
+              style: TextStyle(
+                  color: Colors.amber,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14)),
+          const Divider(color: Colors.white12, height: 16),
+          _buildStructuredItemsView(order),
+          const SizedBox(height: 8),
+          Text('العنوان: $areaDisplay',
+              style: const TextStyle(color: Colors.grey, fontSize: 12)),
+          const SizedBox(height: 6),
+          Text(
+            'وقت الطلب: ${OrderTimeHelper.formatDateTime(order['created_at'])}',
+            style: const TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'سعر المنتجات: ${finalProductsPrice.toStringAsFixed(0)} ر.ي',
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي',
+                  style: const TextStyle(
+                      color: Colors.amber,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold),
+                ),
+                const Divider(color: Colors.white12, height: 8),
+                Text(
+                  'الإجمالي الكلي: ${grandTotal.toStringAsFixed(0)} ر.ي',
+                  style: const TextStyle(
+                      color: Colors.greenAccent,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+          if (!isManagerOrCourier &&
+              (isAdminInitialPricing || isFinalVariablePricing)) ...[
+            const SizedBox(height: 14),
+            if (isFinalVariablePricing)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  'تم تسعير المنتجات المتغيرة (${finalProductsPrice.toStringAsFixed(0)} ر.ي). هل توافق على الإجمالي الكلي (${grandTotal.toStringAsFixed(0)} ر.ي) لمتابعة الطلب؟',
+                  style: const TextStyle(
+                      color: Colors.amber,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold),
+                ),
+              ),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: _isSubmittingOrderAction
+                        ? null
+                        : () => _handleCustomerPricingDecision(
+                              context,
+                              appState,
+                              targetId,
+                              approve: true,
+                              isFinalVariablePricing: isFinalVariablePricing,
+                            ),
+                    icon: _isSubmittingOrderAction
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.check_circle, size: 18),
+                    label: Text(
+                      _isSubmittingOrderAction
+                          ? 'جاري التأكيد...'
+                          : (isFinalVariablePricing
+                              ? 'موافقة ومتابعة الطلب'
+                              : 'تأكيد السعر والموافقة'),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Colors.redAccent),
+                      foregroundColor: Colors.redAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: _isSubmittingOrderAction
+                        ? null
+                        : () => _handleCustomerPricingDecision(
+                              context,
+                              appState,
+                              targetId,
+                              approve: false,
+                            ),
+                    icon: const Icon(Icons.cancel, size: 18),
+                    label: const Text(
+                      'إلغاء الطلب',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeliveredRatingsSection({
+    required BuildContext context,
+    required AppState appState,
+    required String targetId,
+    required String courierName,
+    required bool isManagerOrCourier,
+    required double? restaurantRatingVal,
+    required String restaurantReviewVal,
+    required double? courierRatingVal,
+    required String courierReviewVal,
+  }) {
+    if (_isLoadingRatings) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: CircularProgressIndicator(color: Colors.amber),
+        ),
+      );
+    }
+
+    if (!isManagerOrCourier) {
+      return Row(
+        children: [
+          Expanded(
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    _restaurantRatingData != null ? Colors.grey[800] : Colors.amber,
+                foregroundColor:
+                    _restaurantRatingData != null ? Colors.white : Colors.black,
+                minimumSize: const Size(double.infinity, 48),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              icon: Icon(
+                  _restaurantRatingData != null ? Icons.check : Icons.store,
+                  size: 18),
+              label: Text(
+                  _restaurantRatingData != null
+                      ? 'تم تقييم المطعم'
+                      : 'تقييم المطعم',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 12)),
+              onPressed: _restaurantRatingData != null
+                  ? null
+                  : () =>
+                      _showRestaurantRatingDialog(context, appState, targetId),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    _courierRatingData != null ? Colors.grey[800] : Colors.amber,
+                foregroundColor:
+                    _courierRatingData != null ? Colors.white : Colors.black,
+                minimumSize: const Size(double.infinity, 48),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              icon: Icon(
+                  _courierRatingData != null ? Icons.check : Icons.two_wheeler,
+                  size: 18),
+              label: Text(
+                  _courierRatingData != null
+                      ? 'تم تقييم المندوب'
+                      : 'تقييم المندوب',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 12)),
+              onPressed: _courierRatingData != null
+                  ? null
+                  : () => _showCourierRatingDialog(
+                      context, appState, targetId, courierName),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('تقييمات العميل لهذا الطلب:',
+              style: TextStyle(
+                  color: Colors.amber,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14)),
+          const SizedBox(height: 10),
+          Text(
+              'تقييم المطعم: ${restaurantRatingVal != null ? "$restaurantRatingVal / 5" : "لم يُقيم بعد"}',
+              style: const TextStyle(color: Colors.white, fontSize: 13)),
+          if (restaurantReviewVal.isNotEmpty)
+            Text('ملاحظة المطعم: "$restaurantReviewVal"',
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          const Divider(color: Colors.white12),
+          Text(
+              'تقييم المندوب: ${courierRatingVal != null ? "$courierRatingVal / 5" : "لم يُقيم بعد"}',
+              style: const TextStyle(color: Colors.white, fontSize: 13)),
+          if (courierReviewVal.isNotEmpty)
+            Text('ملاحظة المندوب: "$courierReviewVal"',
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        ],
       ),
     );
   }
@@ -2015,6 +1966,80 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _OrderProgressStepper extends StatelessWidget {
+  final int currentStep;
+
+  const _OrderProgressStepper({required this.currentStep});
+
+  static const List<Map<String, Object>> _steps = [
+    {'title': 'التأسيس', 'icon': Icons.receipt_long},
+    {'title': 'التسعير', 'icon': Icons.local_offer},
+    {'title': 'في الطريق', 'icon': Icons.two_wheeler},
+    {'title': 'الوصول', 'icon': Icons.location_on},
+    {'title': 'التسليم', 'icon': Icons.check_circle},
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: List.generate(_steps.length, (index) {
+          final bool isCompleted = index <= currentStep;
+          final bool isCurrent = index == currentStep;
+          return Expanded(
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: isCompleted ? Colors.amber : Colors.black45,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: isCurrent ? Colors.white : Colors.transparent,
+                        width: 2),
+                    boxShadow: isCurrent
+                        ? [
+                            BoxShadow(
+                                color: Colors.amber.withValues(alpha: 0.6),
+                                blurRadius: 8)
+                          ]
+                        : const [],
+                  ),
+                  child: Icon(
+                    _steps[index]['icon'] as IconData,
+                    size: 16,
+                    color: isCompleted ? Colors.black : Colors.grey,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _steps[index]['title'].toString(),
+                  style: TextStyle(
+                    color: isCurrent
+                        ? Colors.amber
+                        : (isCompleted ? Colors.white70 : Colors.grey),
+                    fontSize: 10,
+                    fontWeight:
+                        isCurrent ? FontWeight.bold : FontWeight.normal,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          );
+        }),
       ),
     );
   }
