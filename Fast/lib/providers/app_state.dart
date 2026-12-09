@@ -141,6 +141,11 @@ class AppState extends ChangeNotifier {
   final LocalStorageService _localStorage = LocalStorageService();
   final http.Client _httpClient = http.Client();
 
+  SharedPreferences? _prefsInstance;
+  Future<SharedPreferences> _getPrefs() async {
+    return _prefsInstance ??= await SharedPreferences.getInstance();
+  }
+
   StreamSubscription<AuthState>? _authSub;
   StreamSubscription<List<Map<String, dynamic>>>? _settingsSub;
   StreamSubscription<List<Map<String, dynamic>>>? _storeSettingsSub;
@@ -151,6 +156,8 @@ class AppState extends ChangeNotifier {
   RealtimeChannel? _couriersChannel;
   Timer? _ordersResyncTimer;
   Timer? _messagesResyncTimer;
+  Timer? _notifyDebounceTimer;
+  bool _hasPendingNotify = false;
   DateTime? _lastPolledMessageTimestamp;
 
   static const Duration _fastNetworkTimeout = Duration(seconds: 12);
@@ -163,6 +170,8 @@ class AppState extends ChangeNotifier {
 
   bool _isDisposed = false;
   bool _isCreatingOrder = false;
+  bool _isSilentRefreshingOrders = false;
+  bool _isPollingMessages = false;
   String? _lastOrderFingerprint;
   DateTime? _lastOrderSentAt;
   bool _isManualAuthInProgress = false;
@@ -175,6 +184,12 @@ class AppState extends ChangeNotifier {
   final Map<String, DateTime> _recentDispatchTimestamps = <String, DateTime>{};
   final Map<String, DateTime> _recentOrderStatusNotifTimestamps =
       <String, DateTime>{};
+
+  final Map<String, String> _logoLookupCache = <String, String>{};
+  final Map<String, List<ProductModel>> _categoryProductsCache =
+      <String, List<ProductModel>>{};
+  final Map<String, List<String>> _subCategoriesCache =
+      <String, List<String>>{};
 
   List<Map<String, dynamic>> orders = [];
 
@@ -192,15 +207,34 @@ class AppState extends ChangeNotifier {
     _initAuthListener();
   }
 
-  void _safeNotifyListeners() {
-    if (!_isDisposed) {
+  void _invalidateCatalogCaches() {
+    _logoLookupCache.clear();
+    _categoryProductsCache.clear();
+    _subCategoriesCache.clear();
+  }
+
+  void _safeNotifyListeners({bool immediate = false}) {
+    if (_isDisposed) return;
+    if (immediate) {
+      _notifyDebounceTimer?.cancel();
+      _hasPendingNotify = false;
       notifyListeners();
+      return;
     }
+    _hasPendingNotify = true;
+    if (_notifyDebounceTimer?.isActive ?? false) return;
+    _notifyDebounceTimer = Timer(const Duration(milliseconds: 16), () {
+      if (!_isDisposed && _hasPendingNotify) {
+        _hasPendingNotify = false;
+        notifyListeners();
+      }
+    });
   }
 
   @override
   void dispose() {
     _isDisposed = true;
+    _notifyDebounceTimer?.cancel();
     _ordersResyncTimer?.cancel();
     _messagesResyncTimer?.cancel();
     if (_authSub != null) unawaited(_authSub!.cancel());
@@ -987,30 +1021,38 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _initializeApplicationState() async {
-    await checkPrivacyPolicyStatus();
-    await _loadFavoritesFromPrefs();
-    await _loadUserSession();
-    await _checkInitialSessions();
+    await Future.wait([
+      checkPrivacyPolicyStatus(),
+      _loadFavoritesFromPrefs(),
+      _loadUserSession(),
+      _checkInitialSessions(),
+    ]);
     _syncNotificationServiceContext();
     unawaited(ReliablePushService.initialize());
     await _loadSavedNotificationsForCurrentRole();
     unawaited(fetchNotificationsFromSupabase());
     unawaited(syncFcmTokenForCurrentUsers());
-    await fetchStoreSettings();
-    await fetchRestaurantsAndCategories();
-    await fetchProductsFromSupabase();
+
+    await Future.wait([
+      fetchStoreSettings(),
+      fetchRestaurantsAndCategories(),
+      fetchProductsFromSupabase(),
+    ]);
+
     if (isAdminLoggedIn || currentCourier != null) {
       await fetchCouriersFromSupabase();
       listenToCouriersRealtime();
     }
-    await fetchRestaurantAverages();
-    await fetchCourierAverages();
-    await fetchPopularStats();
-    unawaited(recordVisitorVisit());
-    await fetchTotalVisitorsCount();
-    if (isAdminLoggedIn) {
-      unawaited(fetchAdminFinancialReports());
-    }
+
+    unawaited(Future.wait([
+      fetchRestaurantAverages(),
+      fetchCourierAverages(),
+      fetchPopularStats(),
+      recordVisitorVisit(),
+      fetchTotalVisitorsCount(),
+      if (isAdminLoggedIn) fetchAdminFinancialReports(),
+    ]));
+
     listenToOrdersRealtime();
     listenToMessagesRealtime();
     listenToNotificationsRealtime();
@@ -1021,7 +1063,7 @@ class AppState extends ChangeNotifier {
 
   void _startPeriodicOrdersResync() {
     _ordersResyncTimer?.cancel();
-    _ordersResyncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    _ordersResyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (_isDisposed || !isConnectedToInternet) return;
       if (isAdminLoggedIn || currentCourier != null) {
         unawaited(fetchCouriersFromSupabase());
@@ -1037,13 +1079,15 @@ class AppState extends ChangeNotifier {
     _messagesResyncTimer?.cancel();
     _lastPolledMessageTimestamp ??=
         DateTime.now().toUtc().subtract(const Duration(seconds: 30));
-    _messagesResyncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+    _messagesResyncTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       if (_isDisposed || !isConnectedToInternet) return;
       unawaited(_pollRecentMessagesFallback());
     });
   }
 
   Future<void> _pollRecentMessagesFallback() async {
+    if (_isPollingMessages) return;
+    _isPollingMessages = true;
     try {
       final since = (_lastPolledMessageTimestamp ??
               DateTime.now().toUtc().subtract(const Duration(seconds: 30)))
@@ -1067,7 +1111,10 @@ class AppState extends ChangeNotifier {
         }
         _handleIncomingChatMessage(msg, showSystemLocal: true);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isPollingMessages = false;
+    }
   }
 
   String _ordersSignature(List<Map<String, dynamic>> list) {
@@ -1079,13 +1126,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _silentRefreshOrders() async {
-    unawaited(fetchNotificationsFromSupabase());
+    if (_isSilentRefreshingOrders) return;
+    _isSilentRefreshingOrders = true;
     try {
+      unawaited(fetchNotificationsFromSupabase());
       final List<Map<String, dynamic>> list;
       if (isAdminLoggedIn || currentCourier != null) {
         final data = await supabase
             .from('orders')
             .select()
+            .order('created_at', ascending: false)
+            .limit(150)
             .timeout(_fastNetworkTimeout);
         list = List<Map<String, dynamic>>.from(data)
             .map(_normalizeOrderFinancials)
@@ -1104,7 +1155,10 @@ class AppState extends ChangeNotifier {
         }
         _safeNotifyListeners();
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isSilentRefreshingOrders = false;
+    }
   }
 
   void _syncNotificationServiceContext() {
@@ -1260,6 +1314,14 @@ class AppState extends ChangeNotifier {
     final Map<String, int> stCounts = {};
     final Map<String, int> catCounts = {};
 
+    final Map<String, ProductModel> productByLowerName = {};
+    for (final p in _products) {
+      final pLower = p.name.trim().toLowerCase();
+      if (pLower.isNotEmpty) {
+        productByLowerName[pLower] = p;
+      }
+    }
+
     void bumpProduct(ProductModel p, int qty) {
       final addQty = qty > 0 ? qty : 1;
       final pKey = p.name.trim().toLowerCase();
@@ -1295,14 +1357,14 @@ class AppState extends ChangeNotifier {
           prodCounts[lowerName] =
               (prodCounts[lowerName] ?? 0) + (qty > 0 ? qty : 1);
 
-          ProductModel? matchedProduct;
-          for (final p in _products) {
-            final pLower = p.name.trim().toLowerCase();
-            if (pLower == lowerName ||
-                lowerName.contains(pLower) ||
-                pLower.contains(lowerName)) {
-              matchedProduct = p;
-              break;
+          ProductModel? matchedProduct = productByLowerName[lowerName];
+          if (matchedProduct == null) {
+            for (final entry in productByLowerName.entries) {
+              if (lowerName.contains(entry.key) ||
+                  entry.key.contains(lowerName)) {
+                matchedProduct = entry.value;
+                break;
+              }
             }
           }
           if (matchedProduct != null) {
@@ -1336,10 +1398,9 @@ class AppState extends ChangeNotifier {
               .toString()
               .toLowerCase();
           if (desc.isNotEmpty) {
-            for (final p in _products) {
-              final pLower = p.name.trim().toLowerCase();
-              if (pLower.isNotEmpty && desc.contains(pLower)) {
-                bumpProduct(p, 1);
+            for (final entry in productByLowerName.entries) {
+              if (desc.contains(entry.key)) {
+                bumpProduct(entry.value, 1);
               }
             }
           }
@@ -1352,6 +1413,8 @@ class AppState extends ChangeNotifier {
     productOrderCounts = prodCounts;
     storeOrderCounts = stCounts;
     categoryOrderCounts = catCounts;
+    _categoryProductsCache.clear();
+    _subCategoriesCache.clear();
     _safeNotifyListeners();
   }
 
@@ -1449,35 +1512,58 @@ class AppState extends ChangeNotifier {
   String _resolveFallbackLogoForName(String name) {
     final clean = name.trim();
     if (clean.isEmpty) return '';
+    final lowerKey = clean.toLowerCase();
+    if (_logoLookupCache.containsKey(lowerKey)) {
+      return _logoLookupCache[lowerKey]!;
+    }
+
+    String resolved = '';
     for (final r in restaurantsList) {
       final rName = (r['name'] ?? r['title'] ?? '').toString().trim();
-      if (rName.toLowerCase() == clean.toLowerCase()) {
+      if (rName.toLowerCase() == lowerKey) {
         final logo = _extractLogoUrl(r);
-        if (logo.isNotEmpty) return logo;
+        if (logo.isNotEmpty) {
+          resolved = logo;
+          break;
+        }
       }
     }
-    for (final hp in homeProjectsList) {
-      final hpName = (hp['name'] ?? hp['title'] ?? '').toString().trim();
-      if (hpName.toLowerCase() == clean.toLowerCase()) {
-        final logo = _extractLogoUrl(hp);
-        if (logo.isNotEmpty) return logo;
+    if (resolved.isEmpty) {
+      for (final hp in homeProjectsList) {
+        final hpName = (hp['name'] ?? hp['title'] ?? '').toString().trim();
+        if (hpName.toLowerCase() == lowerKey) {
+          final logo = _extractLogoUrl(hp);
+          if (logo.isNotEmpty) {
+            resolved = logo;
+            break;
+          }
+        }
       }
     }
-    for (final p in products) {
-      if (p.restaurantName.trim().toLowerCase() == clean.toLowerCase() &&
-          p.imageUrl.trim().isNotEmpty) {
-        return p.imageUrl.trim();
+    if (resolved.isEmpty) {
+      for (final p in products) {
+        if (p.restaurantName.trim().toLowerCase() == lowerKey &&
+            p.imageUrl.trim().isNotEmpty) {
+          resolved = p.imageUrl.trim();
+          break;
+        }
       }
     }
-    return '';
+
+    _logoLookupCache[lowerKey] = resolved;
+    return resolved;
   }
 
   Future<void> fetchRestaurantsAndCategories() async {
     try {
-      final restRes = await supabase
-          .from('restaurants')
-          .select()
-          .timeout(_fastNetworkTimeout);
+      final results = await Future.wait([
+        supabase.from('restaurants').select().timeout(_fastNetworkTimeout),
+        supabase.from('categories').select().timeout(_fastNetworkTimeout),
+      ]);
+
+      final restRes = results[0];
+      final catRes = results[1];
+
       restaurantsList = List<Map<String, dynamic>>.from(restRes).map((row) {
         final rawCat = (row['category'] ?? row['type'] ?? '').toString().trim();
         final normalizedCat =
@@ -1496,10 +1582,6 @@ class AppState extends ChangeNotifier {
         };
       }).toList();
 
-      final catRes = await supabase
-          .from('categories')
-          .select()
-          .timeout(_fastNetworkTimeout);
       final fetchedCategories = List<Map<String, dynamic>>.from(catRes);
       final hasHomeProjects = fetchedCategories.any((c) {
         final n = (c['name'] ?? '').toString().trim();
@@ -1567,6 +1649,8 @@ class AppState extends ChangeNotifier {
         }
       }
 
+      _invalidateCatalogCaches();
+
       for (final r in restaurantsList) {
         if (_extractLogoUrl(r).isEmpty) {
           final name = (r['name'] ?? '').toString().trim();
@@ -1598,6 +1682,10 @@ class AppState extends ChangeNotifier {
   List<String> getSubCategoriesForStore(String storeName, {String? category}) {
     final targetStore = storeName.trim().toLowerCase();
     final targetCat = (category ?? '').trim().toLowerCase();
+    final cacheKey = '$targetStore|$targetCat';
+    final cached = _subCategoriesCache[cacheKey];
+    if (cached != null) return cached;
+
     final Map<String, int> subScores = {};
 
     for (final p in _products) {
@@ -1616,26 +1704,34 @@ class AppState extends ChangeNotifier {
 
     final sections = subScores.keys.toList();
     sections.sort((a, b) => (subScores[b] ?? 0).compareTo(subScores[a] ?? 0));
-    return sections;
+    final unmodifiable = List<String>.unmodifiable(sections);
+    _subCategoriesCache[cacheKey] = unmodifiable;
+    return unmodifiable;
   }
 
   List<ProductModel> getProductsByCategoryOrRestaurant(String? query) {
+    final cacheKey = (query ?? '').trim().toLowerCase();
+    final cached = _categoryProductsCache[cacheKey];
+    if (cached != null) return cached;
+
     final List<ProductModel> base;
     if (query == null || query.isEmpty || query == 'الكل') {
-      base = List<ProductModel>.from(products);
+      base = List<ProductModel>.from(_products);
     } else {
-      final normalizedQuery = query.trim().toLowerCase();
-      base = products.where((p) {
-        return p.category.trim().toLowerCase() == normalizedQuery ||
-            p.restaurantName.trim().toLowerCase() == normalizedQuery;
+      base = _products.where((p) {
+        return p.category.trim().toLowerCase() == cacheKey ||
+            p.restaurantName.trim().toLowerCase() == cacheKey;
       }).toList();
     }
     base.sort(
         (a, b) => getProductOrderScore(b).compareTo(getProductOrderScore(a)));
-    return base;
+    final unmodifiable = List<ProductModel>.unmodifiable(base);
+    _categoryProductsCache[cacheKey] = unmodifiable;
+    return unmodifiable;
   }
 
   void setSelectedCategory(String? categoryName) {
+    if (selectedCategory == categoryName) return;
     selectedCategory = categoryName;
     _safeNotifyListeners();
   }
@@ -1657,6 +1753,8 @@ class AppState extends ChangeNotifier {
           final initialData = await supabase
               .from('orders')
               .select()
+              .order('created_at', ascending: false)
+              .limit(150)
               .timeout(_fastNetworkTimeout);
           orders = List<Map<String, dynamic>>.from(initialData)
               .map(_normalizeOrderFinancials)
@@ -1666,6 +1764,8 @@ class AppState extends ChangeNotifier {
         final initialData = await supabase
             .from('orders')
             .select()
+            .order('created_at', ascending: false)
+            .limit(150)
             .timeout(_fastNetworkTimeout);
         orders = List<Map<String, dynamic>>.from(initialData)
             .map(_normalizeOrderFinancials)
@@ -1688,7 +1788,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> checkPrivacyPolicyStatus() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       hasAcceptedPrivacyPolicy = prefs.getBool('privacy_accepted') ?? false;
       _safeNotifyListeners();
     } catch (e) {
@@ -1698,7 +1798,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> setPrivacyPolicyAccepted(bool accepted) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       await prefs.setBool('privacy_accepted', accepted);
       hasAcceptedPrivacyPolicy = accepted;
       _safeNotifyListeners();
@@ -1808,7 +1908,9 @@ class AppState extends ChangeNotifier {
     try {
       final response = await supabase
           .from('orders')
-          .select()
+          .select(
+            'status, products_total, items_price, products_price, total_price, total_amount, total, delivery_fee, is_settled, created_at',
+          )
           .timeout(_fastNetworkTimeout);
 
       var revenue = 0.0;
@@ -2252,7 +2354,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadFavoritesFromPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       final saved = prefs.getStringList(_favoritesStorageKey);
       if (saved != null) {
         _favoriteProductIds
@@ -2267,7 +2369,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _persistFavoritesToPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       await prefs.setStringList(_favoritesStorageKey, _favoriteProductIds);
     } catch (e) {
       debugPrint('تعذر حفظ المفضلة: $e');
@@ -2401,7 +2503,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadUserAddressesFromPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       final addressesJson = prefs.getString('user_saved_addresses_json');
       if (addressesJson != null && addressesJson.isNotEmpty) {
         final List<dynamic> decodedList = jsonDecode(addressesJson);
@@ -2427,7 +2529,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _saveUserAddressesFromPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       final encodedItems = _userAddresses.map((a) {
         return {
           'id': a.id,
@@ -2449,7 +2551,7 @@ class AppState extends ChangeNotifier {
   Future<String> _resolveCustomerPhoneForRating(int orderId) async {
     var phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
     if (phone.isEmpty) {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       phone = _normalizePhone(prefs.getString('userPhone') ?? '');
     }
     if (phone.isEmpty) {
@@ -3050,18 +3152,21 @@ class AppState extends ChangeNotifier {
   bool isDarkMode = true;
   void toggleTheme() {
     isDarkMode = !isDarkMode;
-    _safeNotifyListeners();
+    _safeNotifyListeners(immediate: true);
   }
 
   ThemeMode get themeMode => isDarkMode ? ThemeMode.dark : ThemeMode.light;
 
   void setThemeMode(ThemeMode mode) {
-    isDarkMode = (mode == ThemeMode.dark);
-    _safeNotifyListeners();
+    final next = (mode == ThemeMode.dark);
+    if (isDarkMode == next) return;
+    isDarkMode = next;
+    _safeNotifyListeners(immediate: true);
   }
 
   String currentCity = 'تعز';
   void setCity(String city) {
+    if (currentCity == city) return;
     currentCity = city;
     if (_userProfileData != null) {
       _userProfileData!['city'] = city;
@@ -3986,7 +4091,7 @@ class AppState extends ChangeNotifier {
       _safeNotifyListeners();
     }
 
-    for (final idStr in idsToResetInDb) {
+    if (idsToResetInDb.isNotEmpty) {
       try {
         await supabase
             .from('couriers')
@@ -3996,27 +4101,29 @@ class AppState extends ChangeNotifier {
               'attendance_date': null,
               'last_active_date': null,
             })
-            .eq('id', idStr)
+            .inFilter('id', idsToResetInDb)
             .timeout(_fastNetworkTimeout);
       } catch (_) {
-        try {
-          await supabase
-              .from('couriers')
-              .update({
-                'status': 'busy',
-                'is_present_today': false,
-                'attendance_date': null,
-              })
-              .eq('id', idStr)
-              .timeout(_fastNetworkTimeout);
-        } catch (__) {
+        for (final idStr in idsToResetInDb) {
           try {
             await supabase
                 .from('couriers')
-                .update({'status': 'busy'})
+                .update({
+                  'status': 'busy',
+                  'is_present_today': false,
+                  'attendance_date': null,
+                })
                 .eq('id', idStr)
                 .timeout(_fastNetworkTimeout);
-          } catch (_) {}
+          } catch (__) {
+            try {
+              await supabase
+                  .from('couriers')
+                  .update({'status': 'busy'})
+                  .eq('id', idStr)
+                  .timeout(_fastNetworkTimeout);
+            } catch (_) {}
+          }
         }
       }
     }
@@ -4250,7 +4357,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _persistUserSessionToPrefs(Map<String, dynamic> data) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     await prefs.setString('userPhone', (data['phone'] ?? '').toString());
     await prefs.setString('userName', (data['name'] ?? '').toString());
     await prefs.setString('userAddress', (data['address'] ?? '').toString());
@@ -4293,7 +4400,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _loadUserSession() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     final phone = prefs.getString('userPhone');
     final name = prefs.getString('userName');
     final address = prefs.getString('userAddress');
@@ -4326,7 +4433,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> restoreLastCustomerOrder() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     final orderId = prefs.getString('fast_last_order_id');
     final savedTracking = prefs.getString('fast_last_tracking_code');
     if (savedTracking != null && savedTracking.trim().isNotEmpty) {
@@ -4568,7 +4675,7 @@ class AppState extends ChangeNotifier {
     orders.clear();
     ratedCourierOrderIds.clear();
     ratedCourierOrderStars.clear();
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     await prefs.remove('userPhone');
     await prefs.remove('userName');
     await prefs.remove('userAddress');
@@ -4597,7 +4704,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _persistCourierSessionToPrefs(Map<String, dynamic> row) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       await prefs.setString('loggedCourierId', (row['id'] ?? '').toString());
       await prefs.setString('courierSessionJson', jsonEncode(row));
     } catch (_) {}
@@ -5124,7 +5231,7 @@ class AppState extends ChangeNotifier {
       isAdminLoggedIn = false;
       _activeCourierUsernameHint = null;
       await supabase.auth.signOut();
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       await prefs.remove('loggedCourierId');
       await prefs.remove('courierSessionJson');
       _syncNotificationServiceContext();
@@ -5910,7 +6017,7 @@ class AppState extends ChangeNotifier {
       }
       unawaited(_persistUserSessionToPrefs(userProfile!));
 
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       await prefs.setString('fast_last_order_id', createdOrderId);
       final trackingCode = (createdOrder['tracking_code'] ??
               createdOrder['order_code'] ??
@@ -6650,6 +6757,7 @@ class AppState extends ChangeNotifier {
 
       _products.sort(
           (a, b) => getProductOrderScore(b).compareTo(getProductOrderScore(a)));
+      _invalidateCatalogCaches();
 
       _safeNotifyListeners();
     } catch (e) {
@@ -6659,6 +6767,7 @@ class AppState extends ChangeNotifier {
         _products = cached;
         _products.sort((a, b) =>
             getProductOrderScore(b).compareTo(getProductOrderScore(a)));
+        _invalidateCatalogCaches();
         _safeNotifyListeners();
       }
     }
@@ -6703,22 +6812,37 @@ class AppState extends ChangeNotifier {
       'image_url': product.imageUrl.trim(),
       'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
       'is_variable_price': product.isVariablePrice,
-      if (cleanSubCat.isNotEmpty) 'sub_category': cleanSubCat,
     };
 
     try {
       await supabase
           .from('products')
-          .insert(payload)
+          .insert({
+            ...payload,
+            'sub_category': cleanSubCat,
+          })
           .timeout(_fastNetworkTimeout);
     } catch (_) {
-      payload.remove('sub_category');
-      await supabase
-          .from('products')
-          .insert(payload)
-          .timeout(_fastNetworkTimeout);
+      try {
+        await supabase
+            .from('products')
+            .insert(payload)
+            .timeout(_fastNetworkTimeout);
+      } catch (__) {
+        await supabase
+            .from('products')
+            .insert({
+              'name': product.name.trim(),
+              'description': product.description.trim(),
+              'restaurant_name': product.restaurantName.trim(),
+              'price': product.price,
+              'category': cleanCat,
+              'available': product.available,
+              'image_url': product.imageUrl.trim(),
+            })
+            .timeout(_fastNetworkTimeout);
+      }
     }
-
     await fetchProductsFromSupabase();
   }
 
@@ -6751,6 +6875,7 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
+    final parsedId = int.tryParse(product.id) ?? product.id;
     final payload = <String, dynamic>{
       'name': product.name.trim(),
       'description': product.description.trim(),
@@ -6761,24 +6886,64 @@ class AppState extends ChangeNotifier {
       'image_url': product.imageUrl.trim(),
       'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
       'is_variable_price': product.isVariablePrice,
-      if (cleanSubCat.isNotEmpty) 'sub_category': cleanSubCat,
     };
 
     try {
       await supabase
           .from('products')
-          .update(payload)
-          .eq('id', int.tryParse(product.id) ?? product.id)
+          .update({
+            ...payload,
+            'sub_category': cleanSubCat,
+          })
+          .eq('id', parsedId)
           .timeout(_fastNetworkTimeout);
     } catch (_) {
-      payload.remove('sub_category');
-      await supabase
-          .from('products')
-          .update(payload)
-          .eq('id', int.tryParse(product.id) ?? product.id)
-          .timeout(_fastNetworkTimeout);
+      try {
+        await supabase
+            .from('products')
+            .update(payload)
+            .eq('id', parsedId)
+            .timeout(_fastNetworkTimeout);
+      } catch (__) {
+        await supabase
+            .from('products')
+            .update({
+              'name': product.name.trim(),
+              'description': product.description.trim(),
+              'restaurant_name': product.restaurantName.trim(),
+              'price': product.price,
+              'category': cleanCat,
+              'available': product.available,
+              'image_url': product.imageUrl.trim(),
+            })
+            .eq('id', parsedId)
+            .timeout(_fastNetworkTimeout);
+      }
+    }
+    await fetchProductsFromSupabase();
+  }
+
+  Future<void> toggleProductAvailability(String productId, bool available) async {
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/admin/products/${Uri.encodeComponent(productId)}/availability',
+          {
+            'available': available,
+          },
+          timeout: _fastNetworkTimeout,
+        );
+        await fetchProductsFromSupabase();
+        return;
+      } catch (_) {}
     }
 
+    final parsedId = int.tryParse(productId) ?? productId;
+    await supabase
+        .from('products')
+        .update({'available': available})
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
     await fetchProductsFromSupabase();
   }
 
@@ -6795,30 +6960,56 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
+    final parsedId = int.tryParse(productId) ?? productId;
     await supabase
         .from('products')
         .delete()
-        .eq('id', int.tryParse(productId) ?? productId)
+        .eq('id', parsedId)
         .timeout(_fastNetworkTimeout);
     await fetchProductsFromSupabase();
   }
 
-  Future<void> upsertProduct(ProductModel product) async {
-    final exists = _products.any((p) => p.id == product.id) &&
-        int.tryParse(product.id) != null;
-    if (exists) {
-      await updateProductInSupabase(product);
-    } else {
-      await addProductToSupabase(product);
+  Future<void> deleteOrderFromSupabase(dynamic orderId) async {
+    if (_hasConfiguredBackend) {
+      try {
+        await _postBackend(
+          '/api/admin/orders/${Uri.encodeComponent(orderId.toString())}/delete',
+          {},
+          timeout: _fastNetworkTimeout,
+        );
+        orders.removeWhere((o) => o['id'].toString() == orderId.toString());
+        unawaited(fetchPopularStats());
+        unawaited(fetchAdminFinancialReports());
+        _safeNotifyListeners();
+        return;
+      } catch (_) {}
     }
-  }
 
-  Future<void> removeProduct(String productId) =>
-      deleteProductFromSupabase(productId);
+    final parsedId = int.tryParse(orderId.toString()) ?? orderId;
+    await supabase
+        .from('orders')
+        .delete()
+        .eq('id', parsedId)
+        .timeout(_fastNetworkTimeout);
+    orders.removeWhere((o) => o['id'].toString() == orderId.toString());
+    unawaited(fetchPopularStats());
+    unawaited(fetchAdminFinancialReports());
+    _safeNotifyListeners();
+  }
 
   List<Map<String, dynamic>> notifications = [];
   int get unreadNotificationsCount =>
       notifications.where((n) => n['is_read'] != true).length;
+
+  void _registerSeenNotificationKey(String key) {
+    if (key.isEmpty || _seenNotificationKeys.contains(key)) return;
+    _seenNotificationKeys.add(key);
+    _seenNotificationOrder.add(key);
+    if (_seenNotificationOrder.length > 250) {
+      final oldest = _seenNotificationOrder.removeAt(0);
+      _seenNotificationKeys.remove(oldest);
+    }
+  }
 
   String _currentRecipientRole() {
     if (isAdminLoggedIn && currentCourier == null) return 'admin';
@@ -6828,265 +7019,290 @@ class AppState extends ChangeNotifier {
 
   String _currentRecipientId() {
     final role = _currentRecipientRole();
-    if (role == 'admin') {
-      final adminRowStr = (_activeAdminRowId ?? '').toString().trim();
-      return adminRowStr.isNotEmpty ? adminRowStr : 'admin';
-    }
+    if (role == 'admin') return 'all';
     if (role == 'courier') {
-      final courierId = (currentCourier?['id'] ?? '').toString().trim();
-      if (courierId.isNotEmpty) return courierId;
-      return (currentCourier?['name'] ?? '').toString().trim();
+      return (currentCourier?['id'] ?? currentCourier?['name'] ?? '')
+          .toString()
+          .trim();
     }
     return _normalizePhone(userProfile?['phone']?.toString() ?? '');
   }
 
   String _notificationsStorageKeyForCurrentRole() {
     final role = _currentRecipientRole();
-    final id = _currentRecipientId().trim();
-    if (role == 'admin') {
-      return id.isNotEmpty && id != 'admin'
-          ? 'fast_notifications_v2_admin_$id'
-          : 'fast_notifications_v2_admin_all';
-    }
-    if (role == 'courier') {
-      return 'fast_notifications_v2_courier_${id.isNotEmpty ? id : 'guest'}';
-    }
-    return 'fast_notifications_v2_customer_${id.isNotEmpty ? id : 'guest'}';
-  }
-
-  Future<void> _persistNotificationsForCurrentRole() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = _notificationsStorageKeyForCurrentRole();
-      final encoded = jsonEncode(
-        notifications.take(50).map((n) {
-          return {
-            'id': n['id'],
-            'title': (n['title'] ?? '').toString(),
-            'body': (n['body'] ?? '').toString(),
-            'type': (n['type'] ?? 'general').toString(),
-            'order_id': n['order_id']?.toString() ?? '',
-            'is_read': n['is_read'] == true,
-            'created_at': (n['created_at'] ?? '').toString(),
-          };
-        }).toList(),
-      );
-      await prefs.setString(key, encoded);
-    } catch (e) {
-      debugPrint('تعذر حفظ إشعارات الجلسة: $e');
-    }
+    final id = _currentRecipientId();
+    if (id.isEmpty) return 'fast_notifications_${role}_guest';
+    return 'fast_notifications_${role}_${id.toLowerCase()}';
   }
 
   Future<void> _loadSavedNotificationsForCurrentRole() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getPrefs();
       final key = _notificationsStorageKeyForCurrentRole();
       final raw = prefs.getString(key);
-      if (raw == null || raw.trim().isEmpty) {
-        notifications = [];
-        _safeNotifyListeners();
-        return;
-      }
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        final loaded = <Map<String, dynamic>>[];
-        for (final item in decoded) {
-          if (item is! Map) continue;
-          final map = Map<String, dynamic>.from(item);
-          final title = (map['title'] ?? '').toString().trim();
-          final body = (map['body'] ?? '').toString().trim();
-          final oid = (map['order_id'] ?? '').toString().trim();
-          if (title.isEmpty && body.isEmpty) continue;
-          final dedupe =
-              '${_currentRecipientRole()}|${_currentRecipientId()}|$oid|$title|$body';
-          if (!_seenNotificationKeys.contains(dedupe)) {
-            _seenNotificationKeys.add(dedupe);
-            _seenNotificationOrder.add(dedupe);
-            if (_seenNotificationOrder.length > 200) {
-              final oldest = _seenNotificationOrder.removeAt(0);
-              _seenNotificationKeys.remove(oldest);
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          notifications = decoded
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          for (final n in notifications) {
+            final dbId = n['db_id']?.toString() ?? n['id']?.toString() ?? '';
+            if (dbId.isNotEmpty) {
+              _registerSeenNotificationKey('db_$dbId');
             }
           }
-          loaded.add(map);
+          _safeNotifyListeners();
+          return;
         }
-        notifications = loaded;
-        _safeNotifyListeners();
       }
+      notifications = [];
+      _safeNotifyListeners();
     } catch (e) {
-      debugPrint('تعذر تحميل إشعارات الجلسة: $e');
+      debugPrint('تعذر تحميل الإشعارات المحفوظة: $e');
     }
   }
 
-  void _registerSeenNotificationKey(String key) {
-    if (key.isEmpty) return;
-    if (_seenNotificationKeys.contains(key)) return;
-    _seenNotificationKeys.add(key);
-    _seenNotificationOrder.add(key);
-    if (_seenNotificationOrder.length > 200) {
-      final oldest = _seenNotificationOrder.removeAt(0);
-      _seenNotificationKeys.remove(oldest);
+  Future<void> _persistNotificationsForCurrentRole() async {
+    try {
+      final prefs = await _getPrefs();
+      final key = _notificationsStorageKeyForCurrentRole();
+      final trimmed = notifications.take(80).toList();
+      await prefs.setString(key, jsonEncode(trimmed));
+    } catch (e) {
+      debugPrint('تعذر حفظ الإشعارات محلياً: $e');
     }
   }
 
   void _addNotificationToFeed({
     required String id,
+    String? dbId,
     required String title,
     required String body,
     required String type,
     String? orderId,
-    bool isRead = false,
-    String? createdAt,
-    bool showSystemLocal = false,
-    String? systemDedupeKey,
+    required bool isRead,
+    required String createdAt,
+    bool showSystemLocal = true,
   }) {
     final cleanTitle = title.trim();
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final cleanOrderId = (orderId ?? '').toString().trim();
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
+    final cleanOrderId = (orderId ?? '').trim();
+    final cleanType = type.trim();
+    final eventGroup = _canonicalEventGroup(cleanType);
+    if (eventGroup == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId)) {
+      return;
+    }
 
-    final contentSig = cleanOrderId.isNotEmpty && type != 'chat_message'
-        ? '$role|$recipientId|$cleanOrderId|${_canonicalEventGroup(type)}'
-        : '$role|$recipientId|$cleanOrderId|$cleanTitle|$cleanBody';
+    if (dbId != null && dbId.trim().isNotEmpty) {
+      final dbKey = 'db_${dbId.trim()}';
+      if (_seenNotificationKeys.contains(dbKey)) return;
+      _registerSeenNotificationKey(dbKey);
+    }
 
-    final alreadyInFeed = notifications.any((n) {
-      if (n['id']?.toString() == id) return true;
-      final existingOrder = (n['order_id'] ?? '').toString().trim();
-      final existingType = (n['type'] ?? '').toString().trim();
-      final existingSig = existingOrder.isNotEmpty && existingType != 'chat_message'
-          ? '$role|$recipientId|$existingOrder|${_canonicalEventGroup(existingType)}'
-          : '$role|$recipientId|$existingOrder|${(n['title'] ?? '').toString().trim()}|${(n['body'] ?? '').toString().trim()}';
-      return existingSig == contentSig;
+    final now = DateTime.now();
+    final isDuplicateRecent = notifications.any((existing) {
+      final existingDbId = (existing['db_id'] ?? '').toString().trim();
+      if (dbId != null &&
+          dbId.trim().isNotEmpty &&
+          existingDbId == dbId.trim()) {
+        return true;
+      }
+
+      final sameOrder = (existing['order_id']?.toString().trim() ?? '') ==
+          cleanOrderId;
+      final existingGroup =
+          _canonicalEventGroup((existing['type'] ?? '').toString());
+      final existingTitle = (existing['title'] ?? '').toString().trim();
+      final existingBody = (existing['body'] ?? '').toString().trim();
+      final prevTime =
+          DateTime.tryParse(existing['created_at']?.toString() ?? '');
+      final withinShortWindow =
+          prevTime != null && now.difference(prevTime).abs().inSeconds < 20;
+
+      if (cleanOrderId.isNotEmpty &&
+          sameOrder &&
+          eventGroup != 'chat_message' &&
+          eventGroup != 'general' &&
+          existingGroup == eventGroup &&
+          withinShortWindow) {
+        return true;
+      }
+
+      final sameContent =
+          existingTitle == cleanTitle && existingBody == cleanBody && sameOrder;
+      return sameContent && withinShortWindow;
     });
 
-    if (alreadyInFeed) return;
-
-    final isFirstTimeSeen = !_seenNotificationKeys.contains(contentSig);
-    _registerSeenNotificationKey(contentSig);
+    if (isDuplicateRecent) return;
 
     notifications.insert(0, {
       'id': id,
+      if (dbId != null && dbId.trim().isNotEmpty) 'db_id': dbId.trim(),
       'title': cleanTitle,
       'body': cleanBody,
-      'type': type,
-      if (cleanOrderId.isNotEmpty) 'order_id': cleanOrderId,
+      'type': cleanType,
+      'order_id': cleanOrderId,
       'is_read': isRead,
-      'created_at': createdAt ?? DateTime.now().toIso8601String(),
+      'created_at': createdAt,
     });
 
-    if (notifications.length > 50) {
-      notifications = notifications.take(50).toList();
+    if (notifications.length > 80) {
+      notifications = notifications.take(80).toList();
     }
 
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
 
-    final shouldShowSystem = showSystemLocal &&
-        isFirstTimeSeen &&
-        !isRead &&
-        !(type == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId));
-
-    if (shouldShowSystem) {
+    if (showSystemLocal && !isRead) {
+      final localDedupeKey = (dbId != null && dbId.trim().isNotEmpty)
+          ? 'db_${dbId.trim()}'
+          : (cleanOrderId.isNotEmpty &&
+                  eventGroup != 'chat_message' &&
+                  eventGroup != 'general'
+              ? '${_currentRecipientRole()}|${_currentRecipientId()}|$cleanOrderId|$eventGroup'
+              : '${_currentRecipientRole()}|$cleanOrderId|$cleanTitle|$cleanBody');
       unawaited(NotificationService.showLocalNotification(
         cleanTitle,
         cleanBody,
         payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        dedupeKey: systemDedupeKey ?? contentSig,
+        dedupeKey: localDedupeKey,
       ));
     }
   }
 
-  Future<void> fetchNotificationsFromSupabase() async {
+  void addLocalNotification(
+    String title,
+    String body, {
+    String type = 'general',
+    String? orderId,
+    bool persistToDb = true,
+    bool showSystemLocal = true,
+  }) {
     final role = _currentRecipientRole();
     final recipientId = _currentRecipientId();
 
-    if (role == 'customer' && recipientId.isEmpty) {
-      notifications = [];
-      _safeNotifyListeners();
-      return;
+    _addNotificationToFeed(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      title: title,
+      body: body,
+      type: type,
+      orderId: orderId,
+      isRead: false,
+      createdAt: DateTime.now().toIso8601String(),
+      showSystemLocal: showSystemLocal,
+    );
+
+    if (persistToDb && recipientId.isNotEmpty) {
+      unawaited(() async {
+        try {
+          await supabase
+              .from('notifications')
+              .insert({
+                'recipient_role': role,
+                'recipient_id': recipientId,
+                'title': title.trim(),
+                'body': body.trim(),
+                if (orderId != null && orderId.trim().isNotEmpty)
+                  'order_id': orderId.trim(),
+                'event_type': type,
+                'is_read': false,
+              })
+              .timeout(_fastNetworkTimeout);
+        } catch (_) {}
+      }());
+    }
+  }
+
+  bool _isNotificationRowForCurrentUser(Map row) {
+    final role = (row['recipient_role'] ?? '').toString().trim().toLowerCase();
+    final recId = (row['recipient_id'] ?? '').toString().trim();
+
+    if (isAdminLoggedIn && currentCourier == null) {
+      return role == 'admin' &&
+          (recId.isEmpty ||
+              recId.toLowerCase() == 'all' ||
+              recId.toLowerCase() == 'admin');
     }
 
-    try {
-      List<dynamic> rows = [];
-      if (role == 'admin') {
-        try {
-          rows = await supabase
-              .from('notifications')
-              .select()
-              .eq('recipient_role', 'admin')
-              .order('created_at', ascending: false)
-              .limit(30)
-              .timeout(_fastNetworkTimeout);
-        } catch (_) {
-          rows = await supabase
-              .from('notifications')
-              .select()
-              .order('created_at', ascending: false)
-              .limit(30)
-              .timeout(_fastNetworkTimeout);
-        }
-      } else if (role == 'courier') {
-        final courierId = (currentCourier?['id'] ?? '').toString().trim();
-        final courierName = (currentCourier?['name'] ?? '').toString().trim();
-        final filterVals = <String>{
-          if (courierId.isNotEmpty) courierId,
-          if (courierName.isNotEmpty) courierName,
-        };
-        if (filterVals.isEmpty) return;
+    if (currentCourier != null) {
+      if (role != 'courier') return false;
+      final myId = (currentCourier?['id'] ?? '').toString().trim();
+      final myName =
+          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+      final canonicalRec = _resolveCanonicalCourierId(recId);
+      return (myId.isNotEmpty &&
+              (recId == myId || canonicalRec == myId)) ||
+          (myName.isNotEmpty && recId.toLowerCase() == myName);
+    }
 
-        rows = await supabase
-            .from('notifications')
-            .select()
-            .eq('recipient_role', 'courier')
-            .inFilter('recipient_id', filterVals.toList())
-            .order('created_at', ascending: false)
-            .limit(30)
-            .timeout(_fastNetworkTimeout);
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty || role != 'customer') return false;
+    return _normalizePhone(recId) == myPhone;
+  }
+
+  Future<void> fetchNotificationsFromSupabase() async {
+    final role = _currentRecipientRole();
+    final recId = _currentRecipientId();
+    if (role == 'customer' && recId.isEmpty) return;
+
+    try {
+      dynamic query =
+          supabase.from('notifications').select().eq('recipient_role', role);
+
+      if (role == 'admin') {
+        query = query.inFilter('recipient_id', ['all', 'admin']);
+      } else if (role == 'courier') {
+        final myId = (currentCourier?['id'] ?? '').toString().trim();
+        final myName = (currentCourier?['name'] ?? '').toString().trim();
+        final candidates = <String>{
+          if (myId.isNotEmpty) myId,
+          if (myName.isNotEmpty) myName,
+        }.toList();
+        if (candidates.isEmpty) return;
+        query = query.inFilter('recipient_id', candidates);
       } else {
-        final formattedPhone = '+967$recipientId';
-        final zeroPhone = '0$recipientId';
-        rows = await supabase
-            .from('notifications')
-            .select()
-            .eq('recipient_role', 'customer')
-            .inFilter('recipient_id', [recipientId, formattedPhone, zeroPhone])
-            .order('created_at', ascending: false)
-            .limit(30)
-            .timeout(_fastNetworkTimeout);
+        query = query.inFilter('recipient_id', [
+          recId,
+          '0$recId',
+          '+967$recId',
+          '967$recId',
+        ]);
       }
 
-      for (final raw in rows.reversed) {
-        if (raw is! Map) continue;
-        final map = Map<String, dynamic>.from(raw);
-        final nRole = (map['recipient_role'] ?? role).toString().trim();
-        final nRecipient = (map['recipient_id'] ?? '').toString().trim();
-        if (!_matchesActiveRecipient(nRole, nRecipient)) continue;
+      final rows = await query
+          .order('created_at', ascending: false)
+          .limit(60)
+          .timeout(_fastNetworkTimeout);
 
-        final nId =
-            (map['id'] ?? DateTime.now().millisecondsSinceEpoch).toString();
-        final nTitle = (map['title'] ?? 'إشعار جديد').toString();
-        final nBody = (map['body'] ?? map['message'] ?? '').toString();
-        final nType =
-            (map['event_type'] ?? map['type'] ?? 'general').toString();
-        final nOrderId = (map['order_id'] ?? '').toString().trim();
-        final nIsRead = map['is_read'] == true;
-        final nCreatedAt = map['created_at']?.toString();
+      final fetched = List<Map<String, dynamic>>.from(rows);
+      final isInitialSeed = notifications.isEmpty;
 
+      for (final row in fetched.reversed) {
+        final dbId = row['id']?.toString() ?? '';
+        final isRead = row['is_read'] == true;
+        final isNewUnseen =
+            dbId.isNotEmpty && !_seenNotificationKeys.contains('db_$dbId');
         _addNotificationToFeed(
-          id: nId,
-          title: nTitle,
-          body: nBody,
-          type: nType,
-          orderId: nOrderId.isNotEmpty ? nOrderId : null,
-          isRead: nIsRead,
-          createdAt: nCreatedAt,
-          showSystemLocal: false,
+          id: dbId.isNotEmpty
+              ? dbId
+              : DateTime.now().millisecondsSinceEpoch.toString(),
+          dbId: dbId.isNotEmpty ? dbId : null,
+          title: (row['title'] ?? '').toString(),
+          body: (row['body'] ?? '').toString(),
+          type: (row['event_type'] ?? 'general').toString(),
+          orderId: row['order_id']?.toString(),
+          isRead: isRead,
+          createdAt: (row['created_at'] ?? DateTime.now().toIso8601String())
+              .toString(),
+          showSystemLocal: !isInitialSeed && isNewUnseen && !isRead,
         );
       }
     } catch (e) {
-      debugPrint('تعذر جلب إشعارات الجلسة من Supabase: $e');
+      debugPrint('تعذر جلب الإشعارات من قاعدة البيانات: $e');
     }
   }
 
@@ -7094,38 +7310,38 @@ class AppState extends ChangeNotifier {
     try {
       if (_notificationsChannel != null) {
         unawaited(supabase.removeChannel(_notificationsChannel!));
+        _notificationsChannel = null;
       }
+
+      final role = _currentRecipientRole();
+      final recId = _currentRecipientId();
+      if (role == 'customer' && recId.isEmpty) return;
+
       _notificationsChannel = supabase
-          .channel('public_notifications_realtime_channel')
+          .channel('public_notifications_${role}_${recId.isEmpty ? 'all' : recId}')
           .onPostgresChanges(
             event: PostgresChangeEvent.insert,
             schema: 'public',
             table: 'notifications',
             callback: (payload) {
               if (_isDisposed) return;
-              final map = Map<String, dynamic>.from(payload.newRecord);
-              final nRole = (map['recipient_role'] ?? '').toString().trim();
-              final nRecipient = (map['recipient_id'] ?? '').toString().trim();
-              if (!_matchesActiveRecipient(nRole, nRecipient)) return;
+              final row = Map<String, dynamic>.from(payload.newRecord);
+              if (!_isNotificationRowForCurrentUser(row)) return;
 
-              final nId =
-                  (map['id'] ?? DateTime.now().millisecondsSinceEpoch).toString();
-              final nTitle = (map['title'] ?? 'إشعار جديد').toString();
-              final nBody = (map['body'] ?? map['message'] ?? '').toString();
-              final nType =
-                  (map['event_type'] ?? map['type'] ?? 'general').toString();
-              final nOrderId = (map['order_id'] ?? '').toString().trim();
-              final nIsRead = map['is_read'] == true;
-              final nCreatedAt = map['created_at']?.toString();
-
+              final dbId = row['id']?.toString() ?? '';
               _addNotificationToFeed(
-                id: nId,
-                title: nTitle,
-                body: nBody,
-                type: nType,
-                orderId: nOrderId.isNotEmpty ? nOrderId : null,
-                isRead: nIsRead,
-                createdAt: nCreatedAt,
+                id: dbId.isNotEmpty
+                    ? dbId
+                    : DateTime.now().millisecondsSinceEpoch.toString(),
+                dbId: dbId.isNotEmpty ? dbId : null,
+                title: (row['title'] ?? '').toString(),
+                body: (row['body'] ?? '').toString(),
+                type: (row['event_type'] ?? 'general').toString(),
+                orderId: row['order_id']?.toString(),
+                isRead: row['is_read'] == true,
+                createdAt:
+                    (row['created_at'] ?? DateTime.now().toIso8601String())
+                        .toString(),
                 showSystemLocal: true,
               );
             },
@@ -7136,69 +7352,25 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void addLocalNotification(
-    String title,
-    String body, {
-    String type = 'general',
-    String? orderId,
-    bool persistToDb = true,
-    bool? showSystemLocal,
-  }) {
-    final cleanTitle = title.trim();
-    final cleanBody = body.trim();
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
-
-    final cleanOrderId = (orderId ?? '').toString().trim();
-    final shouldShowSystem = showSystemLocal ??
-        !(type == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId));
-
-    _addNotificationToFeed(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      title: cleanTitle,
-      body: cleanBody,
-      type: type,
-      orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-      isRead: false,
-      createdAt: DateTime.now().toIso8601String(),
-      showSystemLocal: shouldShowSystem,
-    );
-
-    if (persistToDb) {
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-      if (role == 'admin' || recipientId.isNotEmpty) {
-        unawaited(_dispatchUnifiedPushEvent(
-          recipientType: role,
-          recipientId: role == 'admin' ? 'all' : recipientId,
-          title: cleanTitle,
-          body: cleanBody,
-          eventType: type,
-          orderId: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        ));
-      }
-    }
-  }
-
-  Future<void> markNotificationAsRead(dynamic notifOrId) async {
-    final id = notifOrId is Map
-        ? (notifOrId['id'] ?? '').toString()
-        : (notifOrId ?? '').toString();
-    if (id.isEmpty) return;
-
-    final idx = notifications.indexWhere((n) => n['id'].toString() == id);
-    if (idx != -1) {
-      notifications[idx]['is_read'] = true;
-      await _persistNotificationsForCurrentRole();
+  void markNotificationAsRead(String id) {
+    final index = notifications.indexWhere((n) => n['id'].toString() == id);
+    if (index >= 0) {
+      notifications[index]['is_read'] = true;
+      unawaited(_persistNotificationsForCurrentRole());
       _safeNotifyListeners();
-      final intId = int.tryParse(id);
-      if (intId != null) {
-        try {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .eq('id', intId)
-              .timeout(_fastNetworkTimeout);
-        } catch (_) {}
+
+      final dbId = notifications[index]['db_id']?.toString() ?? id;
+      final parsedId = int.tryParse(dbId);
+      if (parsedId != null) {
+        unawaited(() async {
+          try {
+            await supabase
+                .from('notifications')
+                .update({'is_read': true})
+                .eq('id', parsedId)
+                .timeout(_fastNetworkTimeout);
+          } catch (_) {}
+        }());
       }
     }
   }
@@ -7209,12 +7381,30 @@ class AppState extends ChangeNotifier {
     }
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
-  }
 
-  void deleteNotification(String id) {
-    notifications.removeWhere((n) => n['id'].toString() == id);
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
+    final role = _currentRecipientRole();
+    final recId = _currentRecipientId();
+    if (recId.isNotEmpty) {
+      unawaited(() async {
+        try {
+          if (role == 'admin') {
+            await supabase
+                .from('notifications')
+                .update({'is_read': true})
+                .eq('recipient_role', 'admin')
+                .inFilter('recipient_id', ['all', 'admin'])
+                .timeout(_fastNetworkTimeout);
+          } else {
+            await supabase
+                .from('notifications')
+                .update({'is_read': true})
+                .eq('recipient_role', role)
+                .eq('recipient_id', recId)
+                .timeout(_fastNetworkTimeout);
+          }
+        } catch (_) {}
+      }());
+    }
   }
 
   void clearNotifications() {
@@ -7223,9 +7413,135 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  List<Map<String, dynamic>> get ordersHistory => orders;
-  List<Map<String, dynamic>> get customerOrders => orders;
-  List<Map<String, dynamic>> get allOrders => orders;
+  List<Map<String, dynamic>> get activeOrders => orders
+      .where(
+        (o) =>
+            o['status'] != 'delivered' &&
+            o['status'] != 'cancelled' &&
+            o['status'] != 'cancelledByCustomer',
+      )
+      .toList();
+
+  List<Map<String, dynamic>> get courierPendingOrders {
+    if (currentCourier == null) return [];
+    final myName =
+        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
+    return orders.where((o) {
+      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final assignedId =
+          (o['courier_id'] ?? '').toString().trim().toLowerCase();
+      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
+          (myId.isNotEmpty && assignedId == myId);
+      final isWaiting = o['status'] == 'approvedByCustomer' ||
+          o['status'] == 'waitingCourierApproval';
+      return matchesMe && isWaiting;
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> get courierActiveOrders {
+    if (currentCourier == null) return [];
+    final myName =
+        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
+    return orders.where((o) {
+      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final assignedId =
+          (o['courier_id'] ?? '').toString().trim().toLowerCase();
+      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
+          (myId.isNotEmpty && assignedId == myId);
+      final isActive = o['status'] == 'acceptedByCourier' ||
+          o['status'] == 'finalPricingSentToCustomer' ||
+          o['status'] == 'finalPricingApproved' ||
+          o['status'] == 'onTheWay' ||
+          o['status'] == 'arrivedToCustomer';
+      return matchesMe && isActive;
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> get courierCompletedOrders {
+    if (currentCourier == null) return [];
+    final myName =
+        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
+    return orders.where((o) {
+      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final assignedId =
+          (o['courier_id'] ?? '').toString().trim().toLowerCase();
+      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
+          (myId.isNotEmpty && assignedId == myId);
+      return matchesMe && o['status'] == 'delivered';
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> get courierDeliveredOrders => courierCompletedOrders;
+
+  List<Map<String, dynamic>> get courierUnsettledOrders {
+    return courierCompletedOrders
+        .where((o) => o['is_settled'] != true)
+        .toList();
+  }
+
+  double get courierUnsettledEarnings {
+    return courierUnsettledOrders.fold(0.0, (sum, o) {
+      return sum + (double.tryParse(o['delivery_fee']?.toString() ?? '0') ?? 0.0);
+    });
+  }
+
+  double get courierTotalEarnings {
+    return courierCompletedOrders.fold(0.0, (sum, o) {
+      return sum + (double.tryParse(o['delivery_fee']?.toString() ?? '0') ?? 0.0);
+    });
+  }
+
+  List<Map<String, dynamic>> get customerOrders {
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return [];
+    return orders
+        .where((o) => _normalizePhone(o['phone']?.toString() ?? '') == myPhone)
+        .toList();
+  }
+
+  List<Map<String, dynamic>> get customerActiveOrders => customerOrders
+      .where(
+        (o) =>
+            o['status'] != 'delivered' &&
+            o['status'] != 'cancelled' &&
+            o['status'] != 'cancelledByCustomer',
+      )
+      .toList();
+
+  List<Map<String, dynamic>> get customerPastOrders => customerOrders
+      .where(
+        (o) =>
+            o['status'] == 'delivered' ||
+            o['status'] == 'cancelled' ||
+            o['status'] == 'cancelledByCustomer',
+      )
+      .toList();
+
+  int get customerLoyaltyPoints {
+    final completedCount =
+        customerPastOrders.where((o) => o['status'] == 'delivered').length;
+    return completedCount * 10;
+  }
+
+  String get customerTier {
+    final pts = customerLoyaltyPoints;
+    if (pts >= 200) return 'عميل ذهبي 🏆';
+    if (pts >= 100) return 'عميل فضي 🥈';
+    if (pts >= 30) return 'عميل برونزي 🥉';
+    return 'عميل جديد ⭐';
+  }
 }
 
 class _UserMock {
