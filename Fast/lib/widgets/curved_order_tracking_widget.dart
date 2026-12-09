@@ -512,9 +512,11 @@ class _CourierRatingBottomSheetState extends State<CourierRatingBottomSheet> {
 
   Future<void> _handleSend() async {
     if (_submitting) return;
+    final submitFn = widget.onSubmit;
+    if (submitFn == null) return;
     setState(() => _submitting = true);
     try {
-      await widget.onSubmit(
+      await submitFn(
         _selectedStars,
         _commentController.text.trim(),
         _selectedTags.toList(),
