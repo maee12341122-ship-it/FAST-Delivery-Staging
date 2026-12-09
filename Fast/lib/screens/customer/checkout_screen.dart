@@ -644,9 +644,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                               customerName: verifiedName,
                               phone: verifiedPhone,
                               address: verifiedAddress,
-                              itemsDesc: itemsDescription.isNotEmpty
-                                  ? itemsDescription
-                                  : 'طلب عام من السلة',
+                              itemsDesc: appState.cartItems.isEmpty
+                                  ? (itemsDescription.isNotEmpty
+                                      ? itemsDescription
+                                      : 'طلب عام من السلة')
+                                  : null,
                               productsTotal: finalTotal,
                               paymentMethod: _selectedPaymentMethod,
                               paymentAccount: 'نقدي',
