@@ -24,6 +24,16 @@ typedef JsonMap = Map<String, dynamic>;
 typedef JsonMapNullable = Map<String, dynamic>?;
 typedef JsonList = List<Map<String, dynamic>>;
 
+bool parseBoolValue(dynamic value, {required bool fallback}) {
+  if (value == null) return fallback;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  final s = value.toString().trim().toLowerCase();
+  if (s == 'true' || s == '1' || s == 'yes' || s == 'open') return true;
+  if (s == 'false' || s == '0' || s == 'no' || s == 'closed') return false;
+  return fallback;
+}
+
 class LocalStorageService {
   static Database? _database;
 
@@ -85,11 +95,11 @@ class LocalStorageService {
             'price': double.tryParse(p['price']?.toString() ?? '') ?? 0.0,
             'category': (p['category'] ?? 'المطاعم').toString(),
             'sub_category': (p['sub_category'] ?? '').toString(),
-            'available': _parseBool(p['available'], fallback: true) ? 1 : 0,
+            'available': parseBoolValue(p['available'], fallback: true) ? 1 : 0,
             'image_url': (p['image_url'] ?? '').toString(),
             'unit': (p['unit'] ?? 'حبة').toString(),
             'is_variable_price':
-                _parseBool(p['is_variable_price'], fallback: false) ? 1 : 0,
+                parseBoolValue(p['is_variable_price'], fallback: false) ? 1 : 0,
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
@@ -123,16 +133,6 @@ class LocalStorageService {
       debugPrint('خطأ في قراءة المنتجات المحلية: $e');
       return [];
     }
-  }
-
-  static bool _parseBool(dynamic value, {required bool fallback}) {
-    if (value == null) return fallback;
-    if (value is bool) return value;
-    if (value is num) return value != 0;
-    final s = value.toString().trim().toLowerCase();
-    if (s == 'true' || s == '1' || s == 'yes') return true;
-    if (s == 'false' || s == '0' || s == 'no') return false;
-    return fallback;
   }
 }
 
@@ -2085,6 +2085,22 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> productModifiers = [];
   Map<String, Map<String, dynamic>> restaurantRatingsCache = {};
 
+  List<String> _buildEntityLookupKeys({String? id, String? name}) {
+    final keys = <String>[];
+    void addNormalized(String? raw) {
+      final clean = (raw ?? '').trim();
+      if (clean.isNotEmpty) {
+        keys.add(clean);
+        final lower = clean.toLowerCase();
+        if (lower != clean) keys.add(lower);
+      }
+    }
+
+    addNormalized(id);
+    addNormalized(name);
+    return keys;
+  }
+
   Future<void> fetchRestaurantAverages() async {
     try {
       final response = await supabase
@@ -2125,18 +2141,10 @@ class AppState extends ChangeNotifier {
     String? restaurantId,
     String? restaurantName,
   }) {
-    final candidates = <String>[
-      if (restaurantId != null && restaurantId.trim().isNotEmpty)
-        restaurantId.trim(),
-      if (restaurantId != null && restaurantId.trim().isNotEmpty)
-        restaurantId.trim().toLowerCase(),
-      if (restaurantName != null && restaurantName.trim().isNotEmpty)
-        restaurantName.trim(),
-      if (restaurantName != null && restaurantName.trim().isNotEmpty)
-        restaurantName.trim().toLowerCase(),
-    ];
-
-    for (final key in candidates) {
+    for (final key in _buildEntityLookupKeys(
+      id: restaurantId,
+      name: restaurantName,
+    )) {
       if (restaurantRatingsCache.containsKey(key)) {
         return restaurantRatingsCache[key];
       }
@@ -2255,17 +2263,10 @@ class AppState extends ChangeNotifier {
     String? courierId,
     String? courierName,
   }) {
-    final candidates = <String>[
-      if (courierId != null && courierId.trim().isNotEmpty) courierId.trim(),
-      if (courierId != null && courierId.trim().isNotEmpty)
-        courierId.trim().toLowerCase(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim().toLowerCase(),
-    ];
-
-    for (final key in candidates) {
+    for (final key in _buildEntityLookupKeys(
+      id: courierId,
+      name: courierName,
+    )) {
       if (courierRatingsCache.containsKey(key)) {
         return courierRatingsCache[key];
       }
@@ -2277,17 +2278,10 @@ class AppState extends ChangeNotifier {
     String? courierId,
     String? courierName,
   }) {
-    final candidates = <String>[
-      if (courierId != null && courierId.trim().isNotEmpty) courierId.trim(),
-      if (courierId != null && courierId.trim().isNotEmpty)
-        courierId.trim().toLowerCase(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim(),
-      if (courierName != null && courierName.trim().isNotEmpty)
-        courierName.trim().toLowerCase(),
-    ];
-
-    for (final key in candidates) {
+    for (final key in _buildEntityLookupKeys(
+      id: courierId,
+      name: courierName,
+    )) {
       final reviews = courierReviewsCache[key];
       if (reviews != null && reviews.isNotEmpty) {
         return List<Map<String, dynamic>>.from(reviews);
@@ -3309,7 +3303,6 @@ class AppState extends ChangeNotifier {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final cleanText = messageText.trim();
     final notifPreview = _formatChatNotificationPreview(cleanText);
-    // توحيد قناة المحادثة لتكون مرئية دائماً للمشرف والعميل والمندوب على نفس الطلب
     const resolvedTarget = 'unified_order_chat';
 
     final verifiedSenderRole = (isAdminLoggedIn && currentCourier == null)
@@ -3653,11 +3646,9 @@ class AppState extends ChangeNotifier {
     }
     startHour = _parseHourFromTimeValue(row['open_time'], startHour);
     endHour = _parseHourFromTimeValue(row['close_time'], endHour);
-    if (row['is_open'] is bool) {
-      storeIsOpenFlag = row['is_open'] as bool;
-    } else if (row['is_open'] != null) {
-      final s = row['is_open'].toString().toLowerCase().trim();
-      storeIsOpenFlag = s == 'true' || s == '1' || s == 'open';
+    if (row['is_open'] != null) {
+      storeIsOpenFlag =
+          parseBoolValue(row['is_open'], fallback: storeIsOpenFlag);
     }
     if (row['timezone'] != null &&
         row['timezone'].toString().trim().isNotEmpty) {
@@ -3888,11 +3879,7 @@ class AppState extends ChangeNotifier {
 
     bool? parseFlag(dynamic v) {
       if (v == null) return null;
-      if (v is bool) return v;
-      final s = v.toString().trim().toLowerCase();
-      if (s == 'true' || s == '1' || s == 'yes') return true;
-      if (s == 'false' || s == '0' || s == 'no') return false;
-      return null;
+      return parseBoolValue(v, fallback: false);
     }
 
     final flag = parseFlag(courier['is_present_today']) ??
@@ -6067,8 +6054,6 @@ class AppState extends ChangeNotifier {
   }
 
   /// المشرف يحدد رسوم التوصيل (والمندوب إن وُجد).
-  /// في الطلب المزدوج (مسعّر + غير مسعّر): ينتقل مباشرة للمندوب أولاً لتسعير غير المسعّر
-  /// دون إرجاعه للعميل قبل تسعير المندوب.
   Future<void> setOrderDeliveryFee(
     dynamic orderId,
     double deliveryFeeAmount,
@@ -6205,7 +6190,6 @@ class AppState extends ChangeNotifier {
   }
 
   /// المندوب يحدد سعر غير المسعّر ويُجمع (المسعّر + غير المسعّر + التوصيل) مرة واحدة للإجمالي
-  /// وتُرسل رسالة واحدة فقط للعميل لرسوم التوصيل وسعر المنتجات ليوافق عليها.
   Future<void> setFinalOrderPricingByCourier(
     dynamic orderId,
     double productsPrice,
@@ -6232,7 +6216,6 @@ class AppState extends ChangeNotifier {
     }
 
     final existingPricedProducts = getOrderProductsTotal(targetOrder);
-    // إذا كان للمنتجات غير المسعّرة سعر ثابت مسبقاً مُخزّن في products_total، نجمع المسعّر + غير المسعّر
     final combinedProductsTotal =
         (existingPricedProducts > 0 && productsPrice < existingPricedProducts)
             ? (existingPricedProducts + productsPrice)
@@ -6306,7 +6289,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// يجمع سعر المنتجات المسعّرة مع السعر الذي يحدده المندوب لغير المسعّر ثم يدمجه مع التوصيل مرة واحدة.
   Future<void> courierSubmitProductsPrice(
     dynamic positionalOrderId,
     double? positionalProductsPrice, {
@@ -6725,19 +6707,9 @@ class AppState extends ChangeNotifier {
             ? _extractLogoUrl(pMap)
             : _resolveFallbackLogoForName(resolvedStore);
 
-        bool? parseOptionalBool(dynamic v) {
-          if (v == null) return null;
-          if (v is bool) return v;
-          if (v is num) return v != 0;
-          final s = v.toString().trim().toLowerCase();
-          if (s == 'true' || s == '1' || s == 'yes') return true;
-          if (s == 'false' || s == '0' || s == 'no') return false;
-          return null;
-        }
-
-        final isVarPrice = parseOptionalBool(pMap['is_variable_price']) ??
-            parseOptionalBool(pMap['isVariablePrice']) ??
-            false;
+        final isVarPrice =
+            parseBoolValue(pMap['is_variable_price'], fallback: false) ||
+                parseBoolValue(pMap['isVariablePrice'], fallback: false);
 
         return ProductModel(
           id: pMap['id'].toString(),
@@ -6747,8 +6719,7 @@ class AppState extends ChangeNotifier {
           price: double.tryParse(pMap['price']?.toString() ?? '') ?? 0.0,
           category: normalizedCat,
           subCategory: rawSubCat,
-          available:
-              LocalStorageService._parseBool(pMap['available'], fallback: true),
+          available: parseBoolValue(pMap['available'], fallback: true),
           imageUrl: rawImg,
           unit: (pMap['unit'] ?? 'حبة').toString().trim(),
           isVariablePrice: isVarPrice,
@@ -7356,18 +7327,18 @@ class AppState extends ChangeNotifier {
     final index = notifications.indexWhere((n) => n['id'].toString() == id);
     if (index >= 0) {
       notifications[index]['is_read'] = true;
+      final dbId = notifications[index]['db_id']?.toString() ?? id;
       unawaited(_persistNotificationsForCurrentRole());
       _safeNotifyListeners();
 
-      final dbId = notifications[index]['db_id']?.toString() ?? id;
-      final parsedId = int.tryParse(dbId);
-      if (parsedId != null) {
+      final parsedDbId = int.tryParse(dbId);
+      if (parsedDbId != null) {
         unawaited(() async {
           try {
             await supabase
                 .from('notifications')
                 .update({'is_read': true})
-                .eq('id', parsedId)
+                .eq('id', parsedDbId)
                 .timeout(_fastNetworkTimeout);
           } catch (_) {}
         }());
@@ -7376,172 +7347,51 @@ class AppState extends ChangeNotifier {
   }
 
   void markAllNotificationsAsRead() {
+    final dbIds = <int>[];
     for (final n in notifications) {
       n['is_read'] = true;
+      final parsed =
+          int.tryParse((n['db_id'] ?? n['id'] ?? '').toString().trim());
+      if (parsed != null) dbIds.add(parsed);
     }
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
 
-    final role = _currentRecipientRole();
-    final recId = _currentRecipientId();
-    if (recId.isNotEmpty) {
+    if (dbIds.isNotEmpty) {
       unawaited(() async {
         try {
-          if (role == 'admin') {
-            await supabase
-                .from('notifications')
-                .update({'is_read': true})
-                .eq('recipient_role', 'admin')
-                .inFilter('recipient_id', ['all', 'admin'])
-                .timeout(_fastNetworkTimeout);
-          } else {
-            await supabase
-                .from('notifications')
-                .update({'is_read': true})
-                .eq('recipient_role', role)
-                .eq('recipient_id', recId)
-                .timeout(_fastNetworkTimeout);
-          }
+          await supabase
+              .from('notifications')
+              .update({'is_read': true})
+              .inFilter('id', dbIds)
+              .timeout(_fastNetworkTimeout);
         } catch (_) {}
       }());
     }
   }
 
-  void clearNotifications() {
-    notifications.clear();
-    unawaited(_persistNotificationsForCurrentRole());
-    _safeNotifyListeners();
-  }
-
   List<Map<String, dynamic>> get activeOrders => orders
-      .where(
-        (o) =>
-            o['status'] != 'delivered' &&
-            o['status'] != 'cancelled' &&
-            o['status'] != 'cancelledByCustomer',
-      )
+      .where((o) =>
+          o['status'] != 'delivered' &&
+          o['status'] != 'cancelled' &&
+          o['status'] != 'cancelledByCustomer')
       .toList();
-
-  List<Map<String, dynamic>> get courierPendingOrders {
-    if (currentCourier == null) return [];
-    final myName =
-        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
-    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
-    return orders.where((o) {
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
-          (myId.isNotEmpty && assignedId == myId);
-      final isWaiting = o['status'] == 'approvedByCustomer' ||
-          o['status'] == 'waitingCourierApproval';
-      return matchesMe && isWaiting;
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get courierActiveOrders {
-    if (currentCourier == null) return [];
-    final myName =
-        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
-    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
-    return orders.where((o) {
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
-          (myId.isNotEmpty && assignedId == myId);
-      final isActive = o['status'] == 'acceptedByCourier' ||
-          o['status'] == 'finalPricingSentToCustomer' ||
-          o['status'] == 'finalPricingApproved' ||
-          o['status'] == 'onTheWay' ||
-          o['status'] == 'arrivedToCustomer';
-      return matchesMe && isActive;
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get courierCompletedOrders {
-    if (currentCourier == null) return [];
-    final myName =
-        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
-    final myId = (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
-    return orders.where((o) {
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-      final matchesMe = (myName.isNotEmpty && assignedName == myName) ||
-          (myId.isNotEmpty && assignedId == myId);
-      return matchesMe && o['status'] == 'delivered';
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get courierDeliveredOrders => courierCompletedOrders;
-
-  List<Map<String, dynamic>> get courierUnsettledOrders {
-    return courierCompletedOrders
-        .where((o) => o['is_settled'] != true)
-        .toList();
-  }
-
-  double get courierUnsettledEarnings {
-    return courierUnsettledOrders.fold(0.0, (sum, o) {
-      return sum + (double.tryParse(o['delivery_fee']?.toString() ?? '0') ?? 0.0);
-    });
-  }
-
-  double get courierTotalEarnings {
-    return courierCompletedOrders.fold(0.0, (sum, o) {
-      return sum + (double.tryParse(o['delivery_fee']?.toString() ?? '0') ?? 0.0);
-    });
-  }
 
   List<Map<String, dynamic>> get customerOrders {
     final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
     if (myPhone.isEmpty) return [];
-    return orders
-        .where((o) => _normalizePhone(o['phone']?.toString() ?? '') == myPhone)
-        .toList();
+    return orders.where((o) {
+      final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
+      return orderPhone == myPhone;
+    }).toList();
   }
 
-  List<Map<String, dynamic>> get customerActiveOrders => customerOrders
-      .where(
-        (o) =>
-            o['status'] != 'delivered' &&
-            o['status'] != 'cancelled' &&
-            o['status'] != 'cancelledByCustomer',
-      )
+  List<Map<String, dynamic>> get activeCustomerOrders => customerOrders
+      .where((o) =>
+          o['status'] != 'delivered' &&
+          o['status'] != 'cancelled' &&
+          o['status'] != 'cancelledByCustomer')
       .toList();
-
-  List<Map<String, dynamic>> get customerPastOrders => customerOrders
-      .where(
-        (o) =>
-            o['status'] == 'delivered' ||
-            o['status'] == 'cancelled' ||
-            o['status'] == 'cancelledByCustomer',
-      )
-      .toList();
-
-  int get customerLoyaltyPoints {
-    final completedCount =
-        customerPastOrders.where((o) => o['status'] == 'delivered').length;
-    return completedCount * 10;
-  }
-
-  String get customerTier {
-    final pts = customerLoyaltyPoints;
-    if (pts >= 200) return 'عميل ذهبي 🏆';
-    if (pts >= 100) return 'عميل فضي 🥈';
-    if (pts >= 30) return 'عميل برونزي 🥉';
-    return 'عميل جديد ⭐';
-  }
 }
 
 class _UserMock {
