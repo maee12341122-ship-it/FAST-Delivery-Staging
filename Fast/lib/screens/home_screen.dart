@@ -860,11 +860,13 @@ class _HomeScreenState extends State<HomeScreen>
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 240), () {
       if (!mounted) return;
-      setState(() {
-        _debouncedSearchQuery = val.trim().toLowerCase();
-      });
+      final normalized = val.trim().toLowerCase();
+      if (normalized != _debouncedSearchQuery) {
+        setState(() {
+          _debouncedSearchQuery = normalized;
+        });
+      }
     });
-    setState(() {});
   }
 
   void _clearSearchState() {
