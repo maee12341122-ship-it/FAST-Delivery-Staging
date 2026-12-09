@@ -1,5 +1,3 @@
-import 'package:flutter/material.dart';
-
 class OrderTimeHelper {
   /// تحويل قيمة التاريخ/الوقت من قاعدة البيانات (UTC غالباً) إلى التوقيت المحلي
   static DateTime? parseLocal(dynamic rawValue) {
@@ -25,6 +23,39 @@ class OrderTimeHelper {
     final period = dt.hour >= 12 ? 'م' : 'ص';
 
     return '$year/$month/$day • $hour12:$minute $period';
+  }
+
+  /// عرض الوقت المنقضي منذ إنشاء الطلب بصيغة بشرية واضحة (مثل: منذ 5 دقائق)
+  static String timeAgo(dynamic rawValue) {
+    final dt = parseLocal(rawValue);
+    if (dt == null) return '';
+
+    final diff = DateTime.now().difference(dt);
+    if (diff.isNegative || diff.inSeconds < 60) {
+      return 'الآن';
+    }
+    if (diff.inMinutes < 60) {
+      final mins = diff.inMinutes;
+      return mins == 1
+          ? 'منذ دقيقة'
+          : (mins == 2
+              ? 'منذ دقيقتين'
+              : (mins <= 10 ? 'منذ $mins دقائق' : 'منذ $mins دقيقة'));
+    }
+    if (diff.inHours < 24) {
+      final hrs = diff.inHours;
+      return hrs == 1
+          ? 'منذ ساعة'
+          : (hrs == 2
+              ? 'منذ ساعتين'
+              : (hrs <= 10 ? 'منذ $hrs ساعات' : 'منذ $hrs ساعة'));
+    }
+    final days = diff.inDays;
+    return days == 1
+        ? 'منذ يوم'
+        : (days == 2
+            ? 'منذ يومين'
+            : (days <= 10 ? 'منذ $days أيام' : 'منذ $days يوماً'));
   }
 
   /// التحقق مما إذا كان الطلب يقع ضمن فترة زمنية محددة
@@ -57,6 +88,7 @@ class OrderTimeHelper {
         23,
         59,
         59,
+        999,
       );
       if (dt.isAfter(endOfDay)) return false;
     }
