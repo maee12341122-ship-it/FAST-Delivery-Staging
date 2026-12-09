@@ -167,6 +167,7 @@ class AppState extends ChangeNotifier {
   static const String _supportLocalPhone = '780000000';
   static const String _supportInternationalPhone = '967780000000';
   static const String _favoritesStorageKey = 'fast_favorite_product_ids';
+  static const String _verifiedOtpPhoneKey = 'fast_verified_otp_phone';
 
   bool _isDisposed = false;
   bool _isCreatingOrder = false;
@@ -179,6 +180,7 @@ class AppState extends ChangeNotifier {
   dynamic _activeAdminRowId;
   String? _lastAttendanceCheckDateKey;
   bool? _lastAttendanceStoreOpenState;
+  String? _verifiedOtpPhone;
   final List<String> _seenNotificationOrder = <String>[];
   final Set<String> _seenNotificationKeys = <String>{};
   final Map<String, DateTime> _recentDispatchTimestamps = <String, DateTime>{};
@@ -205,6 +207,150 @@ class AppState extends ChangeNotifier {
   AppState() {
     unawaited(_initializeApplicationState());
     _initAuthListener();
+  }
+
+  // =========================================================================
+  // دوال التحقق من أرقام الجوال وإغلاق ثغرة الأرقام الوهمية و OTP
+  // =========================================================================
+
+  String? get verifiedOtpPhone => _verifiedOtpPhone;
+
+  bool isPhoneOtpVerified(String? phone) {
+    final clean = _normalizePhone(phone ?? '');
+    if (clean.isEmpty || _verifiedOtpPhone == null) return false;
+    return clean == _verifiedOtpPhone;
+  }
+
+  /// يتحقق من أن رقم الجوال رقم حقيقي وصالح (أرقام الجوال اليمنية 9 أرقام تبدأ بـ 70,71,73,77,78 أو أرقام دولية صالحة)
+  /// ويرفض الأرقام الوهمية المتكررة أو المتسلسلة أو الفارغة.
+  bool isValidCustomerPhone(String? rawPhone) {
+    final clean = _normalizePhone(rawPhone ?? '');
+    if (clean.isEmpty) return false;
+    if (!RegExp(r'^\d+$').hasMatch(clean)) return false;
+
+    // رفض الأرقام ذات التكرار الكامل مثل 777777777 أو 000000000
+    if (RegExp(r'^(\d)\1+$').hasMatch(clean)) return false;
+
+    // رفض الأرقام المتسلسلة الوهمية الشائعة
+    const dummySequences = {
+      '123456789',
+      '987654321',
+      '012345678',
+      '777777777',
+      '788888888',
+      '733333333',
+      '711111111',
+      '700000000',
+      '770000000',
+      '780000000',
+      '730000000',
+      '710000000',
+      '771234567',
+      '781234567',
+      '731234567',
+      '711234567',
+      '701234567',
+    };
+    if (dummySequences.contains(clean)) return false;
+
+    // أرقام الجوال اليمنية المحلية (9 أرقام تبدأ بـ 70 أو 71 أو 73 أو 77 أو 78)
+    if (clean.length == 9) {
+      return RegExp(r'^(70|71|73|77|78)\d{7}$').hasMatch(clean);
+    }
+
+    // أرقام دولية صالحة (من 10 إلى 15 رقماً)
+    return clean.length >= 10 && clean.length <= 15;
+  }
+
+  String _validateAndNormalizePhone(String? rawPhone) {
+    final clean = _normalizePhone(rawPhone ?? '');
+    if (!isValidCustomerPhone(clean)) {
+      throw Exception(
+        'رقم الجوال غير صحيح أو وهمي. يرجى إدخال رقم جوال حقيقي مكوّن من 9 أرقام (مثل 77xxxxxxx).',
+      );
+    }
+    return clean;
+  }
+
+  Future<void> _setVerifiedOtpPhone(String? phone) async {
+    final clean = (phone == null || phone.trim().isEmpty)
+        ? null
+        : _normalizePhone(phone);
+    _verifiedOtpPhone = clean;
+    final prefs = await _getPrefs();
+    if (clean != null && clean.isNotEmpty) {
+      await prefs.setString(_verifiedOtpPhoneKey, clean);
+    } else {
+      await prefs.remove(_verifiedOtpPhoneKey);
+    }
+  }
+
+  Future<void> _loadVerifiedOtpPhoneFromPrefs() async {
+    try {
+      final prefs = await _getPrefs();
+      final saved = prefs.getString(_verifiedOtpPhoneKey);
+      if (saved != null && isValidCustomerPhone(saved)) {
+        _verifiedOtpPhone = _normalizePhone(saved);
+      } else {
+        _verifiedOtpPhone = null;
+      }
+    } catch (_) {
+      _verifiedOtpPhone = null;
+    }
+  }
+
+  /// إرسال رمز OTP لتغيير أو تأكيد رقم الهاتف
+  Future<JsonMap> sendPhoneChangeOtp(String newPhone) async {
+    final cleanNewPhone = _validateAndNormalizePhone(newPhone);
+    return await requestOtpForPhone(cleanNewPhone);
+  }
+
+  /// تأكيد رمز OTP وتحديث رقم الهاتف والملف الشخصي بشكل موثق
+  Future<bool> confirmPhoneChangeWithOtp({
+    required String newPhone,
+    required String otpCode,
+    String? name,
+    String? address,
+  }) async {
+    final cleanNewPhone = _validateAndNormalizePhone(newPhone);
+    final code = otpCode.trim();
+    if (code.length < 4) {
+      throw Exception('يرجى إدخال رمز التحقق OTP الصحيح.');
+    }
+
+    final ok = await verifyOtpAndLogin(cleanNewPhone, code);
+    if (!ok) return false;
+
+    final resolvedName =
+        (name ?? userProfile?['name']?.toString() ?? '').trim();
+    final resolvedAddress =
+        (address ?? userProfile?['address']?.toString() ?? '').trim();
+
+    userProfile = {
+      ...?userProfile,
+      'phone': cleanNewPhone,
+      if (name != null) 'name': resolvedName,
+      if (address != null) 'address': resolvedAddress,
+      'city': currentCity,
+    };
+    _syncNotificationServiceContext();
+    await _persistUserSessionToPrefs(userProfile!);
+
+    try {
+      await supabase
+          .from('customers')
+          .upsert({
+            'phone': cleanNewPhone,
+            'name': resolvedName,
+            'address': resolvedAddress,
+          }, onConflict: 'phone')
+          .timeout(_authTimeout);
+    } catch (e) {
+      debugPrint('خطأ في تحديث رقم العميل الموثق: $e');
+    }
+
+    _safeNotifyListeners(immediate: true);
+    return true;
   }
 
   void _invalidateCatalogCaches() {
@@ -1024,6 +1170,7 @@ class AppState extends ChangeNotifier {
     await Future.wait([
       checkPrivacyPolicyStatus(),
       _loadFavoritesFromPrefs(),
+      _loadVerifiedOtpPhoneFromPrefs(),
       _loadUserSession(),
       _checkInitialSessions(),
     ]);
@@ -2392,11 +2539,46 @@ class AppState extends ChangeNotifier {
   List<AddressModel> get userAddresses => List.unmodifiable(_userAddresses);
 
   void addOrUpdateAddress(String formattedAddress) {
-    if (userProfile != null && _userProfileData != null) {
-      _userProfileData!['address'] = formattedAddress;
-      unawaited(_persistUserSessionToPrefs(_userProfileData!));
-      _safeNotifyListeners();
+    final cleanAddress = formattedAddress.trim();
+    if (cleanAddress.isEmpty) {
+      throw Exception('الرجاء إدخال عنوان صحيح.');
     }
+
+    if (_userProfileData == null) {
+      final activePhone = _normalizePhone(_verifiedOtpPhone ?? '');
+      if (!isValidCustomerPhone(activePhone)) {
+        throw Exception(
+          'يرجى تسجيل الدخول وتأكيد رقم الجوال عبر OTP قبل إضافة أو تعديل العنوان.',
+        );
+      }
+      _userProfileData = {
+        'phone': activePhone,
+        'name': '',
+        'address': cleanAddress,
+        'city': currentCity,
+      };
+    } else {
+      _userProfileData!['address'] = cleanAddress;
+      _userProfileData!['city'] = currentCity;
+    }
+
+    unawaited(_persistUserSessionToPrefs(_userProfileData!));
+    final phoneStr = _normalizePhone(_userProfileData!['phone']?.toString() ?? '');
+    if (isValidCustomerPhone(phoneStr)) {
+      unawaited(() async {
+        try {
+          await supabase
+              .from('customers')
+              .upsert({
+                'phone': phoneStr,
+                'name': (_userProfileData!['name'] ?? '').toString(),
+                'address': cleanAddress,
+              }, onConflict: 'phone')
+              .timeout(_authTimeout);
+        } catch (_) {}
+      }());
+    }
+    _safeNotifyListeners(immediate: true);
   }
 
   Future<void> fetchUserAddressesFromSupabase() async {
@@ -2432,21 +2614,25 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> addUserAddress(AddressModel address) async {
+    if (address.area.trim().isEmpty && address.details.trim().isEmpty) {
+      throw Exception('يرجى إدخال تفاصيل العنوان.');
+    }
+
     _userAddresses.add(address);
     if (_userAddresses.length == 1) {
       selectDefaultAddress(address);
+    } else {
+      unawaited(_saveUserAddressesFromPrefs());
+      _safeNotifyListeners(immediate: true);
     }
-    unawaited(_saveUserAddressesFromPrefs());
-    _safeNotifyListeners();
 
-    final phoneStr = userProfile?['phone']?.toString() ?? '';
-    if (phoneStr.isNotEmpty) {
+    final phoneStr = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (isValidCustomerPhone(phoneStr)) {
       try {
-        final cleanPhone = _normalizePhone(phoneStr);
         await supabase
             .from('customer_addresses')
             .insert({
-              'customer_phone': cleanPhone,
+              'customer_phone': phoneStr,
               'title': address.title.trim(),
               'area': address.area.trim(),
               'details': address.details.trim(),
@@ -2463,7 +2649,7 @@ class AppState extends ChangeNotifier {
   Future<void> removeUserAddress(String id) async {
     _userAddresses.removeWhere((a) => a.id == id);
     unawaited(_saveUserAddressesFromPrefs());
-    _safeNotifyListeners();
+    _safeNotifyListeners(immediate: true);
 
     try {
       final intId = int.tryParse(id);
@@ -2492,7 +2678,6 @@ class AppState extends ChangeNotifier {
       formattedAddress += ' (تعليمات: ${address.instructions})';
     }
     addOrUpdateAddress(formattedAddress);
-    _safeNotifyListeners();
   }
 
   Future<void> _loadUserAddressesFromPrefs() async {
@@ -4262,7 +4447,7 @@ class AppState extends ChangeNotifier {
       if (userProfile != null) {
         unawaited(syncFcmTokenForCurrentUsers());
       }
-      _safeNotifyListeners();
+      _safeNotifyListeners(immediate: true);
     } finally {
       _isManualAuthInProgress = false;
     }
@@ -4340,7 +4525,7 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    _safeNotifyListeners();
+    _safeNotifyListeners(immediate: true);
   }
 
   Future<void> _persistUserSessionToPrefs(Map<String, dynamic> data) async {
@@ -4353,7 +4538,7 @@ class AppState extends ChangeNotifier {
 
   Future<JsonMapNullable> fetchCustomerRecordByPhone(String phone) async {
     final cleanPhone = _normalizePhone(phone);
-    if (cleanPhone.isEmpty) return null;
+    if (!isValidCustomerPhone(cleanPhone)) return null;
 
     final formattedPhone = '+967$cleanPhone';
     final zeroPhone = '0$cleanPhone';
@@ -4393,7 +4578,7 @@ class AppState extends ChangeNotifier {
     final address = prefs.getString('userAddress');
     final city = prefs.getString('userCity') ?? currentCity;
 
-    if (phone != null && phone.isNotEmpty) {
+    if (phone != null && isValidCustomerPhone(phone)) {
       final cleanPhone = _normalizePhone(phone);
       userProfile = {
         'phone': cleanPhone,
@@ -4416,6 +4601,12 @@ class AppState extends ChangeNotifier {
       }
 
       await restoreLastCustomerOrder();
+    } else if (phone != null && phone.isNotEmpty) {
+      // تنظيف أي رقم وهمي قديم مخزن مسبقاً
+      await prefs.remove('userPhone');
+      await prefs.remove('userName');
+      await prefs.remove('userAddress');
+      userProfile = null;
     }
   }
 
@@ -4458,6 +4649,7 @@ class AppState extends ChangeNotifier {
 
   Future<bool> checkAndLoginCustomer(String phone) async {
     try {
+      if (!isValidCustomerPhone(phone)) return false;
       final dbRecord = await fetchCustomerRecordByPhone(phone);
       return dbRecord != null;
     } catch (e) {
@@ -4466,11 +4658,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<JsonMap> requestOtpForPhone(String phone) async {
-    final cleanPhone = _normalizePhone(phone);
-    if (cleanPhone.isEmpty) {
-      throw Exception('الرجاء إدخال رقم هاتف صحيح.');
-    }
-
+    final cleanPhone = _validateAndNormalizePhone(phone);
     final internationalPhone = '967$cleanPhone';
 
     JsonMapNullable existingRecord;
@@ -4505,9 +4693,8 @@ class AppState extends ChangeNotifier {
 
   Future<bool> verifyOtpAndLogin(String phone, String enteredOtp) async {
     final code = enteredOtp.trim();
-    if (code.isEmpty) return false;
-    final cleanPhone = _normalizePhone(phone);
-    if (cleanPhone.isEmpty) return false;
+    if (code.length < 4) return false;
+    final cleanPhone = _validateAndNormalizePhone(phone);
 
     if (_useSandboxOtpProvider) {
       return false;
@@ -4531,6 +4718,8 @@ class AppState extends ChangeNotifier {
 
     if (!isValid) return false;
 
+    await _setVerifiedOtpPhone(cleanPhone);
+
     final previousPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
     if (previousPhone.isNotEmpty && previousPhone != cleanPhone) {
       await FcmPushService.clearTokenForCurrentUser(
@@ -4552,6 +4741,7 @@ class AppState extends ChangeNotifier {
       unawaited(fetchNotificationsFromSupabase());
       listenToOrdersRealtime();
       listenToNotificationsRealtime();
+      _safeNotifyListeners(immediate: true);
       return true;
     }
 
@@ -4588,62 +4778,95 @@ class AppState extends ChangeNotifier {
       unawaited(syncFcmTokenForCurrentUsers());
     }
     unawaited(fetchUserAddressesFromSupabase());
-    _safeNotifyListeners();
+    _safeNotifyListeners(immediate: true);
     return true;
   }
 
-  Future<void> updateUser({String? name, String? address, String? phone}) async {
-    if (_userProfileData != null) {
-      if (phone != null && phone.trim().isNotEmpty) {
-        _userProfileData!['phone'] = _normalizePhone(phone);
+  /// تحديث بيانات العميل مع منع الأرقام الوهمية وإلزام OTP عند تغيير الرقم
+  Future<void> updateUser({
+    String? name,
+    String? address,
+    String? phone,
+    bool otpVerified = false,
+  }) async {
+    final currentPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    String resolvedPhone = currentPhone;
+
+    if (phone != null && phone.trim().isNotEmpty) {
+      final cleanNewPhone = _validateAndNormalizePhone(phone);
+      if (currentPhone.isNotEmpty && cleanNewPhone != currentPhone) {
+        final verifiedNow = otpVerified || isPhoneOtpVerified(cleanNewPhone);
+        if (!verifiedNow) {
+          throw Exception(
+            'تغيير رقم الجوال يتطلب التحقق من رمز OTP أولاً.',
+          );
+        }
       }
-      if (name != null) {
-        _userProfileData!['name'] = name;
-      }
-      if (address != null) {
-        _userProfileData!['address'] = address;
-      }
+      resolvedPhone = cleanNewPhone;
     }
-    await saveUserProfileDetails(
-      name ?? userProfile?['name']?.toString() ?? '',
-      address ?? userProfile?['address']?.toString() ?? '',
-    );
+
+    if (!isValidCustomerPhone(resolvedPhone) && !isPhoneOtpVerified(resolvedPhone)) {
+      throw Exception(
+        'يرجى إدخال رقم جوال حقيقي وتأكيده عبر OTP أولاً.',
+      );
+    }
+
+    final resolvedName =
+        (name ?? userProfile?['name']?.toString() ?? '').trim();
+    final resolvedAddress =
+        (address ?? userProfile?['address']?.toString() ?? '').trim();
+
+    userProfile = {
+      ...?userProfile,
+      'phone': resolvedPhone,
+      'name': resolvedName,
+      'address': resolvedAddress,
+      'city': currentCity,
+    };
+
+    await saveUserProfileDetails(resolvedName, resolvedAddress);
   }
 
   Future<void> saveUserProfileDetails(String name, String address) async {
-    if (userProfile != null) {
-      final cleanPhone =
-          _normalizePhone(userProfile!['phone']?.toString() ?? '');
-      userProfile = {
-        ...userProfile!,
-        'name': name,
-        'address': address,
-        'phone': cleanPhone,
-      };
-      _syncNotificationServiceContext();
+    final cleanPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (!isValidCustomerPhone(cleanPhone)) {
+      throw Exception(
+        'لا يمكن حفظ البيانات بدون رقم جوال صحيح وموثق.',
+      );
+    }
 
-      unawaited(_persistUserSessionToPrefs(userProfile!));
-      _safeNotifyListeners();
+    final cleanName = name.trim();
+    final cleanAddress = address.trim();
 
-      unawaited(() async {
-        try {
-          await supabase
-              .from('customers')
-              .upsert({
-                'phone': cleanPhone,
-                'name': name,
-                'address': address,
-              }, onConflict: 'phone')
-              .timeout(_authTimeout);
+    userProfile = {
+      ...?userProfile,
+      'name': cleanName,
+      'address': cleanAddress,
+      'phone': cleanPhone,
+      'city': currentCity,
+    };
+    _syncNotificationServiceContext();
 
-          await requestLocationAndNotificationPermissions();
-          if (!isAdminLoggedIn && currentCourier == null) {
-            await syncFcmTokenForCurrentUsers();
-          }
-        } catch (e) {
-          debugPrint('خطأ في حفظ بيانات العميل: $e');
-        }
-      }());
+    unawaited(_persistUserSessionToPrefs(userProfile!));
+    _safeNotifyListeners(immediate: true);
+
+    try {
+      await supabase
+          .from('customers')
+          .upsert({
+            'phone': cleanPhone,
+            'name': cleanName,
+            'address': cleanAddress,
+          }, onConflict: 'phone')
+          .timeout(_authTimeout);
+
+      unawaited(requestLocationAndNotificationPermissions());
+      if (!isAdminLoggedIn && currentCourier == null) {
+        unawaited(syncFcmTokenForCurrentUsers());
+      }
+    } catch (e) {
+      debugPrint('خطأ في حفظ بيانات العميل: $e');
+      rethrow;
     }
   }
 
@@ -4651,26 +4874,45 @@ class AppState extends ChangeNotifier {
     final prevPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
     final prevId = userProfile?['id'];
     if (prevPhone.isNotEmpty || prevId != null) {
-      await FcmPushService.clearTokenForCurrentUser(
-        role: 'customer',
-        rowId: prevId,
-        phone: prevPhone.isNotEmpty ? prevPhone : null,
-      );
+      try {
+        await FcmPushService.clearTokenForCurrentUser(
+          role: 'customer',
+          rowId: prevId,
+          phone: prevPhone.isNotEmpty ? prevPhone : null,
+        ).timeout(_authTimeout);
+      } catch (_) {}
     }
 
-    userProfile = null;
+    _userProfileData = null;
+    lastOrderTrackingCode = null;
+    selectedCategory = null;
     orders.clear();
+    _userAddresses.clear();
     ratedCourierOrderIds.clear();
     ratedCourierOrderStars.clear();
+    _cartItems.clear();
+    couponDiscountAmount = 0.0;
+    activeCouponCode = null;
+    notifications = [];
+    await _setVerifiedOtpPhone(null);
+
     final prefs = await _getPrefs();
     await prefs.remove('userPhone');
     await prefs.remove('userName');
     await prefs.remove('userAddress');
-    _cartItems.clear();
-    notifications = [];
+    await prefs.remove('userCity');
+    await prefs.remove('fast_last_order_id');
+    await prefs.remove('fast_last_tracking_code');
+    await prefs.remove('user_saved_addresses_json');
+
     _syncNotificationServiceContext();
     listenToNotificationsRealtime();
-    _safeNotifyListeners();
+    _safeNotifyListeners(immediate: true);
+  }
+
+  /// اسم بديل واضح لتسجيل خروج العميل لسهولة الاستدعاء من أي شاشة
+  Future<void> logoutCustomer() async {
+    await logoutUser();
   }
 
   Map<String, dynamic>? _currentCourierData;
@@ -5227,7 +5469,7 @@ class AppState extends ChangeNotifier {
       if (userProfile != null) {
         unawaited(syncFcmTokenForCurrentUsers());
       }
-      _safeNotifyListeners();
+      _safeNotifyListeners(immediate: true);
     } finally {
       _isManualAuthInProgress = false;
     }
@@ -5239,8 +5481,6 @@ class AppState extends ChangeNotifier {
   int get totalCartItemsCount =>
       _cartItems.fold(0, (sum, item) => sum + item.quantity);
 
-  /// The cart total includes only items with a confirmed/fixed price.
-  /// Courier-priced items remain in the cart but are excluded until priced.
   double get totalAmount =>
       _cartItems.fold(0.0, (sum, item) => sum + item.lineTotal);
 
@@ -5713,17 +5953,23 @@ class AppState extends ChangeNotifier {
     }
 
     final cleanCustomerName = customerName.trim();
-    final cleanPhone = _normalizePhone(phone);
+    final cleanPhone = _validateAndNormalizePhone(phone);
     final cleanAddress = address.trim();
 
-    if (cleanCustomerName.isEmpty) {
-      throw Exception('الرجاء إدخال اسم العميل.');
-    }
-    if (cleanPhone.isEmpty) {
-      throw Exception('الرجاء إدخال رقم هاتف صحيح.');
+    if (cleanCustomerName.length < 2) {
+      throw Exception('الرجاء إدخال اسم العميل بشكل صحيح.');
     }
     if (cleanAddress.isEmpty) {
       throw Exception('الرجاء إدخال عنوان التوصيل.');
+    }
+
+    // منع استخدام رقم مختلف غير مؤكد بـ OTP إذا كان هناك رقم موثق مسبقاً في الجلسة
+    if (_verifiedOtpPhone != null &&
+        _verifiedOtpPhone!.isNotEmpty &&
+        cleanPhone != _verifiedOtpPhone) {
+      throw Exception(
+        'رقم الجوال لا يطابق الرقم الموثق بـ OTP. يرجى تأكيد الرقم الجديد عبر OTP أولاً.',
+      );
     }
 
     final itemsToUse = items ?? _cartItems;
@@ -7079,77 +7325,116 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  bool _isNotificationRowForCurrentRecipient(Map<String, dynamic> row) {
+    final role = _currentRecipientRole();
+    final rowRole = (row['recipient_role'] ?? row['target_role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final rowRecipient =
+        (row['recipient_id'] ?? row['target_id'] ?? '').toString().trim();
+
+    if (rowRole.isNotEmpty && rowRole != role) {
+      return false;
+    }
+
+    if (role == 'admin') {
+      return rowRole == 'admin' ||
+          rowRecipient.isEmpty ||
+          rowRecipient.toLowerCase() == 'all' ||
+          rowRecipient.toLowerCase() == 'admin';
+    }
+
+    if (role == 'courier') {
+      final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+      final myName =
+          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+      final targetLower = rowRecipient.toLowerCase();
+      return (myId.isNotEmpty && targetLower == myId) ||
+          (myName.isNotEmpty && targetLower == myName);
+    }
+
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return false;
+    final normTarget = _normalizePhone(rowRecipient);
+    return normTarget.isNotEmpty && normTarget == myPhone;
+  }
+
   void _addNotificationToFeed({
     required String id,
-    String? dbId,
+    dynamic dbId,
     required String title,
     required String body,
     required String type,
     String? orderId,
     required bool isRead,
     required String createdAt,
-    bool showSystemLocal = true,
+    bool showSystemLocal = false,
+    String? localDedupeKey,
   }) {
     final cleanTitle = title.trim();
     final cleanBody = body.trim();
     if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
 
-    final cleanOrderId = (orderId ?? '').trim();
-    final cleanType = type.trim();
-    final eventGroup = _canonicalEventGroup(cleanType);
-    if (eventGroup == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId)) {
+    final resolvedOrderId =
+        (orderId != null && orderId.toString().trim().isNotEmpty)
+            ? orderId.toString().trim()
+            : null;
+    if (type == 'chat_message' &&
+        resolvedOrderId != null &&
+        _isChatCurrentlyOpen(resolvedOrderId)) {
       return;
     }
 
-    if (dbId != null && dbId.trim().isNotEmpty) {
-      final dbKey = 'db_${dbId.trim()}';
-      if (_seenNotificationKeys.contains(dbKey)) return;
+    final dbKey = dbId != null ? 'db_$dbId' : '';
+    if (dbKey.isNotEmpty && _seenNotificationKeys.contains(dbKey)) {
+      return;
+    }
+
+    final eventGroup = _canonicalEventGroup(type);
+    final duplicateIndex = notifications.indexWhere((existing) {
+      final exDb = existing['db_id']?.toString() ?? '';
+      if (dbId != null && exDb.isNotEmpty && exDb == dbId.toString()) {
+        return true;
+      }
+      final exTitle = (existing['title'] ?? '').toString().trim();
+      final exBody = (existing['body'] ?? '').toString().trim();
+      final exOrder = (existing['order_id'] ?? '').toString().trim();
+      final exGroup =
+          _canonicalEventGroup((existing['type'] ?? '').toString().trim());
+      if (resolvedOrderId != null &&
+          resolvedOrderId.isNotEmpty &&
+          exOrder == resolvedOrderId &&
+          exGroup.isNotEmpty &&
+          exGroup == eventGroup &&
+          exGroup != 'chat_message') {
+        return true;
+      }
+      return exTitle == cleanTitle &&
+          exBody == cleanBody &&
+          exOrder == (resolvedOrderId ?? '');
+    });
+
+    if (duplicateIndex >= 0) {
+      if (dbId != null) {
+        notifications[duplicateIndex]['db_id'] = dbId.toString();
+        _registerSeenNotificationKey(dbKey);
+      }
+      unawaited(_persistNotificationsForCurrentRole());
+      return;
+    }
+
+    if (dbKey.isNotEmpty) {
       _registerSeenNotificationKey(dbKey);
     }
 
-    final now = DateTime.now();
-    final isDuplicateRecent = notifications.any((existing) {
-      final existingDbId = (existing['db_id'] ?? '').toString().trim();
-      if (dbId != null &&
-          dbId.trim().isNotEmpty &&
-          existingDbId == dbId.trim()) {
-        return true;
-      }
-
-      final sameOrder = (existing['order_id']?.toString().trim() ?? '') ==
-          cleanOrderId;
-      final existingGroup =
-          _canonicalEventGroup((existing['type'] ?? '').toString());
-      final existingTitle = (existing['title'] ?? '').toString().trim();
-      final existingBody = (existing['body'] ?? '').toString().trim();
-      final prevTime =
-          DateTime.tryParse(existing['created_at']?.toString() ?? '');
-      final withinShortWindow =
-          prevTime != null && now.difference(prevTime).abs().inSeconds < 20;
-
-      if (cleanOrderId.isNotEmpty &&
-          sameOrder &&
-          eventGroup != 'chat_message' &&
-          eventGroup != 'general' &&
-          existingGroup == eventGroup &&
-          withinShortWindow) {
-        return true;
-      }
-
-      final sameContent =
-          existingTitle == cleanTitle && existingBody == cleanBody && sameOrder;
-      return sameContent && withinShortWindow;
-    });
-
-    if (isDuplicateRecent) return;
-
     notifications.insert(0, {
       'id': id,
-      if (dbId != null && dbId.trim().isNotEmpty) 'db_id': dbId.trim(),
+      if (dbId != null) 'db_id': dbId.toString(),
       'title': cleanTitle,
       'body': cleanBody,
-      'type': cleanType,
-      'order_id': cleanOrderId,
+      'type': type,
+      'order_id': resolvedOrderId,
       'is_read': isRead,
       'created_at': createdAt,
     });
@@ -7162,19 +7447,129 @@ class AppState extends ChangeNotifier {
     _safeNotifyListeners();
 
     if (showSystemLocal && !isRead) {
-      final localDedupeKey = (dbId != null && dbId.trim().isNotEmpty)
-          ? 'db_${dbId.trim()}'
-          : (cleanOrderId.isNotEmpty &&
-                  eventGroup != 'chat_message' &&
-                  eventGroup != 'general'
-              ? '${_currentRecipientRole()}|${_currentRecipientId()}|$cleanOrderId|$eventGroup'
-              : '${_currentRecipientRole()}|$cleanOrderId|$cleanTitle|$cleanBody');
+      final dedupe = localDedupeKey ??
+          (dbId != null
+              ? 'notif_db_$dbId'
+              : 'notif_${cleanTitle}_${cleanBody}_${resolvedOrderId ?? ''}');
       unawaited(NotificationService.showLocalNotification(
         cleanTitle,
         cleanBody,
-        payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        dedupeKey: localDedupeKey,
+        payload: resolvedOrderId,
+        dedupeKey: dedupe,
       ));
+    }
+  }
+
+  Future<void> fetchNotificationsFromSupabase() async {
+    try {
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
+      if (role != 'admin' && recipientId.isEmpty) {
+        return;
+      }
+
+      List<dynamic> rawRows = const [];
+      if (role == 'admin') {
+        rawRows = await supabase
+            .from('notifications')
+            .select()
+            .order('created_at', ascending: false)
+            .limit(50)
+            .timeout(_fastNetworkTimeout);
+      } else if (role == 'courier') {
+        final courierId = (currentCourier?['id'] ?? '').toString().trim();
+        final courierName = (currentCourier?['name'] ?? '').toString().trim();
+        final filters = <String>[
+          if (courierId.isNotEmpty) 'recipient_id.eq.$courierId',
+          if (courierName.isNotEmpty) 'recipient_id.eq.$courierName',
+        ];
+        if (filters.isEmpty) return;
+        rawRows = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'courier')
+            .or(filters.join(','))
+            .order('created_at', ascending: false)
+            .limit(50)
+            .timeout(_fastNetworkTimeout);
+      } else {
+        final cleanPhone = _normalizePhone(recipientId);
+        if (cleanPhone.isEmpty) return;
+        rawRows = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'customer')
+            .or('recipient_id.eq.$cleanPhone,recipient_id.eq.+967$cleanPhone,recipient_id.eq.0$cleanPhone')
+            .order('created_at', ascending: false)
+            .limit(50)
+            .timeout(_fastNetworkTimeout);
+      }
+
+      for (final r in rawRows.reversed) {
+        final row = Map<String, dynamic>.from(r);
+        if (!_isNotificationRowForCurrentRecipient(row)) continue;
+        final dbId = row['id'];
+        _addNotificationToFeed(
+          id: dbId?.toString() ??
+              DateTime.now().millisecondsSinceEpoch.toString(),
+          dbId: dbId,
+          title: row['title']?.toString() ?? 'إشعار جديد',
+          body: row['body']?.toString() ?? '',
+          type: (row['event_type'] ?? row['type'] ?? 'general').toString(),
+          orderId: row['order_id']?.toString(),
+          isRead: row['is_read'] == true,
+          createdAt:
+              row['created_at']?.toString() ?? DateTime.now().toIso8601String(),
+          showSystemLocal: false,
+        );
+      }
+    } catch (e) {
+      debugPrint('خطأ في جلب الإشعارات من السحابة: $e');
+    }
+  }
+
+  void listenToNotificationsRealtime() {
+    try {
+      if (_notificationsChannel != null) {
+        unawaited(supabase.removeChannel(_notificationsChannel!));
+      }
+      _notificationsChannel = supabase
+          .channel('public_notifications_realtime_channel')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'notifications',
+            callback: (payload) {
+              if (_isDisposed) return;
+              final row = Map<String, dynamic>.from(payload.newRecord);
+              if (!_isNotificationRowForCurrentRecipient(row)) return;
+              final dbId = row['id'];
+              final eventType =
+                  (row['event_type'] ?? row['type'] ?? 'general').toString();
+              final orderIdStr = row['order_id']?.toString();
+              if (eventType == 'chat_message' &&
+                  orderIdStr != null &&
+                  _isChatCurrentlyOpen(orderIdStr)) {
+                return;
+              }
+              _addNotificationToFeed(
+                id: dbId?.toString() ??
+                    DateTime.now().millisecondsSinceEpoch.toString(),
+                dbId: dbId,
+                title: row['title']?.toString() ?? 'إشعار جديد',
+                body: row['body']?.toString() ?? '',
+                type: eventType,
+                orderId: orderIdStr,
+                isRead: row['is_read'] == true,
+                createdAt: row['created_at']?.toString() ??
+                    DateTime.now().toIso8601String(),
+                showSystemLocal: true,
+              );
+            },
+          )
+          .subscribe();
+    } catch (e) {
+      debugPrint('خطأ في Realtime الإشعارات: $e');
     }
   }
 
@@ -7186,32 +7581,37 @@ class AppState extends ChangeNotifier {
     bool persistToDb = true,
     bool showSystemLocal = true,
   }) {
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
+    if (_isDisposed) return;
+    final cleanOrderId =
+        (orderId != null && orderId.trim().isNotEmpty) ? orderId.trim() : null;
+    if (type == 'chat_message' &&
+        cleanOrderId != null &&
+        _isChatCurrentlyOpen(cleanOrderId)) {
+      return;
+    }
 
     _addNotificationToFeed(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
       title: title,
       body: body,
       type: type,
-      orderId: orderId,
+      orderId: cleanOrderId,
       isRead: false,
       createdAt: DateTime.now().toIso8601String(),
       showSystemLocal: showSystemLocal,
     );
 
-    if (persistToDb && recipientId.isNotEmpty) {
+    if (persistToDb && isConnectedToInternet) {
       unawaited(() async {
         try {
           await supabase
               .from('notifications')
               .insert({
-                'recipient_role': role,
-                'recipient_id': recipientId,
-                'title': title.trim(),
-                'body': body.trim(),
-                if (orderId != null && orderId.trim().isNotEmpty)
-                  'order_id': orderId.trim(),
+                'recipient_role': _currentRecipientRole(),
+                'recipient_id': _currentRecipientId(),
+                'title': title,
+                'body': body,
+                if (cleanOrderId != null) 'order_id': cleanOrderId,
                 'event_type': type,
                 'is_read': false,
               })
@@ -7221,334 +7621,105 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  bool _isNotificationRowForCurrentUser(Map row) {
-    final role = (row['recipient_role'] ?? '').toString().trim().toLowerCase();
-    final recId = (row['recipient_id'] ?? '').toString().trim();
-
-    if (isAdminLoggedIn && currentCourier == null) {
-      return role == 'admin' &&
-          (recId.isEmpty ||
-              recId.toLowerCase() == 'all' ||
-              recId.toLowerCase() == 'admin');
-    }
-
-    if (currentCourier != null) {
-      if (role != 'courier') return false;
-      final myId = (currentCourier?['id'] ?? '').toString().trim();
-      final myName =
-          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
-      final canonicalRec = _resolveCanonicalCourierId(recId);
-      return (myId.isNotEmpty &&
-              (recId == myId || canonicalRec == myId)) ||
-          (myName.isNotEmpty && recId.toLowerCase() == myName);
-    }
-
-    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-    if (myPhone.isEmpty || role != 'customer') return false;
-    return _normalizePhone(recId) == myPhone;
-  }
-
-  Future<void> fetchNotificationsFromSupabase() async {
-    final role = _currentRecipientRole();
-    final recId = _currentRecipientId();
-    if (role == 'customer' && recId.isEmpty) return;
-
-    try {
-      dynamic query =
-          supabase.from('notifications').select().eq('recipient_role', role);
-
-      if (role == 'admin') {
-        query = query.inFilter('recipient_id', ['all', 'admin']);
-      } else if (role == 'courier') {
-        final myId = (currentCourier?['id'] ?? '').toString().trim();
-        final myName = (currentCourier?['name'] ?? '').toString().trim();
-        final candidates = <String>{
-          if (myId.isNotEmpty) myId,
-          if (myName.isNotEmpty) myName,
-        }.toList();
-        if (candidates.isEmpty) return;
-        query = query.inFilter('recipient_id', candidates);
-      } else {
-        query = query.inFilter('recipient_id', [
-          recId,
-          '0$recId',
-          '+967$recId',
-          '967$recId',
-        ]);
-      }
-
-      final rows = await query
-          .order('created_at', ascending: false)
-          .limit(60)
-          .timeout(_fastNetworkTimeout);
-
-      final fetched = List<Map<String, dynamic>>.from(rows);
-      final isInitialSeed = notifications.isEmpty;
-
-      for (final row in fetched.reversed) {
-        final dbId = row['id']?.toString() ?? '';
-        final isRead = row['is_read'] == true;
-        final isNewUnseen =
-            dbId.isNotEmpty && !_seenNotificationKeys.contains('db_$dbId');
-        _addNotificationToFeed(
-          id: dbId.isNotEmpty
-              ? dbId
-              : DateTime.now().millisecondsSinceEpoch.toString(),
-          dbId: dbId.isNotEmpty ? dbId : null,
-          title: (row['title'] ?? '').toString(),
-          body: (row['body'] ?? '').toString(),
-          type: (row['event_type'] ?? 'general').toString(),
-          orderId: row['order_id']?.toString(),
-          isRead: isRead,
-          createdAt: (row['created_at'] ?? DateTime.now().toIso8601String())
-              .toString(),
-          showSystemLocal: !isInitialSeed && isNewUnseen && !isRead,
-        );
-      }
-    } catch (e) {
-      debugPrint('تعذر جلب الإشعارات من قاعدة البيانات: $e');
-    }
-  }
-
-  void listenToNotificationsRealtime() {
-    try {
-      if (_notificationsChannel != null) {
-        unawaited(supabase.removeChannel(_notificationsChannel!));
-        _notificationsChannel = null;
-      }
-
-      final role = _currentRecipientRole();
-      final recId = _currentRecipientId();
-      if (role == 'customer' && recId.isEmpty) return;
-
-      _notificationsChannel = supabase
-          .channel('public_notifications_${role}_${recId.isEmpty ? 'all' : recId}')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.insert,
-            schema: 'public',
-            table: 'notifications',
-            callback: (payload) {
-              if (_isDisposed) return;
-              final row = Map<String, dynamic>.from(payload.newRecord);
-              if (!_isNotificationRowForCurrentUser(row)) return;
-
-              final dbId = row['id']?.toString() ?? '';
-              final isRead = row['is_read'] == true;
-              final orderId = row['order_id']?.toString() ?? '';
-              final eventType = (row['event_type'] ?? 'general').toString();
-
-              if (_canonicalEventGroup(eventType) == 'chat_message' &&
-                  _isChatCurrentlyOpen(orderId)) {
-                return;
-              }
-
-              _addNotificationToFeed(
-                id: dbId.isNotEmpty
-                    ? dbId
-                    : DateTime.now().millisecondsSinceEpoch.toString(),
-                dbId: dbId.isNotEmpty ? dbId : null,
-                title: (row['title'] ?? '').toString(),
-                body: (row['body'] ?? '').toString(),
-                type: eventType,
-                orderId: orderId,
-                isRead: isRead,
-                createdAt:
-                    (row['created_at'] ?? DateTime.now().toIso8601String())
-                        .toString(),
-                showSystemLocal: !isRead,
-              );
-            },
-          )
-          .subscribe();
-    } catch (e) {
-      debugPrint('خطأ في Realtime الإشعارات: $e');
-    }
-  }
-
-  Future<void> markNotificationAsRead(dynamic notificationId) async {
-    final targetId = notificationId?.toString().trim() ?? '';
-    if (targetId.isEmpty) return;
-
-    bool matchedAny = false;
-    final dbIdsToUpdate = <String>{};
-
+  Future<void> markNotificationAsRead(String id) async {
+    String? dbIdToUpdate;
     for (final n in notifications) {
-      final id = (n['id'] ?? '').toString().trim();
-      final dbId = (n['db_id'] ?? '').toString().trim();
-      if (id == targetId || (dbId.isNotEmpty && dbId == targetId)) {
+      if (n['id'].toString() == id || n['db_id']?.toString() == id) {
         n['is_read'] = true;
-        matchedAny = true;
-        if (dbId.isNotEmpty) dbIdsToUpdate.add(dbId);
+        dbIdToUpdate = n['db_id']?.toString() ?? n['id']?.toString();
       }
     }
+    unawaited(_persistNotificationsForCurrentRole());
+    _safeNotifyListeners();
 
-    if (matchedAny) {
-      unawaited(_persistNotificationsForCurrentRole());
-      _safeNotifyListeners();
-    }
-
-    final idsToSync =
-        dbIdsToUpdate.isNotEmpty ? dbIdsToUpdate.toList() : [targetId];
-    for (final idStr in idsToSync) {
+    if (dbIdToUpdate != null && dbIdToUpdate.isNotEmpty) {
       try {
-        final parsedId = int.tryParse(idStr) ?? idStr;
+        final parsed = int.tryParse(dbIdToUpdate);
         await supabase
             .from('notifications')
             .update({'is_read': true})
-            .eq('id', parsedId)
+            .eq('id', parsed ?? dbIdToUpdate)
             .timeout(_fastNetworkTimeout);
       } catch (_) {}
     }
   }
 
-  void markAllNotificationsAsRead() {
-    final dbIds = <String>[];
+  Future<void> markAllNotificationsAsRead() async {
+    final dbIds = <dynamic>[];
     for (final n in notifications) {
       n['is_read'] = true;
-      final dbId = n['db_id']?.toString() ?? '';
-      if (dbId.isNotEmpty) dbIds.add(dbId);
+      final rawDb = n['db_id']?.toString() ?? n['id']?.toString() ?? '';
+      if (rawDb.isNotEmpty) {
+        dbIds.add(int.tryParse(rawDb) ?? rawDb);
+      }
     }
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
 
     if (dbIds.isNotEmpty) {
-      unawaited(() async {
-        try {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .inFilter('id', dbIds)
-              .timeout(_fastNetworkTimeout);
-        } catch (_) {}
-      }());
+      try {
+        await supabase
+            .from('notifications')
+            .update({'is_read': true})
+            .inFilter('id', dbIds)
+            .timeout(_fastNetworkTimeout);
+      } catch (_) {}
     }
   }
 
   Future<void> clearAllNotifications() async {
+    final dbIds = <dynamic>[];
+    for (final n in notifications) {
+      final rawDb = n['db_id']?.toString() ?? n['id']?.toString() ?? '';
+      if (rawDb.isNotEmpty) {
+        dbIds.add(int.tryParse(rawDb) ?? rawDb);
+      }
+    }
     notifications.clear();
     unawaited(_persistNotificationsForCurrentRole());
     _safeNotifyListeners();
+
+    if (dbIds.isNotEmpty) {
+      try {
+        await supabase
+            .from('notifications')
+            .delete()
+            .inFilter('id', dbIds)
+            .timeout(_fastNetworkTimeout);
+      } catch (_) {}
+    }
   }
 
-  List<Map<String, dynamic>> get adminPendingPricingOrders {
+  List<Map<String, dynamic>> get adminOrders => orders;
+
+  List<Map<String, dynamic>> get customerOrders {
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return [];
     return orders.where((o) {
-      final s = o['status']?.toString().trim() ?? '';
-      final hasCourier =
-          (o['assigned_courier'] ?? '').toString().trim().isNotEmpty;
-      if (s == 'waitingForPricing' || s == 'waiting_for_pricing') return true;
-      if ((s == 'approvedByCustomer' ||
-              s == 'waitingCourierApproval' ||
-              s == 'waiting_courier_approval') &&
-          !hasCourier) {
-        return true;
-      }
-      if (s == 'rejectedByCourier' || s == 'rejected') return true;
-      return false;
+      final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
+      return orderPhone == myPhone;
     }).toList();
   }
 
-  List<Map<String, dynamic>> get adminActiveOrders {
-    return orders.where((o) {
-      final s = o['status']?.toString().trim() ?? '';
-      if (s == 'delivered' || s == 'cancelled' || s == 'cancelledByCustomer') {
-        return false;
-      }
-      final hasCourier =
-          (o['assigned_courier'] ?? '').toString().trim().isNotEmpty;
-      return s == 'pricingSentToCustomer' ||
-          s == 'finalPricingSentToCustomer' ||
-          s == 'finalPricingApproved' ||
-          s == 'acceptedByCourier' ||
-          s == 'accepted' ||
-          s == 'assigned' ||
-          s == 'onTheWay' ||
-          s == 'on_the_way' ||
-          s == 'arrivedToCustomer' ||
-          s == 'arrived' ||
-          ((s == 'approvedByCustomer' ||
-                  s == 'waitingCourierApproval' ||
-                  s == 'waiting_courier_approval') &&
-              hasCourier);
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get adminHistoryOrders {
-    return orders.where((o) {
-      final s = o['status']?.toString().trim() ?? '';
-      return s == 'delivered' || s == 'cancelled' || s == 'cancelledByCustomer';
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get courierPendingOrders {
+  List<Map<String, dynamic>> get courierOrders {
     if (currentCourier == null) return [];
     final myName =
-        currentCourier!['name']?.toString().trim().toLowerCase() ?? '';
-    final myId = currentCourier!['id']?.toString().trim().toLowerCase() ?? '';
-
+        (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+    final myId = (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
     return orders.where((o) {
-      final s = o['status']?.toString().trim() ?? '';
       final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
           .toString()
           .trim()
           .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-
-      final isAssignedToMe = (myName.isNotEmpty && assignedName == myName) ||
-          (myId.isNotEmpty && assignedId == myId);
-      if (!isAssignedToMe) return false;
-
-      return s == 'approvedByCustomer' ||
-          s == 'waitingCourierApproval' ||
-          s == 'waiting_courier_approval' ||
-          s == 'finalPricingSentToCustomer' ||
-          s == 'final_pricing_sent_to_customer' ||
-          s == 'finalPricingApproved' ||
-          s == 'acceptedByCourier' ||
-          s == 'accepted' ||
-          s == 'assigned' ||
-          s == 'onTheWay' ||
-          s == 'on_the_way' ||
-          s == 'arrivedToCustomer' ||
-          s == 'arrived';
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get courierCompletedOrders {
-    if (currentCourier == null) return [];
-    final myName =
-        currentCourier!['name']?.toString().trim().toLowerCase() ?? '';
-    final myId = currentCourier!['id']?.toString().trim().toLowerCase() ?? '';
-
-    return orders.where((o) {
-      final s = o['status']?.toString().trim() ?? '';
-      if (s != 'delivered') return false;
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-
+      final assignedId = (o['courier_id'] ?? '').toString().trim().toLowerCase();
       return (myName.isNotEmpty && assignedName == myName) ||
           (myId.isNotEmpty && assignedId == myId);
     }).toList();
   }
-
-  List<Map<String, dynamic>> get customerOrders {
-    final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-    if (phone.isEmpty) return [];
-    return orders.where((o) {
-      final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
-      return orderPhone == phone;
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> get activeOrders => customerOrders;
 }
 
 class _UserMock {
-  final String name;
-  final String phone;
-  _UserMock(this.name, this.phone);
+  final String displayName;
+  final String phoneNumber;
+  _UserMock(this.displayName, this.phoneNumber);
 }
