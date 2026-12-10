@@ -27,6 +27,8 @@ import 'order_tracking_screen.dart';
 import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
+import 'delivery_login_screen.dart';
+import 'admin_login_screen.dart';
 import '../utils/order_text_utils.dart';
 import '../widgets/otp_confirm_dialog.dart';
 
@@ -252,7 +254,17 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   String _normalizeYemenDigits(String phone) {
-    var d = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    // تحويل الأرقام العربية/الفارسية (٠-٩) إلى لاتينية قبل التنظيف، وإلا يُحذف
+    // الرقم كله فلا يُتعرّف على المندوب إذا حُفظ هاتفه بأرقام عربية.
+    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+    const persian = '۰۱۲۳۴۵۶۷۸۹';
+    final sb = StringBuffer();
+    for (final ch in phone.split('')) {
+      final a = arabicIndic.indexOf(ch);
+      final p = persian.indexOf(ch);
+      sb.write(a != -1 ? '$a' : (p != -1 ? '$p' : ch));
+    }
+    var d = sb.toString().replaceAll(RegExp(r'[^0-9]'), '');
     if (d.startsWith('00967') && d.length > 9) d = d.substring(5);
     if (d.startsWith('967') && d.length > 9) d = d.substring(3);
     if (d.startsWith('0') && d.length > 9) d = d.substring(1);
@@ -343,9 +355,11 @@ class _HomeScreenState extends State<HomeScreen>
       // 1. فحص جدول المشرفين / الإداريين في Supabase
       for (final tableName in ['admins', 'users']) {
         try {
+          // نطلب أعمدة محددة فقط (بدون password_hash أو fcm_token) حتى لا تنتقل
+          // بيانات حساسة إلى الجهاز.
           final rows = await Supabase.instance.client
               .from(tableName)
-              .select()
+              .select(tableName == 'admins' ? 'id,phone' : 'id,phone,role')
               .or('phone.eq.$normPhone,phone.eq.$plusPhone,phone.eq.$zeroPhone,phone.eq.$intlPhone')
               .limit(3);
           if (rows.isNotEmpty) {
@@ -397,10 +411,14 @@ class _HomeScreenState extends State<HomeScreen>
             rpcStatus != 'suspended' &&
             rpcStatus != 'banned') {
           _lastCheckedStaffPhone = normPhone;
+          // الدالة قد ترجع role = admin أو courier؛ الافتراضي مندوب للتوافق.
+          final bool rpcIsAdmin =
+              (rpcCourier['role'] ?? 'courier').toString().trim().toLowerCase() ==
+                  'admin';
           if (mounted) {
             setState(() {
-              _detectedStaffRole = 'courier';
-              _detectedCourierRecord = rpcCourier;
+              _detectedStaffRole = rpcIsAdmin ? 'admin' : 'courier';
+              _detectedCourierRecord = rpcIsAdmin ? null : rpcCourier;
             });
           }
           return;
@@ -414,7 +432,7 @@ class _HomeScreenState extends State<HomeScreen>
       try {
         final rows = await Supabase.instance.client
             .from('couriers')
-            .select()
+            .select('id,delivery_man_id,username,name,phone,status')
             .ilike('phone', '%$normPhone%')
             .limit(10);
         Map<String, dynamic>? matched;
@@ -454,28 +472,28 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _openDetectedStaffPanel(
       BuildContext context, AppState appState) async {
+    // أمان: التعرّف بالهاتف يُظهر الزر فقط. الدخول الفعلي يتطلب جلسة مصادقة
+    // حقيقية، وإلا ننتقل لشاشة تسجيل الدخول بدل فتح اللوحة بدون كلمة مرور
+    // (سابقاً كان يُفعَّل isAdminLoggedIn مباشرة بمجرد تطابق الرقم).
+    final hasAuthSession = Supabase.instance.client.auth.currentSession != null;
+
     if (_detectedStaffRole == 'admin') {
-      try {
-        final dynamic dyn = appState;
-        dyn.isAdminLoggedIn = true;
-      } catch (_) {}
       if (!context.mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const AdminScreen()),
-      );
+      final Widget target = (appState.isAdminLoggedIn && hasAuthSession)
+          ? const AdminScreen()
+          : const AdminLoginScreen();
+      Navigator.push(context, MaterialPageRoute(builder: (_) => target));
       return;
     }
 
     if (_detectedStaffRole == 'courier') {
-      if (_detectedCourierRecord != null) {
-        appState.currentCourier = _detectedCourierRecord;
-      }
       if (!context.mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const CourierScreen()),
-      );
+      final bool courierSessionReady =
+          appState.currentCourier != null && hasAuthSession;
+      final Widget target = courierSessionReady
+          ? const CourierScreen()
+          : const DeliveryLoginScreen();
+      Navigator.push(context, MaterialPageRoute(builder: (_) => target));
     }
   }
 
@@ -2343,6 +2361,14 @@ class _HomeScreenState extends State<HomeScreen>
     final unreadCount =
         context.select<AppState, int>((s) => s.unreadNotificationsCount);
 
+    // إعادة فحص صلاحية المندوب/المشرف من الواجهة الرئيسية نفسها (كان الفحص
+    // الدوري لا يعمل إلا بعد فتح تبويب الحساب، فلا يظهر الزر أبداً قبل ذلك).
+    final bool hasProfileForStaff =
+        context.select<AppState, bool>((s) => s.userProfile != null);
+    if (hasProfileForStaff && _detectedStaffRole == null) {
+      _scheduleStaffRecheck(Provider.of<AppState>(context, listen: false));
+    }
+
     return AppBar(
       backgroundColor: cardBg,
       elevation: 2,
@@ -2375,6 +2401,27 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
       actions: [
+        // زر المندوب/المشرف في الواجهة الرئيسية بعد التحقق من الرقم
+        if (_detectedStaffRole != null)
+          IconButton(
+            icon: Icon(
+              _detectedStaffRole == 'admin'
+                  ? Icons.admin_panel_settings_rounded
+                  : Icons.delivery_dining_rounded,
+              color: Colors.greenAccent,
+              size: 28,
+            ),
+            tooltip: _detectedStaffRole == 'admin'
+                ? 'لوحة الإدارة'
+                : 'لوحة المندوب',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              _openDetectedStaffPanel(
+                context,
+                Provider.of<AppState>(context, listen: false),
+              );
+            },
+          ),
         IconButton(
           icon: const Icon(Icons.favorite, color: Colors.redAccent, size: 24),
           tooltip: 'المفضلة',
