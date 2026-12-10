@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 import '../../providers/app_state.dart';
 import '../../models/address_model.dart';
 import 'map_location_screen.dart';
+import '../../widgets/otp_confirm_dialog.dart';
 
 class AddressesScreen extends StatefulWidget {
   const AddressesScreen({Key? key}) : super(key: key);
@@ -266,6 +267,30 @@ class _AddressesScreenState extends State<AddressesScreen> {
                   onPressed: () async {
                     if (_titleController.text.trim().isNotEmpty &&
                         _areaController.text.trim().isNotEmpty) {
+                      // لا يُحفظ العنوان إلا بعد تأكيد رقم الهاتف برمز OTP.
+                      final ownerPhone =
+                          (appState.userProfile?['phone'] ?? '').toString();
+                      final otpOk = await confirmPhoneWithOtp(
+                        context,
+                        appState,
+                        ownerPhone,
+                        title: 'تأكيد حفظ العنوان 🔐',
+                        message:
+                            'لحماية حسابك، تم إرسال رمز التحقق إلى الرقم $ownerPhone. أدخله لتأكيد حفظ العنوان.',
+                        confirmLabel: 'تحقق وحفظ',
+                      );
+                      if (!otpOk) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'لم يتم حفظ العنوان لأن رقم الهاتف لم يتم تأكيده.',
+                              ),
+                            ),
+                          );
+                        }
+                        return;
+                      }
                       if (isEditing) {
                         final updatedAddress = AddressModel(
                           id: addressToEdit.id,
