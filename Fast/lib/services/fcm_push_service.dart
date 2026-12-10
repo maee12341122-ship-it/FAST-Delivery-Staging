@@ -787,6 +787,9 @@ class FcmPushService {
     );
   }
 
+  static Future<String?> getToken({int retries = 5}) =>
+      getTokenSafe(retries: retries);
+
   static Future<String?> getTokenSafe({int retries = 5}) async {
     if (_cachedToken != null && _cachedToken!.trim().isNotEmpty) {
       return _cachedToken;
