@@ -754,14 +754,20 @@ class AppState extends ChangeNotifier {
     final combinedText =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''} ${order['address'] ?? ''}';
 
-    for (final kw in [
-      'موقع التسليم',
-      'مكان التسليم',
-      'مكان التوصيل',
-      'إلى:',
-      'إلى',
-      'التسليم',
-    ]) {
+    final bool isRouteOrderEarly = _hasLabeledSection(
+        combinedText, const ['مكان التوصيل', 'مكان التسليم', 'موقع التسليم']);
+    // في طلبات وصل لي نكتفي بأقسام التسليم الصريحة؛ الكلمات العامة (إلى/التسليم)
+    // قد تلتقط وسم العنوان الذي يحمل إحداثيات أخرى.
+    for (final kw in isRouteOrderEarly
+        ? const ['موقع التسليم', 'مكان التسليم', 'مكان التوصيل']
+        : const [
+            'موقع التسليم',
+            'مكان التسليم',
+            'مكان التوصيل',
+            'إلى:',
+            'إلى',
+            'التسليم',
+          ]) {
       final found = _extractCoordsAfterKeyword(combinedText, kw);
       if (found != null) return found;
     }
@@ -6307,6 +6313,30 @@ class AppState extends ChangeNotifier {
             createdOrder = Map<String, dynamic>.from(backendRes);
           }
         } catch (_) {}
+      }
+
+      // الإحداثيات المنظمة (أعمدة pickup_lat/pickup_lng/dropoff_lat/dropoff_lng).
+      // تُحفظ في أعمدة مستقلة بدل الاعتماد على نص العنوان فقط. إن لم تكن الأعمدة
+      // موجودة بعد (لم تُنفَّذ sql/04) نكمل بالمسار القديم دون أي تأثير.
+      if (createdOrder == null) {
+        final coordColumns = <String, dynamic>{
+          if (pickupLat != null) 'pickup_lat': pickupLat,
+          if (pickupLng != null) 'pickup_lng': pickupLng,
+          if (finalDropoffLat != null) 'dropoff_lat': finalDropoffLat,
+          if (finalDropoffLng != null) 'dropoff_lng': finalDropoffLng,
+        };
+        if (coordColumns.isNotEmpty) {
+          try {
+            createdOrder = await supabase
+                .from('orders')
+                .insert({...orderPayload, ...coordColumns})
+                .select()
+                .single()
+                .timeout(_fastNetworkTimeout);
+          } catch (e) {
+            debugPrint('إدراج الطلب بأعمدة الإحداثيات تعذر (غالباً الأعمدة غير مضافة): $e');
+          }
+        }
       }
 
       if (createdOrder == null) {
