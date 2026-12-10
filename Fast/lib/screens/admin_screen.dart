@@ -280,9 +280,11 @@ class _AdminScreenState extends State<AdminScreen>
         ? orderStoreName
         : 'الأصناف المطلوبة';
 
-    final String primaryPart = raw.split(' — ').first.trim();
-    final List<String> tokens = primaryPart
-        .split(RegExp(r'\s*/\s*|\n+'))
+    // إصلاح: كان الوصف يُقصّ عند أول " — " فتضيع تفاصيل الصنف (الوصف: ...)
+    // وكل الأصناف التي بعده في الطلبات غير المسعّرة. الآن نقسّم الأصناف أولاً
+    // (الفاصل " / " بين الأصناف) ثم نعالج تفاصيل كل صنف على حدة.
+    final List<String> tokens = raw
+        .split(RegExp(r'\s+/\s+|\n+'))
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
@@ -293,6 +295,19 @@ class _AdminScreenState extends State<AdminScreen>
 
     for (var token in tokens) {
       String sectionName = defaultSectionName;
+
+      // تفاصيل الصنف التي كتبها العميل: "... — الوصف: ... (السعر يحدد لاحقاً ...) x1"
+      String itemDetails = '';
+      final detailsMatch = RegExp(
+        r'\s+—\s+الوصف\s*:\s*(.*?)(?=\s*\(\s*(?:السعر\s*)?يحدد|\s+[x×X]\s*\d|\s*$)',
+        dotAll: true,
+      ).firstMatch(token);
+      if (detailsMatch != null) {
+        itemDetails = (detailsMatch.group(1) ?? '').trim();
+        token = token.replaceRange(detailsMatch.start, detailsMatch.end, '');
+      }
+      // أي " — ملاحظة" قديمة في آخر الصنف تُهمل كما كان سابقاً.
+      token = token.split(' — ').first.trim();
 
       final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
       if (bracketMatch != null) {
@@ -374,7 +389,7 @@ class _AdminScreenState extends State<AdminScreen>
 
       grouped[sectionName]!.add(
         _AdminOrderLineItem(
-          name: working,
+          name: itemDetails.isNotEmpty ? '$working\n📝 $itemDetails' : working,
           quantityText: qtyText,
           priceText: priceText,
         ),
