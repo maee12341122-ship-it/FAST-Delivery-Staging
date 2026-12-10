@@ -27,6 +27,7 @@ import 'order_tracking_screen.dart';
 import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
+import '../utils/order_text_utils.dart';
 
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
   final cleanId = (rawOrderId ?? '').toString().trim();
@@ -949,7 +950,7 @@ class _HomeScreenState extends State<HomeScreen>
         }
       }
     } else if (chosenCandidate is String) {
-      String raw = chosenCandidate.trim();
+      String raw = OrderTextUtils.normalizeItemsDescription(chosenCandidate);
 
       if (raw.contains(' — ')) {
         final parts = raw.split(' — ');
