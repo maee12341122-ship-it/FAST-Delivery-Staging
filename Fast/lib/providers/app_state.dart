@@ -5209,7 +5209,7 @@ class AppState extends ChangeNotifier {
       }
       if (timeA == null) return -1;
       if (timeB == null) return 1;
-      if (timeA != timeB) timeA.compareTo(timeB);
+      if (timeA != timeB) return timeA.compareTo(timeB);
       return (a['name'] ?? '')
           .toString()
           .compareTo((b['name'] ?? '').toString());
@@ -7213,7 +7213,7 @@ class AppState extends ChangeNotifier {
             'description': product.description.trim(),
             'restaurant_name': product.restaurantName.trim(),
             'price': product.isVariablePrice ? 0.0 : product.price,
-            'category': cleanCat,
+            'category': cleanCat.trim(),
             'sub_category': cleanSubCat,
             'available': product.available,
             'image_url': product.imageUrl.trim(),
@@ -7232,7 +7232,8 @@ class AppState extends ChangeNotifier {
       'description': product.description.trim(),
       'restaurant_name': product.restaurantName.trim(),
       'price': product.isVariablePrice ? 0.0 : product.price,
-      'category': cleanCat,
+      'category': cleanCat.trim(),
+      'sub_category': cleanSubCat,
       'available': product.available,
       'image_url': product.imageUrl.trim(),
       'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
@@ -7242,36 +7243,34 @@ class AppState extends ChangeNotifier {
     try {
       await supabase
           .from('products')
-          .insert({
-            ...basePayload,
-            'sub_category': cleanSubCat,
-          })
+          .insert(basePayload)
           .timeout(_fastNetworkTimeout);
     } catch (_) {
+      final fallbackPayload = Map<String, dynamic>.from(basePayload)
+        ..remove('unit')
+        ..remove('is_variable_price');
       try {
         await supabase
             .from('products')
-            .insert(basePayload)
+            .insert(fallbackPayload)
             .timeout(_fastNetworkTimeout);
       } catch (__) {
+        fallbackPayload.remove('sub_category');
         await supabase
             .from('products')
-            .insert({
-              'name': product.name.trim(),
-              'description': product.description.trim(),
-              'restaurant_name': product.restaurantName.trim(),
-              'price': product.isVariablePrice ? 0.0 : product.price,
-              'category': cleanCat,
-              'available': product.available,
-              'image_url': product.imageUrl.trim(),
-            })
+            .insert(fallbackPayload)
             .timeout(_fastNetworkTimeout);
       }
     }
     await fetchProductsFromSupabase();
   }
 
+  /// تحديث منتج حالي (تستدعي updateProductInSupabase مباشرة)
+  Future<void> updateProduct(ProductModel product) =>
+      updateProductInSupabase(product);
+
   Future<void> updateProductInSupabase(ProductModel product) async {
+    final intId = int.tryParse(product.id);
     final cleanCat = (product.category == 'المشاريع المنزلية')
         ? 'مشاريع منزلية'
         : product.category;
@@ -7286,7 +7285,7 @@ class AppState extends ChangeNotifier {
             'description': product.description.trim(),
             'restaurant_name': product.restaurantName.trim(),
             'price': product.isVariablePrice ? 0.0 : product.price,
-            'category': cleanCat,
+            'category': cleanCat.trim(),
             'sub_category': cleanSubCat,
             'available': product.available,
             'image_url': product.imageUrl.trim(),
@@ -7300,15 +7299,13 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
-    final intId = int.tryParse(product.id);
-    final matchVal = intId ?? product.id;
-
-    final basePayload = <String, dynamic>{
+    final payload = <String, dynamic>{
       'name': product.name.trim(),
       'description': product.description.trim(),
       'restaurant_name': product.restaurantName.trim(),
       'price': product.isVariablePrice ? 0.0 : product.price,
-      'category': cleanCat,
+      'category': cleanCat.trim(),
+      'sub_category': cleanSubCat,
       'available': product.available,
       'image_url': product.imageUrl.trim(),
       'unit': product.unit.trim().isNotEmpty ? product.unit.trim() : 'حبة',
@@ -7316,41 +7313,60 @@ class AppState extends ChangeNotifier {
     };
 
     try {
-      await supabase
-          .from('products')
-          .update({
-            ...basePayload,
-            'sub_category': cleanSubCat,
-          })
-          .eq('id', matchVal)
-          .timeout(_fastNetworkTimeout);
+      if (intId != null) {
+        await supabase
+            .from('products')
+            .update(payload)
+            .eq('id', intId)
+            .timeout(_fastNetworkTimeout);
+      } else {
+        await supabase
+            .from('products')
+            .update(payload)
+            .eq('id', product.id)
+            .timeout(_fastNetworkTimeout);
+      }
     } catch (_) {
+      final fallbackPayload = Map<String, dynamic>.from(payload)
+        ..remove('unit')
+        ..remove('is_variable_price');
       try {
-        await supabase
-            .from('products')
-            .update(basePayload)
-            .eq('id', matchVal)
-            .timeout(_fastNetworkTimeout);
+        if (intId != null) {
+          await supabase
+              .from('products')
+              .update(fallbackPayload)
+              .eq('id', intId)
+              .timeout(_fastNetworkTimeout);
+        } else {
+          await supabase
+              .from('products')
+              .update(fallbackPayload)
+              .eq('id', product.id)
+              .timeout(_fastNetworkTimeout);
+        }
       } catch (__) {
-        await supabase
-            .from('products')
-            .update({
-              'name': product.name.trim(),
-              'description': product.description.trim(),
-              'restaurant_name': product.restaurantName.trim(),
-              'price': product.isVariablePrice ? 0.0 : product.price,
-              'category': cleanCat,
-              'available': product.available,
-              'image_url': product.imageUrl.trim(),
-            })
-            .eq('id', matchVal)
-            .timeout(_fastNetworkTimeout);
+        fallbackPayload.remove('sub_category');
+        if (intId != null) {
+          await supabase
+              .from('products')
+              .update(fallbackPayload)
+              .eq('id', intId)
+              .timeout(_fastNetworkTimeout);
+        } else {
+          await supabase
+              .from('products')
+              .update(fallbackPayload)
+              .eq('id', product.id)
+              .timeout(_fastNetworkTimeout);
+        }
       }
     }
     await fetchProductsFromSupabase();
   }
 
   Future<void> deleteProductFromSupabase(String id) async {
+    final intId = int.tryParse(id);
+
     if (_hasConfiguredBackend) {
       try {
         await _postBackend(
@@ -7363,51 +7379,56 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
-    final intId = int.tryParse(id);
-    final matchVal = intId ?? id;
-
-    await supabase
-        .from('products')
-        .delete()
-        .eq('id', matchVal)
-        .timeout(_fastNetworkTimeout);
+    if (intId != null) {
+      await supabase
+          .from('products')
+          .delete()
+          .eq('id', intId)
+          .timeout(_fastNetworkTimeout);
+    } else {
+      await supabase
+          .from('products')
+          .delete()
+          .eq('id', id)
+          .timeout(_fastNetworkTimeout);
+    }
     await fetchProductsFromSupabase();
   }
 
-  List<Map<String, dynamic>> get adminOrders => orders;
+  /// إضافة أو تحديث منتج حسب وجوده مسبقاً في قاعدة البيانات أو القائمة المحلية
+  Future<void> upsertProduct(ProductModel product) async {
+    final cleanId = product.id.trim();
+    final intId = int.tryParse(cleanId);
 
-  List<Map<String, dynamic>> get courierOrders {
-    if (currentCourier == null) return [];
-    final courierName =
-        (currentCourier!['name'] ?? '').toString().trim().toLowerCase();
-    final courierId =
-        (currentCourier!['id'] ?? '').toString().trim().toLowerCase();
+    bool existsInDb = false;
+    if (cleanId.isNotEmpty) {
+      try {
+        final existing = await supabase
+            .from('products')
+            .select('id')
+            .eq('id', intId ?? cleanId)
+            .maybeSingle()
+            .timeout(_fastNetworkTimeout);
+        existsInDb = existing != null;
+      } catch (_) {
+        existsInDb = _products.any((p) => p.id.trim() == cleanId);
+      }
+    }
 
-    return orders.where((o) {
-      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-      final assignedId =
-          (o['courier_id'] ?? '').toString().trim().toLowerCase();
-      final matchesName =
-          courierName.isNotEmpty && assignedName == courierName;
-      final matchesId = courierId.isNotEmpty &&
-          (assignedId == courierId || assignedName == courierId);
-      return matchesName || matchesId;
-    }).toList();
+    if (existsInDb) {
+      await updateProductInSupabase(product);
+    } else {
+      await addProductToSupabase(product);
+    }
   }
 
-  List<Map<String, dynamic>> get customerOrders {
-    final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
-    if (phone.isEmpty) return [];
-    return orders
-        .where((o) => _normalizePhone(o['phone']?.toString() ?? '') == phone)
-        .toList();
+  /// حذف منتج من قاعدة البيانات وتحديث الحالة
+  Future<void> removeProduct(String productId) async {
+    await deleteProductFromSupabase(productId);
   }
 
   // =========================================================================
-  // نظام الإشعارات الموحد والمفصول لكل دور وحساب
+  // نظام الإشعارات الموحد والمنع التام للتكرار والفصل بين الأدوار
   // =========================================================================
 
   List<Map<String, dynamic>> notifications = [];
@@ -7416,13 +7437,12 @@ class AppState extends ChangeNotifier {
       notifications.where((n) => n['is_read'] != true).length;
 
   void _registerSeenNotificationKey(String key) {
-    if (key.isEmpty) return;
-    if (_seenNotificationKeys.add(key)) {
-      _seenNotificationOrder.add(key);
-      if (_seenNotificationOrder.length > 400) {
-        final oldest = _seenNotificationOrder.removeAt(0);
-        _seenNotificationKeys.remove(oldest);
-      }
+    if (_seenNotificationKeys.contains(key)) return;
+    _seenNotificationKeys.add(key);
+    _seenNotificationOrder.add(key);
+    while (_seenNotificationOrder.length > 400) {
+      final oldest = _seenNotificationOrder.removeAt(0);
+      _seenNotificationKeys.remove(oldest);
     }
   }
 
@@ -7434,299 +7454,330 @@ class AppState extends ChangeNotifier {
 
   String _currentRecipientId() {
     if (isAdminLoggedIn && currentCourier == null) {
-      return (_activeAdminRowId ?? 'admin').toString().trim();
+      final adminId = _activeAdminRowId?.toString().trim() ?? '';
+      return adminId.isNotEmpty ? adminId : 'all';
     }
     if (currentCourier != null) {
-      final id = (currentCourier?['id'] ?? '').toString().trim();
+      final id = currentCourier?['id']?.toString().trim() ?? '';
       if (id.isNotEmpty) return id;
-      return (currentCourier?['name'] ?? '').toString().trim();
+      return currentCourier?['name']?.toString().trim() ?? '';
     }
     return _normalizePhone(userProfile?['phone']?.toString() ?? '');
   }
 
-  String _notificationsStorageKeyForCurrentRole() {
+  String _notificationsPrefsKeyForCurrentRole() {
     final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-    if (role == 'admin') return 'fast_notifications_admin';
-    if (role == 'courier') return 'fast_notifications_courier_$recipientId';
-    if (recipientId.isEmpty) return 'fast_notifications_guest';
-    return 'fast_notifications_customer_$recipientId';
+    final recipientId = _currentRecipientId().trim();
+    if (recipientId.isEmpty) {
+      return 'fast_notifications_${role}_guest';
+    }
+    return 'fast_notifications_${role}_$recipientId';
+  }
+
+  Future<void> _persistNotificationsToPrefs() async {
+    try {
+      final prefs = await _getPrefs();
+      final key = _notificationsPrefsKeyForCurrentRole();
+      final trimmed = notifications.take(80).toList();
+      await prefs.setString(key, jsonEncode(trimmed));
+    } catch (e) {
+      debugPrint('تعذر حفظ الإشعارات محلياً: $e');
+    }
   }
 
   Future<void> _loadSavedNotificationsForCurrentRole() async {
     try {
       final prefs = await _getPrefs();
-      final key = _notificationsStorageKeyForCurrentRole();
+      final key = _notificationsPrefsKeyForCurrentRole();
       final raw = prefs.getString(key);
-      if (raw == null || raw.trim().isEmpty) {
+      if (raw == null || raw.isEmpty) {
         notifications = [];
         _safeNotifyListeners();
         return;
       }
       final decoded = jsonDecode(raw);
       if (decoded is List) {
-        notifications = decoded
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        for (final n in notifications) {
-          final nid = (n['id'] ?? '').toString().trim();
-          final dkey = (n['dedupe_key'] ?? '').toString().trim();
-          if (nid.isNotEmpty) _registerSeenNotificationKey('id:$nid');
-          if (dkey.isNotEmpty) _registerSeenNotificationKey('dk:$dkey');
+        final loaded = <Map<String, dynamic>>[];
+        for (final item in decoded) {
+          if (item is Map) {
+            final mapItem = Map<String, dynamic>.from(item);
+            loaded.add(mapItem);
+            final idStr = mapItem['id']?.toString() ?? '';
+            if (idStr.isNotEmpty) {
+              _registerSeenNotificationKey('notif_id_$idStr');
+            }
+          }
         }
-      } else {
-        notifications = [];
+        notifications = loaded;
+        _safeNotifyListeners();
       }
-      _safeNotifyListeners();
     } catch (e) {
-      debugPrint('تعذر قراءة الإشعارات المحفوظة: $e');
+      debugPrint('تعذر تحميل الإشعارات المحفوظة: $e');
     }
   }
 
-  Future<void> _persistNotificationsForCurrentRole() async {
-    try {
-      final prefs = await _getPrefs();
-      final key = _notificationsStorageKeyForCurrentRole();
-      final trimmedList = notifications.take(100).toList();
-      await prefs.setString(key, jsonEncode(trimmedList));
-    } catch (e) {
-      debugPrint('تعذر حفظ الإشعارات محلياً: $e');
+  String _buildNotificationDedupeKey({
+    String? id,
+    required String title,
+    required String body,
+    required String type,
+    String? orderId,
+    String? createdAt,
+  }) {
+    final cleanOrderId = (orderId ?? '').trim();
+    final eventGroup = _canonicalEventGroup(type);
+    if (cleanOrderId.isNotEmpty && eventGroup != 'chat_message') {
+      return 'order_event|$cleanOrderId|$eventGroup';
     }
-  }
-
-  bool _isNotificationRowForCurrentRole(Map<String, dynamic> row) {
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-
-    final rowRole = (row['recipient_role'] ?? row['recipient_type'] ?? '')
-        .toString()
-        .trim()
-        .toLowerCase();
-    final rowRecipient = (row['recipient_id'] ?? '').toString().trim();
-
-    if (rowRole.isNotEmpty && rowRole != role) {
-      return false;
+    final cleanId = (id ?? '').trim();
+    if (cleanId.isNotEmpty && !cleanId.startsWith('17')) {
+      return 'id|$cleanId';
     }
-
-    if (role == 'admin') {
-      if (rowRole.isNotEmpty && rowRole != 'admin') return false;
-      if (rowRecipient.isEmpty || rowRecipient.toLowerCase() == 'all') {
-        return true;
-      }
-      if (recipientId.isNotEmpty &&
-          rowRecipient.toLowerCase() == recipientId.toLowerCase()) {
-        return true;
-      }
-      return rowRecipient.toLowerCase() == 'admin';
-    }
-
-    if (recipientId.isEmpty) {
-      return false;
-    }
-
-    if (role == 'customer') {
-      if (rowRecipient.isEmpty || rowRecipient.toLowerCase() == 'all') {
-        return false;
-      }
-      final normRow = _normalizePhone(rowRecipient);
-      return normRow.isNotEmpty && normRow == recipientId;
-    }
-
-    if (role == 'courier') {
-      if (rowRecipient.isEmpty || rowRecipient.toLowerCase() == 'all') {
-        return false;
-      }
-      final canonicalRow =
-          _resolveCanonicalCourierId(rowRecipient).toLowerCase();
-      final canonicalMe =
-          _resolveCanonicalCourierId(recipientId).toLowerCase();
-      final courierName =
-          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
-      return (canonicalMe.isNotEmpty && canonicalRow == canonicalMe) ||
-          rowRecipient.toLowerCase() == recipientId.toLowerCase() ||
-          (courierName.isNotEmpty && rowRecipient.toLowerCase() == courierName);
-    }
-
-    return false;
+    final timeBucket =
+        (createdAt != null && createdAt.length >= 16) ? createdAt.substring(0, 16) : '';
+    return 'msg|$cleanOrderId|$type|${title.trim()}|${body.trim()}|$timeBucket';
   }
 
   void _addNotificationToFeed({
     required String id,
     required String title,
     required String body,
-    String type = 'general',
+    required String type,
     String? orderId,
-    String? dedupeKey,
-    bool isRead = false,
-    String? createdAt,
-    bool showSystemLocal = true,
+    required bool isRead,
+    required String createdAt,
+    bool showSystemLocal = false,
   }) {
-    final cleanId = id.trim();
-    final cleanTitle = title.trim();
-    final cleanBody = body.trim();
-    final cleanOrderId = (orderId ?? '').trim();
-    final cleanDedupe = (dedupeKey ?? '').trim();
-
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
-
     final eventGroup = _canonicalEventGroup(type);
-    if (eventGroup == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId)) {
-      return;
-    }
-
-    final idKey = cleanId.isNotEmpty ? 'id:$cleanId' : '';
-    final dkKey = cleanDedupe.isNotEmpty ? 'dk:$cleanDedupe' : '';
+    final cleanOrderId = (orderId ?? '').trim();
+    final idKey = id.trim().isNotEmpty ? 'notif_id_${id.trim()}' : '';
+    final dedupeKey = _buildNotificationDedupeKey(
+      id: id,
+      title: title,
+      body: body,
+      type: type,
+      orderId: orderId,
+      createdAt: createdAt,
+    );
 
     if ((idKey.isNotEmpty && _seenNotificationKeys.contains(idKey)) ||
-        (dkKey.isNotEmpty && _seenNotificationKeys.contains(dkKey))) {
+        _seenNotificationKeys.contains(dedupeKey)) {
       return;
     }
 
     final existingIdx = notifications.indexWhere((n) {
-      if (cleanId.isNotEmpty && n['id']?.toString().trim() == cleanId) {
+      if (id.trim().isNotEmpty && n['id']?.toString().trim() == id.trim()) {
         return true;
       }
-      if (cleanDedupe.isNotEmpty &&
-          n['dedupe_key']?.toString().trim() == cleanDedupe) {
+      final nOrder = (n['order_id'] ?? '').toString().trim();
+      final nEventGroup =
+          _canonicalEventGroup((n['type'] ?? '').toString().trim());
+      if (cleanOrderId.isNotEmpty &&
+          eventGroup != 'chat_message' &&
+          nOrder == cleanOrderId &&
+          nEventGroup == eventGroup) {
         return true;
       }
-      final sameTitle = (n['title'] ?? '').toString().trim() == cleanTitle;
-      final sameBody = (n['body'] ?? '').toString().trim() == cleanBody;
-      final sameOrder = (n['order_id'] ?? '').toString().trim() == cleanOrderId;
-      if (sameTitle && sameBody && sameOrder) {
-        final prevTime = DateTime.tryParse(n['created_at']?.toString() ?? '');
-        if (prevTime != null &&
-            DateTime.now().difference(prevTime).inSeconds.abs() < 20) {
-          return true;
-        }
-      }
-      return false;
+      return (n['title'] ?? '').toString().trim() == title.trim() &&
+          (n['body'] ?? '').toString().trim() == body.trim() &&
+          nOrder == cleanOrderId;
     });
 
     if (existingIdx != -1) {
+      if (idKey.isNotEmpty) _registerSeenNotificationKey(idKey);
+      _registerSeenNotificationKey(dedupeKey);
       return;
     }
 
     if (idKey.isNotEmpty) _registerSeenNotificationKey(idKey);
-    if (dkKey.isNotEmpty) _registerSeenNotificationKey(dkKey);
+    _registerSeenNotificationKey(dedupeKey);
 
     final entry = <String, dynamic>{
-      'id': cleanId.isNotEmpty
-          ? cleanId
-          : DateTime.now().millisecondsSinceEpoch.toString(),
-      'title': cleanTitle,
-      'body': cleanBody,
-      'type': type.trim(),
-      'order_id': cleanOrderId,
-      if (cleanDedupe.isNotEmpty) 'dedupe_key': cleanDedupe,
+      'id': id,
+      'title': title,
+      'body': body,
+      'type': type,
+      if (orderId != null && orderId.isNotEmpty) 'order_id': orderId,
       'is_read': isRead,
-      'created_at': (createdAt != null && createdAt.trim().isNotEmpty)
-          ? createdAt.trim()
-          : DateTime.now().toIso8601String(),
+      'created_at': createdAt,
     };
 
     notifications.insert(0, entry);
     if (notifications.length > 100) {
-      notifications = notifications.sublist(0, 100);
+      notifications.removeRange(100, notifications.length);
     }
-    unawaited(_persistNotificationsForCurrentRole());
+
+    unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
     if (showSystemLocal && !isRead) {
-      final localDedupe = cleanDedupe.isNotEmpty
-          ? cleanDedupe
-          : '$cleanTitle|$cleanBody|$cleanOrderId';
-      unawaited(NotificationService.showLocalNotification(
-        cleanTitle,
-        cleanBody,
-        payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
-        dedupeKey: localDedupe,
-      ));
+      final isOpenChat =
+          eventGroup == 'chat_message' && _isChatCurrentlyOpen(cleanOrderId);
+      if (!isOpenChat) {
+        unawaited(NotificationService.showLocalNotification(
+          title,
+          body,
+          payload: cleanOrderId.isNotEmpty ? cleanOrderId : null,
+          dedupeKey: 'feed|$dedupeKey',
+        ));
+      }
     }
   }
 
-  Future<void> fetchNotificationsFromSupabase() async {
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
+  void addLocalNotification(
+    String title,
+    String body, {
+    String type = 'general',
+    String? orderId,
+    bool persistToDb = true,
+    bool showSystemLocal = true,
+  }) {
+    final nowIso = DateTime.now().toIso8601String();
+    final generatedId = DateTime.now().millisecondsSinceEpoch.toString();
 
-    if (role != 'admin' && recipientId.isEmpty) {
-      notifications = [];
-      _safeNotifyListeners();
-      return;
+    _addNotificationToFeed(
+      id: generatedId,
+      title: title,
+      body: body,
+      type: type,
+      orderId: orderId,
+      isRead: false,
+      createdAt: nowIso,
+      showSystemLocal: showSystemLocal,
+    );
+
+    if (persistToDb && isConnectedToInternet) {
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
+      if (recipientId.isNotEmpty) {
+        unawaited(() async {
+          try {
+            await supabase
+                .from('notifications')
+                .insert({
+                  'recipient_role': role,
+                  'recipient_id': recipientId,
+                  'title': title,
+                  'body': body,
+                  if (orderId != null && orderId.isNotEmpty)
+                    'order_id': orderId,
+                  'event_type': type,
+                  'is_read': false,
+                })
+                .timeout(_fastNetworkTimeout);
+          } catch (_) {}
+        }());
+      }
+    }
+  }
+
+  bool _doesNotificationRowBelongToCurrentUser(Map<String, dynamic> row) {
+    final rowRole =
+        (row['recipient_role'] ?? row['recipient_type'] ?? row['role'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final rowRecipient =
+        (row['recipient_id'] ?? row['user_id'] ?? row['phone'] ?? '')
+            .toString()
+            .trim();
+
+    if (isAdminLoggedIn && currentCourier == null) {
+      return rowRole == 'admin';
     }
 
-    try {
-      dynamic query = supabase.from('notifications').select();
+    if (currentCourier != null) {
+      if (rowRole != 'courier') return false;
+      if (rowRecipient.isEmpty) return false;
+      final myId = (currentCourier?['id'] ?? '').toString().trim();
+      final myName =
+          (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+      final canonicalRow =
+          _resolveCanonicalCourierId(rowRecipient).toLowerCase();
+      return (myId.isNotEmpty &&
+              (rowRecipient == myId || canonicalRow == myId.toLowerCase())) ||
+          (myName.isNotEmpty && rowRecipient.toLowerCase() == myName);
+    }
 
-      if (role == 'admin') {
-        query = query.eq('recipient_role', 'admin');
-      } else if (role == 'customer') {
-        final formattedPhone = '+967$recipientId';
-        final zeroPhone = '0$recipientId';
-        query = query.eq('recipient_role', 'customer').or(
-            'recipient_id.eq.$recipientId,recipient_id.eq.$formattedPhone,recipient_id.eq.$zeroPhone');
-      } else if (role == 'courier') {
-        final canonicalCourierId = _resolveCanonicalCourierId(recipientId);
-        final courierName = (currentCourier?['name'] ?? '').toString().trim();
-        final filters = <String>{
-          if (recipientId.isNotEmpty) 'recipient_id.eq.$recipientId',
-          if (canonicalCourierId.isNotEmpty)
-            'recipient_id.eq.$canonicalCourierId',
-          if (courierName.isNotEmpty) 'recipient_id.eq.$courierName',
-        }.toList();
-        query = query.eq('recipient_role', 'courier').or(filters.join(','));
+    if (rowRole != 'customer') return false;
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty || rowRecipient.isEmpty) return false;
+    return _normalizePhone(rowRecipient) == myPhone;
+  }
+
+  Future<void> fetchNotificationsFromSupabase() async {
+    try {
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
+
+      if (role != 'admin' && recipientId.isEmpty) {
+        return;
       }
 
-      final rows = await query
-          .order('created_at', ascending: false)
-          .limit(80)
-          .timeout(_fastNetworkTimeout);
+      List<dynamic> response;
+      if (role == 'admin') {
+        response = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'admin')
+            .order('created_at', ascending: false)
+            .limit(80)
+            .timeout(_fastNetworkTimeout);
+      } else if (role == 'courier') {
+        final myId = (currentCourier?['id'] ?? '').toString().trim();
+        final myName = (currentCourier?['name'] ?? '').toString().trim();
+        final filterParts = <String>[
+          if (myId.isNotEmpty) 'recipient_id.eq.$myId',
+          if (myName.isNotEmpty) 'recipient_id.eq.$myName',
+        ];
+        if (filterParts.isEmpty) return;
 
-      final fetched = List<Map<String, dynamic>>.from(rows)
-          .where(_isNotificationRowForCurrentRole)
-          .toList();
+        response = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'courier')
+            .or(filterParts.join(','))
+            .order('created_at', ascending: false)
+            .limit(80)
+            .timeout(_fastNetworkTimeout);
+      } else {
+        final cleanPhone = _normalizePhone(recipientId);
+        if (cleanPhone.isEmpty) return;
+        response = await supabase
+            .from('notifications')
+            .select()
+            .eq('recipient_role', 'customer')
+            .or('recipient_id.eq.$cleanPhone,recipient_id.eq.+967$cleanPhone,recipient_id.eq.0$cleanPhone')
+            .order('created_at', ascending: false)
+            .limit(80)
+            .timeout(_fastNetworkTimeout);
+      }
 
-      if (fetched.isNotEmpty) {
-        final readIds = notifications
-            .where((n) => n['is_read'] == true)
-            .map((n) => n['id']?.toString() ?? '')
-            .where((id) => id.isNotEmpty)
-            .toSet();
+      for (final raw in response.reversed) {
+        final row = Map<String, dynamic>.from(raw as Map);
+        if (!_doesNotificationRowBelongToCurrentUser(row)) continue;
 
-        final merged = <Map<String, dynamic>>[];
-        final seenIds = <String>{};
+        final isRead = row['is_read'] == true;
+        final createdAtStr =
+            row['created_at']?.toString() ?? DateTime.now().toIso8601String();
+        final parsedCreated = DateTime.tryParse(createdAtStr)?.toUtc();
+        final isFreshUnread = !isRead &&
+            parsedCreated != null &&
+            DateTime.now().toUtc().difference(parsedCreated).inSeconds <= 90;
 
-        for (final row in fetched) {
-          final idStr = (row['id'] ?? '').toString().trim();
-          if (idStr.isNotEmpty && !seenIds.add(idStr)) continue;
-          if (idStr.isNotEmpty) _registerSeenNotificationKey('id:$idStr');
-          final dkey = (row['dedupe_key'] ?? '').toString().trim();
-          if (dkey.isNotEmpty) _registerSeenNotificationKey('dk:$dkey');
-
-          final isRead = row['is_read'] == true || readIds.contains(idStr);
-          merged.add({
-            'id': idStr.isNotEmpty
-                ? idStr
-                : DateTime.now().millisecondsSinceEpoch.toString(),
-            'title': (row['title'] ?? '').toString().trim(),
-            'body': (row['body'] ?? '').toString().trim(),
-            'type': (row['event_type'] ?? row['type'] ?? 'general')
-                .toString()
-                .trim(),
-            'order_id': (row['order_id'] ?? '').toString().trim(),
-            if (dkey.isNotEmpty) 'dedupe_key': dkey,
-            'is_read': isRead,
-            'created_at': (row['created_at'] ?? '').toString().trim(),
-          });
-        }
-
-        notifications = merged;
-        unawaited(_persistNotificationsForCurrentRole());
-        _safeNotifyListeners();
+        _addNotificationToFeed(
+          id: (row['id'] ?? DateTime.now().millisecondsSinceEpoch).toString(),
+          title: (row['title'] ?? 'إشعار جديد').toString(),
+          body: (row['body'] ?? '').toString(),
+          type: (row['event_type'] ?? row['type'] ?? 'general').toString(),
+          orderId: row['order_id']?.toString(),
+          isRead: isRead,
+          createdAt: createdAtStr,
+          showSystemLocal: isFreshUnread,
+        );
       }
     } catch (e) {
-      debugPrint('خطأ في جلب الإشعارات من قاعدة البيانات: $e');
+      debugPrint('خطأ في جلب الإشعارات: $e');
     }
   }
 
@@ -7743,8 +7794,11 @@ class AppState extends ChangeNotifier {
         return;
       }
 
+      final channelName =
+          'public_notifications_${role}_${recipientId.isEmpty ? 'all' : recipientId}';
+
       _notificationsChannel = supabase
-          .channel('public_notifications_realtime_channel')
+          .channel(channelName)
           .onPostgresChanges(
             event: PostgresChangeEvent.insert,
             schema: 'public',
@@ -7752,29 +7806,20 @@ class AppState extends ChangeNotifier {
             callback: (payload) {
               if (_isDisposed) return;
               final row = Map<String, dynamic>.from(payload.newRecord);
-              if (!_isNotificationRowForCurrentRole(row)) return;
-
-              final eventType =
-                  (row['event_type'] ?? row['type'] ?? 'general').toString();
-              final orderIdStr = (row['order_id'] ?? '').toString().trim();
-              final eventGroup = _canonicalEventGroup(eventType);
-
-              if (orderIdStr.isNotEmpty &&
-                  eventGroup != 'chat_message' &&
-                  eventGroup != 'general' &&
-                  _isRecentOrderEventNotified(role, orderIdStr, eventGroup)) {
+              if (!_doesNotificationRowBelongToCurrentUser(row)) {
                 return;
               }
 
               _addNotificationToFeed(
-                id: (row['id'] ?? '').toString(),
-                title: (row['title'] ?? '').toString(),
+                id: (row['id'] ?? DateTime.now().millisecondsSinceEpoch)
+                    .toString(),
+                title: (row['title'] ?? 'إشعار جديد').toString(),
                 body: (row['body'] ?? '').toString(),
-                type: eventType,
-                orderId: orderIdStr,
-                dedupeKey: (row['dedupe_key'] ?? '').toString(),
+                type: (row['event_type'] ?? row['type'] ?? 'general').toString(),
+                orderId: row['order_id']?.toString(),
                 isRead: row['is_read'] == true,
-                createdAt: (row['created_at'] ?? '').toString(),
+                createdAt: row['created_at']?.toString() ??
+                    DateTime.now().toIso8601String(),
                 showSystemLocal: true,
               );
             },
@@ -7785,119 +7830,70 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void addLocalNotification(
-    String title,
-    String body, {
-    String type = 'general',
-    String? orderId,
-    bool persistToDb = false,
-    bool showSystemLocal = true,
-  }) {
-    final cleanTitle = title.trim();
-    final cleanBody = body.trim();
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return;
-
-    _addNotificationToFeed(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      title: cleanTitle,
-      body: cleanBody,
-      type: type,
-      orderId: orderId,
-      isRead: false,
-      createdAt: DateTime.now().toIso8601String(),
-      showSystemLocal: showSystemLocal,
-    );
-
-    if (persistToDb) {
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-      if (role == 'admin' || recipientId.isNotEmpty) {
-        unawaited(() async {
-          try {
-            await supabase
-                .from('notifications')
-                .insert({
-                  'recipient_role': role,
-                  'recipient_id': role == 'admin' ? 'all' : recipientId,
-                  'title': cleanTitle,
-                  'body': cleanBody,
-                  if (orderId != null && orderId.trim().isNotEmpty)
-                    'order_id': orderId.trim(),
-                  'event_type': type,
-                  'is_read': false,
-                })
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {}
-        }());
-      }
-    }
-  }
-
-  void markNotificationAsRead(String id) {
-    final cleanId = id.trim();
-    if (cleanId.isEmpty) return;
-
-    final idx = notifications.indexWhere((n) => n['id']?.toString() == cleanId);
-    if (idx >= 0) {
+  Future<void> markNotificationAsRead(String notificationId) async {
+    final idx =
+        notifications.indexWhere((n) => n['id'].toString() == notificationId);
+    if (idx != -1) {
       notifications[idx]['is_read'] = true;
-      unawaited(_persistNotificationsForCurrentRole());
+      unawaited(_persistNotificationsToPrefs());
       _safeNotifyListeners();
     }
 
-    final intId = int.tryParse(cleanId);
-    unawaited(() async {
-      try {
+    try {
+      final intId = int.tryParse(notificationId);
+      if (intId != null) {
         await supabase
             .from('notifications')
             .update({'is_read': true})
-            .eq('id', intId ?? cleanId)
+            .eq('id', intId)
             .timeout(_fastNetworkTimeout);
-      } catch (_) {}
-    }());
+      } else {
+        await supabase
+            .from('notifications')
+            .update({'is_read': true})
+            .eq('id', notificationId)
+            .timeout(_fastNetworkTimeout);
+      }
+    } catch (_) {}
   }
 
-  void markAllNotificationsAsRead() {
+  Future<void> markAllNotificationsAsRead() async {
     for (final n in notifications) {
       n['is_read'] = true;
     }
-    unawaited(_persistNotificationsForCurrentRole());
+    unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-
-    unawaited(() async {
-      try {
-        if (role == 'admin') {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .eq('recipient_role', 'admin')
-              .eq('is_read', false)
-              .timeout(_fastNetworkTimeout);
-        } else if (recipientId.isNotEmpty) {
-          await supabase
-              .from('notifications')
-              .update({'is_read': true})
-              .eq('recipient_role', role)
-              .eq('recipient_id', recipientId)
-              .eq('is_read', false)
-              .timeout(_fastNetworkTimeout);
-        }
-      } catch (_) {}
-    }());
+    try {
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
+      if (role == 'admin') {
+        await supabase
+            .from('notifications')
+            .update({'is_read': true})
+            .eq('recipient_role', 'admin')
+            .eq('is_read', false)
+            .timeout(_fastNetworkTimeout);
+      } else if (recipientId.isNotEmpty) {
+        await supabase
+            .from('notifications')
+            .update({'is_read': true})
+            .eq('recipient_role', role)
+            .eq('recipient_id', recipientId)
+            .eq('is_read', false)
+            .timeout(_fastNetworkTimeout);
+      }
+    } catch (_) {}
   }
 
-  Future<void> clearNotifications() async {
-    final role = _currentRecipientRole();
-    final recipientId = _currentRecipientId();
-
+  Future<void> clearAllNotifications() async {
     notifications.clear();
-    final prefs = await _getPrefs();
-    await prefs.remove(_notificationsStorageKeyForCurrentRole());
-    _safeNotifyListeners(immediate: true);
+    unawaited(_persistNotificationsToPrefs());
+    _safeNotifyListeners();
 
     try {
+      final role = _currentRecipientRole();
+      final recipientId = _currentRecipientId();
       if (role == 'admin') {
         await supabase
             .from('notifications')
@@ -7912,9 +7908,47 @@ class AppState extends ChangeNotifier {
             .eq('recipient_id', recipientId)
             .timeout(_fastNetworkTimeout);
       }
-    } catch (e) {
-      debugPrint('تعذر مسح الإشعارات من قاعدة البيانات: $e');
-    }
+    } catch (_) {}
+  }
+
+  List<Map<String, dynamic>> get adminOrders {
+    if (!isAdminLoggedIn) return [];
+    final list = List<Map<String, dynamic>>.from(orders);
+    list.sort((a, b) {
+      final idA = int.tryParse(a['id'].toString()) ?? 0;
+      final idB = int.tryParse(b['id'].toString()) ?? 0;
+      return idB.compareTo(idA);
+    });
+    return list;
+  }
+
+  List<Map<String, dynamic>> get courierOrders {
+    if (currentCourier == null) return [];
+    final courierName =
+        (currentCourier?['name'] ?? '').toString().trim().toLowerCase();
+    final courierId =
+        (currentCourier?['id'] ?? '').toString().trim().toLowerCase();
+
+    return orders.where((o) {
+      final assignedName = (o['assigned_courier'] ?? o['driver_name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final assignedId =
+          (o['courier_id'] ?? '').toString().trim().toLowerCase();
+      return (courierName.isNotEmpty && assignedName == courierName) ||
+          (courierId.isNotEmpty && assignedId == courierId);
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> get customerOrders {
+    final myPhone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (myPhone.isEmpty) return [];
+
+    return orders.where((o) {
+      final orderPhone = _normalizePhone(o['phone']?.toString() ?? '');
+      return orderPhone.isNotEmpty && orderPhone == myPhone;
+    }).toList();
   }
 }
 
