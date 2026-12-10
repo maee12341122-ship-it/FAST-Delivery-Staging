@@ -144,8 +144,7 @@ class _AdminOrderCard extends StatelessWidget {
             ),
             const Divider(color: Colors.white12),
             Text(
-              '👤 العميل: ${order.customerName}
-${order.customerPhone}',
+              '👤 العميل: ${order.customerName}\n${order.customerPhone}',
               style: const TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.bold,
@@ -153,8 +152,7 @@ ${order.customerPhone}',
             ),
             const SizedBox(height: 4),
             Text(
-              '📍 العنوان: ${order.address.area}
-${order.address.details}',
+              '📍 العنوان: ${order.address.area}\n${order.address.details}',
               style: const TextStyle(color: Colors.white70),
             ),
             if (order.address.hasCoordinates)
@@ -196,8 +194,7 @@ ${order.address.details}',
             if (courier != null) ...[
               const SizedBox(height: 4),
               Text(
-                '🛵 المندوب المسند: ${courier.name}
-${courier.phone}',
+                '🛵 المندوب المسند: ${courier.name}\n${courier.phone}',
                 style: const TextStyle(
                   color: Colors.greenAccent,
                   fontWeight: FontWeight.bold,
@@ -475,10 +472,8 @@ class AdminCouriersTab extends StatelessWidget {
                       ),
                     ),
                     subtitle: Text(
-                      '📞 ${courier.phone}
-'
-                      'الحالة: ${courier.isEnabled ? (courier.isAvailable ? 'متاح 🟢' : 'مشغول 🟡') : 'موقوف 🔴'}
-'
+                      '📞 ${courier.phone}\n'
+                      'الحالة: ${courier.isEnabled ? (courier.isAvailable ? 'متاح 🟢' : 'مشغول 🟡') : 'موقوف 🔴'}\n'
                       '📦 الطلبات المكتملة: $completedCount | عمولة المشرف (20%): ${adminCommission.toStringAsFixed(0)} ر.ي',
                       style: const TextStyle(
                         color: Colors.white70,
@@ -623,7 +618,7 @@ class AdminCouriersTab extends StatelessWidget {
                       controller: nameController,
                       focusNode: nameFocus,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => FocusScope.of(
+                      onFieldSubmitted: (_) => FocusScope.of(
                         dialogContext,
                       ).requestFocus(phoneFocus),
                       decoration: const InputDecoration(
@@ -637,7 +632,7 @@ class AdminCouriersTab extends StatelessWidget {
                       focusNode: phoneFocus,
                       keyboardType: TextInputType.phone,
                       textInputAction: TextInputAction.done,
-                      onSubmitted: (_) {
+                      onFieldSubmitted: (_) {
                         if (formKey.currentState!.validate()) {
                           Navigator.pop(dialogContext, true);
                         }
@@ -726,7 +721,7 @@ class AdminCouriersTab extends StatelessWidget {
                       controller: nameController,
                       focusNode: nameFocus,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => FocusScope.of(
+                      onFieldSubmitted: (_) => FocusScope.of(
                         dialogContext,
                       ).requestFocus(phoneFocus),
                       decoration: const InputDecoration(
@@ -740,7 +735,7 @@ class AdminCouriersTab extends StatelessWidget {
                       focusNode: phoneFocus,
                       keyboardType: TextInputType.phone,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => FocusScope.of(
+                      onFieldSubmitted: (_) => FocusScope.of(
                         dialogContext,
                       ).requestFocus(usernameFocus),
                       decoration: const InputDecoration(
@@ -753,7 +748,7 @@ class AdminCouriersTab extends StatelessWidget {
                       controller: usernameController,
                       focusNode: usernameFocus,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => FocusScope.of(
+                      onFieldSubmitted: (_) => FocusScope.of(
                         dialogContext,
                       ).requestFocus(passwordFocus),
                       decoration: const InputDecoration(
@@ -767,7 +762,7 @@ class AdminCouriersTab extends StatelessWidget {
                       focusNode: passwordFocus,
                       obscureText: true,
                       textInputAction: TextInputAction.done,
-                      onSubmitted: (_) {
+                      onFieldSubmitted: (_) {
                         if (formKey.currentState!.validate()) {
                           Navigator.pop(dialogContext, true);
                         }
@@ -1028,8 +1023,7 @@ class _AdminProductsSettingsTabState extends State<AdminProductsSettingsTab> {
                   ),
                 ),
                 subtitle: Text(
-                  '${product.restaurantName} - ${product.price} ر.ي
-${product.available ? 'متوفر 🟢' : 'غير متوفر 🔴'}',
+                  '${product.restaurantName} - ${product.price} ر.ي\n${product.available ? 'متوفر 🟢' : 'غير متوفر 🔴'}',
                   style: const TextStyle(color: Colors.white70),
                 ),
                 onTap: () => _editProduct(context, product: product),
