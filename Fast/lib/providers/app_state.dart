@@ -19,6 +19,7 @@ import '../services/notification_service.dart';
 import '../services/fcm_push_service.dart';
 import '../services/reliable_push_service.dart';
 import '../services/api_service.dart';
+import '../utils/order_text_utils.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 typedef JsonMapNullable = Map<String, dynamic>?;
@@ -5491,6 +5492,14 @@ class AppState extends ChangeNotifier {
   }
 
   void addToCart(CartItemModel item) {
+    // بعض الشاشات تضع اسم المطعم في restaurantId وتترك restaurantName فارغاً،
+    // فنوحّد الحقلين هنا حتى يصل اسم المطعم لكل الشاشات.
+    if (item.restaurantName.trim().isEmpty) {
+      final storeName = OrderTextUtils.cartItemStoreName(item);
+      if (storeName.isNotEmpty) {
+        item = item.copyWith(restaurantName: storeName);
+      }
+    }
     final index = _cartItems.indexWhere((element) => element.id == item.id);
     if (index >= 0) {
       _cartItems[index].quantity += item.quantity;
@@ -5974,7 +5983,11 @@ class AppState extends ChangeNotifier {
 
     final itemsToUse = items ?? _cartItems;
     final hasItems = itemsToUse.isNotEmpty;
-    final cleanDesc = (notes ?? itemsDesc ?? '').trim();
+    // إذا كان الطلب من السلة فالأصناف تُبنى من السلة نفسها، ولا نكرر الوصف
+    // الذي أرسلته الشاشة (كان سبب ظهور الأصناف مرتين).
+    final cleanDesc = hasItems
+        ? (notes ?? '').trim()
+        : (notes ?? itemsDesc ?? '').trim();
 
     if (!hasItems && cleanDesc.isEmpty) {
       throw Exception('الرجاء إضافة منتجات للسلة أو كتابة تفاصيل الطلب.');
@@ -5996,6 +6009,7 @@ class AppState extends ChangeNotifier {
     try {
       double subtotal = 0.0;
       final itemLines = <String>[];
+      final cartStoreNames = <String>[];
       final normalizedItemsPayload = <Map<String, dynamic>>[];
 
       bool hasCourierPricedItems = false;
@@ -6007,9 +6021,12 @@ class AppState extends ChangeNotifier {
           subtotal += itemTotal;
         }
         final unitLabel = item.unit.trim().isNotEmpty ? item.unit.trim() : '';
-        final storePrefix = item.restaurantName.trim().isNotEmpty
-            ? '[${item.restaurantName.trim()}] '
-            : '';
+        final itemStoreName = OrderTextUtils.cartItemStoreName(item);
+        if (itemStoreName.isNotEmpty && !cartStoreNames.contains(itemStoreName)) {
+          cartStoreNames.add(itemStoreName);
+        }
+        final storePrefix =
+            itemStoreName.isNotEmpty ? '[$itemStoreName] ' : '';
         final unitText = unitLabel.isNotEmpty ? ' ($unitLabel)' : '';
         final priceText = item.isVariablePrice
             ? 'السعر يحدده المندوب'
@@ -6023,7 +6040,7 @@ class AppState extends ChangeNotifier {
           'price': item.isVariablePrice ? 0.0 : item.price,
           'quantity': item.quantity,
           'unit': item.unit,
-          'restaurant_name': item.restaurantName,
+          'restaurant_name': OrderTextUtils.cartItemStoreName(item),
           'is_variable_price': item.isVariablePrice,
         });
       }
@@ -6081,10 +6098,25 @@ class AppState extends ChangeNotifier {
               (isHomeProject ? restaurantName : null) ??
               '')
           .trim();
-      final resolvedStoreName = (restaurantName ??
-              (itemsToUse.isNotEmpty ? itemsToUse.first.restaurantName : null) ??
-              (resolvedProjectName.isNotEmpty ? resolvedProjectName : ''))
-          .trim();
+      final explicitStoreName = (restaurantName ?? '').trim();
+      final resolvedStoreName = explicitStoreName.isNotEmpty
+          ? explicitStoreName
+          : (cartStoreNames.isNotEmpty
+              ? cartStoreNames.join(' + ')
+              : resolvedProjectName);
+
+      // restaurant_id مفتاح خارجي لجدول restaurants، لذلك لا نرسله إلا إذا
+      // كان معروفاً بالتأكيد (مطعم واحد فقط في الطلب).
+      var resolvedRestaurantId = (restaurantId ?? '').trim();
+      if (resolvedRestaurantId.isEmpty && cartStoreNames.length == 1) {
+        final wanted = cartStoreNames.first.toLowerCase();
+        for (final r in restaurantsList) {
+          if ((r['name'] ?? '').toString().trim().toLowerCase() == wanted) {
+            resolvedRestaurantId = (r['id'] ?? '').toString().trim();
+            break;
+          }
+        }
+      }
 
       final coordsFromAddress = extractCoordinatesFromAddress(cleanAddress);
       final finalDropoffLat =
@@ -6101,6 +6133,9 @@ class AppState extends ChangeNotifier {
               ? paymentAccount.trim()
               : '';
 
+      // أعمدة جدول orders الموجودة فعلاً في قاعدة البيانات فقط.
+      // إضافة أي عمود غير موجود (مثل dropoff_lat) كانت تُفشل الإدخال فيُعاد
+      // الإرسال بحمولة مصغّرة تُسقط اسم المطعم وبقية البيانات.
       final orderPayload = <String, dynamic>{
         'customer_name': cleanCustomerName,
         'phone': cleanPhone,
@@ -6116,11 +6151,15 @@ class AppState extends ChangeNotifier {
         'total_price': productsAmount,
         'total_amount': productsAmount,
         'status': 'waitingForPricing',
+        if (resolvedStoreName.isNotEmpty) 'restaurant_name': resolvedStoreName,
+        if (resolvedRestaurantId.isNotEmpty)
+          'restaurant_id': resolvedRestaurantId,
+      };
+
+      // حقول إضافية يقبلها الخادم الخلفي (Node) فقط، وليست أعمدة في orders.
+      final backendExtras = <String, dynamic>{
         if (category != null && category.trim().isNotEmpty)
           'category': category.trim(),
-        if (resolvedStoreName.isNotEmpty) 'restaurant_name': resolvedStoreName,
-        if (restaurantId != null && restaurantId.trim().isNotEmpty)
-          'restaurant_id': restaurantId.trim(),
         if (isHomeProject || resolvedProjectName.isNotEmpty)
           'is_home_project': true,
         if (resolvedProjectName.isNotEmpty)
@@ -6139,6 +6178,7 @@ class AppState extends ChangeNotifier {
             '/api/orders',
             {
               ...orderPayload,
+              ...backendExtras,
               'items': normalizedItemsPayload,
               'coupon_code': activeCouponCode,
               'discount_amount': couponDiscountAmount,
@@ -6168,6 +6208,11 @@ class AppState extends ChangeNotifier {
             'phone': cleanPhone,
             'address': cleanAddress,
             'items_description': itemsSummary,
+            'items_desc': itemsSummary,
+            'notes': cleanDesc,
+            'payment_method': resolvedPaymentMethod,
+            if (resolvedStoreName.isNotEmpty)
+              'restaurant_name': resolvedStoreName,
             'products_total': productsAmount,
             'delivery_fee': 0.0,
             'total_price': productsAmount,
