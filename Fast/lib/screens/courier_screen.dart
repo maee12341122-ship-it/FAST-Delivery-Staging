@@ -12,6 +12,7 @@ import 'chat_screen.dart';
 import 'order_tracking_screen.dart';
 import 'home_screen.dart';
 import '../services/notification_service.dart';
+import '../utils/order_text_utils.dart';
 
 class _CourierOrderLineItem {
   final String name;
@@ -1243,13 +1244,22 @@ class _CourierScreenState extends State<CourierScreen> {
   }
 
   List<_CourierOrderSectionGroup> _parseOrderSections(Map order) {
-    final raw = (order['items_description'] ??
+    final raw = OrderTextUtils.normalizeItemsDescription((order[
+                'items_description'] ??
             order['items_desc'] ??
             order['itemsDesc'] ??
             '')
-        .toString()
-        .trim();
+        .toString());
     if (raw.isEmpty) return const [];
+
+    // اسم المطعم المحفوظ في الطلب يُستخدم عند غياب وسم المطعم داخل الصنف.
+    final String orderStoreName =
+        (order['restaurant_name'] ?? '').toString().trim();
+    final String defaultSectionName = (orderStoreName.isNotEmpty &&
+            orderStoreName != 'طلب خاص' &&
+            orderStoreName != 'المطعم')
+        ? orderStoreName
+        : 'الأصناف المطلوبة';
 
     final String primaryPart = raw.split(' — ').first.trim();
     final List<String> tokens = primaryPart
@@ -1263,7 +1273,7 @@ class _CourierScreenState extends State<CourierScreen> {
     final List<String> sectionOrder = [];
 
     for (var token in tokens) {
-      String sectionName = 'الأصناف المطلوبة';
+      String sectionName = defaultSectionName;
 
       final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
       if (bracketMatch != null) {
