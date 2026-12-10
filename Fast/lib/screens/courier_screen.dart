@@ -740,6 +740,17 @@ class _CourierScreenState extends State<CourierScreen> {
       }
     }
 
+    // لا توجد إحداثيات دقيقة: سيبحث خرائط جوجل بالاسم وقد يختار مكاناً مشابهاً
+    // في الاسم فقط (وهذا سبب ظهور وجهة مختلفة). ننبّه المندوب ليتأكد من العميل.
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'تنبيه: هذا الطلب بلا إحداثيات دقيقة، الخريطة ستبحث بالاسم وقد يكون الموقع تقريبياً. تأكد من العميل عبر المحادثة ⚠️'),
+          duration: Duration(seconds: 5),
+        ),
+      );
+    }
     final cleanText = address
         .replaceAll(RegExp(r'\([^\)]*\)'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
