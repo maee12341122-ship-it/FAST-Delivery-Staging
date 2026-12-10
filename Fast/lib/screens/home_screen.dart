@@ -27,8 +27,6 @@ import 'order_tracking_screen.dart';
 import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
-import 'delivery_login_screen.dart';
-import 'admin_login_screen.dart';
 import '../utils/order_text_utils.dart';
 import '../widgets/otp_confirm_dialog.dart';
 
@@ -472,28 +470,28 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _openDetectedStaffPanel(
       BuildContext context, AppState appState) async {
-    // أمان: التعرّف بالهاتف يُظهر الزر فقط. الدخول الفعلي يتطلب جلسة مصادقة
-    // حقيقية، وإلا ننتقل لشاشة تسجيل الدخول بدل فتح اللوحة بدون كلمة مرور
-    // (سابقاً كان يُفعَّل isAdminLoggedIn مباشرة بمجرد تطابق الرقم).
-    final hasAuthSession = Supabase.instance.client.auth.currentSession != null;
-
+    // الزر يظهر فقط بعد تعرّف الخادم على الرقم (الدالة detect_staff_by_phone).
+    // أمان: لم نعد نفعّل isAdminLoggedIn يدوياً؛ شاشة المشرف تتحقق بنفسها
+    // (جلسة بدور admin أو رقم موجود في جدول المشرفين) وتطرد غير المصرّح له.
+    // وحماية البيانات الفعلية تتم في الخادم عبر RLS وليس في الواجهة.
     if (_detectedStaffRole == 'admin') {
       if (!context.mounted) return;
-      final Widget target = (appState.isAdminLoggedIn && hasAuthSession)
-          ? const AdminScreen()
-          : const AdminLoginScreen();
-      Navigator.push(context, MaterialPageRoute(builder: (_) => target));
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const AdminScreen()),
+      );
       return;
     }
 
     if (_detectedStaffRole == 'courier') {
+      if (_detectedCourierRecord != null && appState.currentCourier == null) {
+        appState.currentCourier = _detectedCourierRecord;
+      }
       if (!context.mounted) return;
-      final bool courierSessionReady =
-          appState.currentCourier != null && hasAuthSession;
-      final Widget target = courierSessionReady
-          ? const CourierScreen()
-          : const DeliveryLoginScreen();
-      Navigator.push(context, MaterialPageRoute(builder: (_) => target));
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const CourierScreen()),
+      );
     }
   }
 
