@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
 import '../widgets/curved_order_tracking_widget.dart';
 import 'order_time_helper.dart';
+import '../utils/order_text_utils.dart';
 
 class _OrderLineItem {
   final String name;
@@ -942,13 +943,22 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   }
 
   List<_OrderSectionGroup> _parseOrderSections(Map order) {
-    final raw = (order['items_description'] ??
+    final raw = OrderTextUtils.normalizeItemsDescription((order[
+                'items_description'] ??
             order['items_desc'] ??
             order['itemsDesc'] ??
             '')
-        .toString()
-        .trim();
+        .toString());
     if (raw.isEmpty) return const [];
+
+    // اسم المطعم المحفوظ في الطلب يُستخدم عند غياب وسم المطعم داخل الصنف.
+    final String orderStoreName =
+        (order['restaurant_name'] ?? '').toString().trim();
+    final String defaultSectionName = (orderStoreName.isNotEmpty &&
+            orderStoreName != 'طلب خاص' &&
+            orderStoreName != 'المطعم')
+        ? orderStoreName
+        : 'الأصناف المطلوبة';
 
     final String primaryPart = raw.split(' — ').first.trim();
     final List<String> tokens = primaryPart
@@ -962,7 +972,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final List<String> sectionOrder = [];
 
     for (var token in tokens) {
-      String sectionName = 'الأصناف المطلوبة';
+      String sectionName = defaultSectionName;
 
       final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
       if (bracketMatch != null) {
