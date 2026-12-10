@@ -966,14 +966,54 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
   }
 
   /// التقاط موقع GPS بدقة عالية مع فلترة القراءات الضعيفة عند توفر قراءة أدق
+  /// التحسين: أخذ عينات متتالية لمدة تصل إلى 15 ثانية واختيار الأدق (أول قراءة
+  /// من GPS تكون عادة تقريبية بعشرات الأمتار)، مع رفض آخر موقع معروف القديم.
   Future<Position?> _captureAccuratePosition() async {
     Position? bestPos;
+
+    StreamSubscription<Position>? sampleSub;
+    final settled = Completer<void>();
+    try {
+      sampleSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+        ),
+      ).listen(
+        (p) {
+          final current = bestPos;
+          if (current == null ||
+              (p.accuracy > 0 && p.accuracy < current.accuracy)) {
+            bestPos = p;
+          }
+          if (p.accuracy > 0 && p.accuracy <= 12 && !settled.isCompleted) {
+            settled.complete();
+          }
+        },
+        onError: (_) {
+          if (!settled.isCompleted) settled.complete();
+        },
+      );
+      await settled.future.timeout(const Duration(seconds: 15), onTimeout: () {});
+    } catch (_) {
+    } finally {
+      await sampleSub?.cancel();
+    }
+
+    final sampled = bestPos;
+    if (sampled != null && sampled.accuracy > 0 && sampled.accuracy <= 50) {
+      return sampled;
+    }
+
     try {
       final first = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.bestForNavigation,
-        timeLimit: const Duration(seconds: 12),
+        timeLimit: const Duration(seconds: 10),
       );
-      bestPos = first;
+      if (bestPos == null ||
+          (first.accuracy > 0 && first.accuracy < bestPos!.accuracy)) {
+        bestPos = first;
+      }
       if (first.accuracy > 0 && first.accuracy <= 25) {
         return first;
       }
@@ -985,18 +1025,22 @@ class _MapLocationScreenState extends State<MapLocationScreen> {
         timeLimit: const Duration(seconds: 8),
       );
       if (bestPos == null ||
-          (second.accuracy > 0 && second.accuracy < bestPos.accuracy)) {
+          (second.accuracy > 0 && second.accuracy < bestPos!.accuracy)) {
         bestPos = second;
       }
     } catch (_) {}
 
     if (bestPos != null) return bestPos;
 
+    // آخر موقع معروف قد يكون قديماً جداً (مكان سابق)؛ لا نقبله إلا إن كان حديثاً.
     try {
-      return await Geolocator.getLastKnownPosition();
-    } catch (_) {
-      return null;
-    }
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null &&
+          DateTime.now().difference(last.timestamp).inMinutes <= 2) {
+        return last;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _useGps() async {
