@@ -425,11 +425,23 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           if (latLng != null) {
                             final lat = latLng.latitude;
                             final lng = latLng.longitude;
+                            // 6 خانات عشرية (≈0.1 متر) بدل 4 (≈11 متراً) حتى لا يتحرك
+                            // الدبوس عن مكان العميل الحقيقي عند فتحه في خرائط جوجل.
                             final formattedCoords =
-                                '(${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
+                                '(${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)})';
+
+                            // الشاشة السابقة تضيف وسم الإحداثيات للعنوان؛ نزيله هنا
+                            // لنتجنب تكرار الإحداثيات بدقتين مختلفتين داخل العنوان.
+                            final baseAddress = ((result['cleanAddress'] as String?) ??
+                                    address)
+                                .replaceAll(
+                                    RegExp(
+                                        r'\s*\(\s*[+-]?\d+\.\d+\s*,\s*[+-]?\d+\.\d+\s*\)'),
+                                    '')
+                                .trim();
 
                             _addressController.text =
-                                '$address (الإحداثيات: $formattedCoords)';
+                                '$baseAddress (الإحداثيات: $formattedCoords)';
                           } else {
                             _addressController.text = address;
                           }
