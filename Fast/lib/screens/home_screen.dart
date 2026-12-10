@@ -104,6 +104,12 @@ class _HomeScreenState extends State<HomeScreen>
   // حالة التحقق من صلاحيات المشرف أو المندوب لرقم الحساب الحالي
   String? _detectedStaffRole; // 'admin' | 'courier' | null
   Map<String, dynamic>? _detectedCourierRecord;
+  // المندوب قد يكون أيضاً مشرفاً بنفس الرقم (أو يدخل باسم مستخدم)؛ نتتبع صلاحية
+  // المندوب بشكل مستقل حتى لا يُخفيها كشف المشرف.
+  bool _staffIsCourier = false;
+  Map<String, dynamic>? _courierExtraRecord;
+  bool _courierProbeInFlight = false;
+  DateTime? _lastCourierProbeAt;
   String _lastCheckedStaffPhone = '';
 
   late Future<List<dynamic>> _promoBannersFuture;
@@ -468,6 +474,99 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// كشف صلاحية المندوب بثلاث طرق مستقلة عن كشف المشرف:
+  /// 1) مندوب سجّل دخوله فعلاً (اسم مستخدم/كلمة مرور) → appState.currentCourier
+  /// 2) جلسة مصادقة حالية مرتبطة بمندوب (دالة detect_courier_for_session)
+  /// 3) رقم الهاتف (دالة detect_staff_by_phone) حتى لو كان الرقم لمشرف أيضاً
+  Future<void> _probeCourierCapability(AppState appState) async {
+    if (_courierProbeInFlight) return;
+    _courierProbeInFlight = true;
+    _lastCourierProbeAt = DateTime.now();
+    try {
+      Map<String, dynamic>? found;
+
+      final logged = appState.currentCourier;
+      if (logged != null &&
+          (logged['status'] ?? '').toString().toLowerCase() != 'disabled') {
+        found = Map<String, dynamic>.from(logged);
+      }
+
+      final client = Supabase.instance.client;
+      if (found == null && client.auth.currentSession != null) {
+        try {
+          final res = await client
+              .rpc('detect_courier_for_session')
+              .timeout(const Duration(seconds: 8));
+          if (res is Map && res['id'] != null) {
+            found = Map<String, dynamic>.from(res);
+          }
+        } catch (e) {
+          debugPrint('detect_courier_for_session: $e');
+        }
+      }
+
+      if (found == null) {
+        final phone = _normalizeYemenDigits(
+            (appState.userProfile?['phone'] ?? '').toString());
+        if (phone.length >= 9) {
+          try {
+            final res = await client
+                .rpc('detect_staff_by_phone', params: {'p_phone': phone})
+                .timeout(const Duration(seconds: 8));
+            if (res is Map) {
+              final dynamic nested = res['courier'];
+              if (nested is Map && nested['id'] != null) {
+                found = Map<String, dynamic>.from(nested);
+              } else if ((res['role'] ?? '').toString() == 'courier' &&
+                  res['id'] != null) {
+                found = Map<String, dynamic>.from(res);
+              }
+            }
+          } catch (e) {
+            debugPrint('detect_staff_by_phone(courier): $e');
+          }
+        }
+      }
+
+      final bool nowCourier = found != null;
+      if (mounted &&
+          (nowCourier != _staffIsCourier || found != _courierExtraRecord)) {
+        setState(() {
+          _staffIsCourier = nowCourier;
+          _courierExtraRecord = found;
+        });
+      }
+    } finally {
+      _courierProbeInFlight = false;
+    }
+  }
+
+  void _scheduleCourierProbe(AppState appState) {
+    if (_staffIsCourier || _courierProbeInFlight) return;
+    final last = _lastCourierProbeAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 30)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_probeCourierCapability(appState));
+    });
+  }
+
+  Future<void> _openCourierPanel(
+      BuildContext context, AppState appState) async {
+    final record = _courierExtraRecord ?? _detectedCourierRecord;
+    if (record != null && appState.currentCourier == null) {
+      appState.currentCourier = record;
+    }
+    if (!context.mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const CourierScreen()),
+    );
+  }
+
   Future<void> _openDetectedStaffPanel(
       BuildContext context, AppState appState) async {
     // الزر يظهر فقط بعد تعرّف الخادم على الرقم (الدالة detect_staff_by_phone).
@@ -624,6 +723,8 @@ class _HomeScreenState extends State<HomeScreen>
       _lastCheckedStaffPhone = '';
       _detectedCourierRecord = null;
       _detectedStaffRole = null;
+      _staffIsCourier = false;
+      _courierExtraRecord = null;
     }
 
     final savedAddress = _extractSavedCustomerAddressText(appState);
@@ -1103,9 +1204,14 @@ class _HomeScreenState extends State<HomeScreen>
         raw = raw.replaceFirst(headerMatch.group(0)!, '').trim();
       }
 
+      // الأصناف التي فيها "الوصف:" (طلبات السعر المتغير) تبقى سطراً واحداً كاملاً
+      // حتى لا تتمزق تفاصيل العميل عند الفواصل داخلها.
       final segments = raw
-          .split(RegExp(
-              r'\s*/\s*|\n+|\s*,\s*(?=(?:[^()]*\([^()]*\))*[^()]*$)'))
+          .split(RegExp(r'\s*/\s*|\n+'))
+          .expand((piece) => piece.contains('الوصف')
+              ? <String>[piece]
+              : piece.split(RegExp(
+                  r'\s*,\s*(?=(?:[^()]*\([^()]*\))*[^()]*$)')))
           .map((s) => s.replaceFirst(RegExp(r'^[•\-\*]\s*'), '').trim())
           .where((s) => s.isNotEmpty)
           .toList();
@@ -2366,6 +2472,12 @@ class _HomeScreenState extends State<HomeScreen>
     if (hasProfileForStaff && _detectedStaffRole == null) {
       _scheduleStaffRecheck(Provider.of<AppState>(context, listen: false));
     }
+    // المندوب يُكشف مستقلاً (جلسة دخول باسم مستخدم / جلسة مصادقة / الهاتف)
+    final bool courierLoggedIn =
+        context.select<AppState, bool>((s) => s.currentCourier != null);
+    if (hasProfileForStaff || courierLoggedIn) {
+      _scheduleCourierProbe(Provider.of<AppState>(context, listen: false));
+    }
 
     return AppBar(
       backgroundColor: cardBg,
@@ -2399,22 +2511,29 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
       actions: [
-        // زر المندوب/المشرف في الواجهة الرئيسية بعد التحقق من الرقم
-        if (_detectedStaffRole != null)
+        // زر المشرف (إن تعرّف عليه الخادم)
+        if (_detectedStaffRole == 'admin')
           IconButton(
-            icon: Icon(
-              _detectedStaffRole == 'admin'
-                  ? Icons.admin_panel_settings_rounded
-                  : Icons.delivery_dining_rounded,
-              color: Colors.greenAccent,
-              size: 28,
-            ),
-            tooltip: _detectedStaffRole == 'admin'
-                ? 'لوحة الإدارة'
-                : 'لوحة المندوب',
+            icon: const Icon(Icons.admin_panel_settings_rounded,
+                color: Colors.lightBlueAccent, size: 28),
+            tooltip: 'لوحة الإدارة',
             onPressed: () {
               HapticFeedback.selectionClick();
               _openDetectedStaffPanel(
+                context,
+                Provider.of<AppState>(context, listen: false),
+              );
+            },
+          ),
+        // زر المندوب: مستقل عن المشرف (قد يكون الشخص الاثنين معاً)
+        if (_detectedStaffRole == 'courier' || _staffIsCourier)
+          IconButton(
+            icon: const Icon(Icons.delivery_dining_rounded,
+                color: Colors.greenAccent, size: 28),
+            tooltip: 'لوحة المندوب',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              _openCourierPanel(
                 context,
                 Provider.of<AppState>(context, listen: false),
               );
@@ -7973,6 +8092,9 @@ class _ProfileTabView extends StatelessWidget {
     if (hasUser && staffRole == null) {
       state._scheduleStaffRecheck(appState);
     }
+    if (hasUser || appState.currentCourier != null) {
+      state._scheduleCourierProbe(appState);
+    }
 
     final String? profileAddress = userProfile?['address']?.toString();
     final String displayProfileAddress = (profileAddress != null &&
@@ -8082,6 +8204,51 @@ class _ProfileTabView extends StatelessWidget {
               ),
             ),
           ],
+          // بطاقة المندوب مستقلة: تظهر حتى لو كان نفس الرقم مشرفاً، أو دخل
+          // المندوب باسم مستخدم دون أن يتطابق رقمه مع ملفه الشخصي.
+          if (state._staffIsCourier && staffRole != 'courier')
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF1B5E20), Color(0xFF2E7D32)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.delivery_dining_rounded,
+                      color: Colors.white, size: 30),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'حساب مندوب توصيل',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => state._openCourierPanel(context, appState),
+                    icon: const Icon(Icons.login_rounded, size: 18),
+                    label: const Text('لوحة المندوب',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12.5)),
+                  ),
+                ],
+              ),
+            ),
           CircleAvatar(
             radius: 46,
             backgroundColor: accent.withOpacity(0.2),
@@ -8333,6 +8500,8 @@ class _ProfileTabView extends StatelessWidget {
                 state._lastCheckedStaffPhone = '';
                 state._detectedCourierRecord = null;
                 state._detectedStaffRole = null;
+                state._staffIsCourier = false;
+                state._courierExtraRecord = null;
                 if (context.mounted) {
                   state._showCleanSnackBar(context, 'تم تسجيل الخروج بنجاح');
                 }
