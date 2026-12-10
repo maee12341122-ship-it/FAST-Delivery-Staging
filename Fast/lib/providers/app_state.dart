@@ -843,6 +843,19 @@ class AppState extends ChangeNotifier {
     final status = (order['status'] ?? '').toString().trim();
 
     if (explicitProd > 0) {
+      // حماية من بقاء products_total قديماً بعد تسعير المندوب النهائي:
+      // إذا كان الإجمالي المحفوظ أكبر من (المنتجات + التوصيل) في حالات التسعير
+      // النهائي، نعتمد الفارق كسعر منتجات حتى تتطابق كل الشاشات.
+      const finalPricingStatuses = {
+        'finalPricingSentToCustomer',
+        'final_pricing_sent_to_customer',
+        'finalPricingApproved',
+        'final_pricing_approved',
+      };
+      if (finalPricingStatuses.contains(status) &&
+          rawTotal > explicitProd + deliveryFee) {
+        return rawTotal - deliveryFee;
+      }
       return explicitProd;
     }
 
@@ -2057,7 +2070,7 @@ class AppState extends ChangeNotifier {
       final response = await supabase
           .from('orders')
           .select(
-            'status, products_total, items_price, products_price, total_price, total_amount, total, delivery_fee, is_settled, created_at',
+            'status, products_total, total_price, total_amount, delivery_fee, is_settled, created_at',
           )
           .timeout(_fastNetworkTimeout);
 
@@ -4658,19 +4671,33 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// فحص وجود العميل في قاعدة البيانات بدون أي تأثير على الجلسة الحالية.
+  Future<bool> _customerRecordExistsReadOnly(String cleanPhone) async {
+    if (!isValidCustomerPhone(cleanPhone)) return false;
+    final formattedPhone = '+967$cleanPhone';
+    final zeroPhone = '0$cleanPhone';
+    final record = await supabase
+        .from('customers')
+        .select('id')
+        .or('phone.eq.$cleanPhone,phone.eq.$formattedPhone,phone.eq.$zeroPhone')
+        .limit(1)
+        .maybeSingle()
+        .timeout(_authTimeout);
+    return record != null;
+  }
+
   Future<JsonMap> requestOtpForPhone(String phone) async {
     final cleanPhone = _validateAndNormalizePhone(phone);
     final internationalPhone = '967$cleanPhone';
 
-    JsonMapNullable existingRecord;
+    // فحص وجود الرقم للقراءة فقط: لا يجوز تغيير جلسة المستخدم الحالية
+    // (userProfile) قبل نجاح التحقق من OTP، لذلك لا نستخدم
+    // fetchCustomerRecordByPhone هنا لأنها تستبدل بيانات الحساب الحالي.
+    var existsInDb = false;
     try {
-      existingRecord = await fetchCustomerRecordByPhone(cleanPhone);
+      existsInDb = await _customerRecordExistsReadOnly(cleanPhone);
     } catch (_) {
-      existingRecord = null;
-    }
-    final existsInDb = existingRecord != null;
-    if (existsInDb) {
-      unawaited(restoreLastCustomerOrder());
+      existsInDb = false;
     }
 
     if (_useSandboxOtpProvider) {
@@ -6484,8 +6511,9 @@ class AppState extends ChangeNotifier {
   Future<void> setFinalOrderPricingByCourier(
     dynamic orderId,
     double productsPrice,
-    double deliveryFeeAmount,
-  ) async {
+    double deliveryFeeAmount, {
+    double? variableItemsPrice,
+  }) async {
     final parsedId = int.tryParse(orderId.toString()) ?? orderId;
     final idx = orders.indexWhere((o) => o['id'].toString() == orderId.toString());
     Map<String, dynamic> targetOrder = idx >= 0
@@ -6531,36 +6559,40 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
+    // ملاحظة: عمود items_price غير موجود في جدول orders، وإرساله كان يفشل
+    // التحديث بالكامل ويسقط على تحديث احتياطي لا يحفظ products_total،
+    // فتبقى أسعار المنتجات القديمة ظاهرة في شاشات العميل والمشرف.
     final payload = <String, dynamic>{
       'products_total': combinedProductsTotal,
-      'items_price': combinedProductsTotal,
       'delivery_fee': resolvedDeliveryFee,
       'total_price': total,
       'total_amount': total,
       'status': 'finalPricingSentToCustomer',
     };
+    final extendedPayload = <String, dynamic>{
+      ...payload,
+      if (variableItemsPrice != null) 'variable_items_price': variableItemsPrice,
+      'courier_priced_at': DateTime.now().toUtc().toIso8601String(),
+    };
 
     try {
       await supabase
           .from('orders')
-          .update(payload)
+          .update(extendedPayload)
           .eq('id', parsedId)
           .timeout(_fastNetworkTimeout);
     } catch (_) {
+      // احتياطي: نفس الحقول الأساسية بدون الأعمدة الإضافية، مع حفظ products_total.
       await supabase
           .from('orders')
-          .update({
-            'delivery_fee': resolvedDeliveryFee,
-            'total_price': total,
-            'status': 'finalPricingSentToCustomer',
-          })
+          .update(payload)
           .eq('id', parsedId)
           .timeout(_fastNetworkTimeout);
     }
 
     targetOrder = _normalizeOrderFinancials({
       ...targetOrder,
-      ...payload,
+      ...extendedPayload,
       'id': parsedId,
     });
     _upsertOrderInList(targetOrder);
@@ -6608,6 +6640,7 @@ class AppState extends ChangeNotifier {
       resolvedOrderId,
       combinedProductsPrice,
       fee,
+      variableItemsPrice: unpricedInput,
     );
   }
 
