@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/app_state.dart';
 import '../../utils/constants.dart';
+import '../../widgets/otp_confirm_dialog.dart';
 import 'map_location_screen.dart';
 
 class EditProfileScreen extends StatefulWidget {
@@ -250,15 +251,30 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       final phoneChanged = _initialNormalizedPhone.isNotEmpty &&
           newNormalizedPhone != _initialNormalizedPhone;
 
-      if (phoneChanged) {
-        final verified = await _verifyNewPhoneWithOtp(
-          appState,
-          newNormalizedPhone,
-        );
-        if (!verified) {
-          if (mounted) setState(() => _isSaving = false);
-          return;
+      // لا يتم الحفظ إلا بعد تأكيد الرقم برمز OTP، سواء تغيّر الرقم أو بقي كما هو.
+      final bool verified = phoneChanged
+          ? await _verifyNewPhoneWithOtp(appState, newNormalizedPhone)
+          : await confirmPhoneWithOtp(
+              context,
+              appState,
+              newNormalizedPhone,
+              title: 'تأكيد حفظ البيانات 🔐',
+              message:
+                  'لحماية حسابك، تم إرسال رمز التحقق إلى الرقم $newNormalizedPhone. أدخله لتأكيد حفظ التعديلات.',
+              confirmLabel: 'تحقق وحفظ',
+            );
+      if (!verified) {
+        if (mounted) {
+          setState(() => _isSaving = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('لم يتم حفظ التعديلات لأن رقم الهاتف لم يتم تأكيده.'),
+            ),
+          );
         }
+        return;
+      }
+      if (phoneChanged) {
         _initialNormalizedPhone = newNormalizedPhone;
       }
 
