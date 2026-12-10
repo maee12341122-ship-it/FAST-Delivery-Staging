@@ -92,10 +92,7 @@ class _DeliveryLoginScreenState extends State<DeliveryLoginScreen> {
           role: 'courier',
           rowId: targetIdForPush,
         );
-        await NotificationService.saveUserPlayerId(
-          targetIdForPush,
-          'couriers',
-        );
+        // saveUserPlayerId لم تعد موجودة؛ requestPermissionAndSyncToken أعلاه تحفظ التوكن.
         await appState.fetchNotificationsFromSupabase();
       } catch (e) {
         debugPrint('⚠️ تعذر مزامنة FCM token للمندوب: $e');
