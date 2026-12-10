@@ -581,36 +581,79 @@ class AppState extends ChangeNotifier {
     return {'latitude': lat, 'longitude': lng};
   }
 
+  /// تحويل الأرقام العربية/الفارسية والفاصلة العشرية العربية إلى أرقام لاتينية
+  /// حتى لا تفشل قراءة الإحداثيات إذا كُتبت بلوحة مفاتيح عربية.
+  String _normalizeDigitsForCoords(String input) {
+    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+    const persian = '۰۱۲۳۴۵۶۷۸۹';
+    final buf = StringBuffer();
+    for (final rune in input.runes) {
+      final ch = String.fromCharCode(rune);
+      final a = arabicIndic.indexOf(ch);
+      final p = persian.indexOf(ch);
+      if (a != -1) {
+        buf.write(a);
+      } else if (p != -1) {
+        buf.write(p);
+      } else if (ch == '٫') {
+        buf.write('.');
+      } else {
+        buf.write(ch);
+      }
+    }
+    return buf.toString();
+  }
+
+  /// عدد الخانات العشرية (يُستخدم لتفضيل الإحداثية الأدق عند تكرار نفس الموقع).
+  int _decimalPlaces(String raw) {
+    final i = raw.indexOf('.');
+    return i == -1 ? 0 : raw.length - i - 1;
+  }
+
   List<Map<String, double>> extractAllCoordinatesFromAddress(String? address) {
     if (address == null || address.trim().isEmpty) return const [];
-    final text = address.trim();
+    final text = _normalizeDigitsForCoords(address.trim());
     final results = <Map<String, double>>[];
+    final precision = <int>[];
 
     final patterns = <RegExp>[
       RegExp(
         r'(?:q=|@|ll=|center=|destination=)([-+]?\d{1,2}\.\d+)\s*[,،]\s*([-+]?\d{1,3}\.\d+)',
         caseSensitive: false,
       ),
+      // (?<![\d.]) تمنع قص رقم أطول (مثل 113.12 → 13.12) فتتحول الإحداثية لموقع خاطئ.
       RegExp(
-        r'([-+]?\d{1,2}\.\d{3,})\s*[,،]\s*([-+]?\d{1,3}\.\d{3,})',
+        r'(?<![\d.])([-+]?\d{1,2}\.\d{3,})\s*[,،]\s*([-+]?\d{1,3}\.\d{3,})(?![\d])',
       ),
     ];
 
     for (final regex in patterns) {
       for (final match in regex.allMatches(text)) {
         if (match.groupCount >= 2) {
-          final a = double.tryParse(match.group(1) ?? '');
-          final b = double.tryParse(match.group(2) ?? '');
-          final clean = _sanitizeLatLngPair(a, b);
-          if (clean != null) {
-            final exists = results.any(
-              (item) =>
-                  (item['latitude']! - clean['latitude']!).abs() < 0.00001 &&
-                  (item['longitude']! - clean['longitude']!).abs() < 0.00001,
-            );
-            if (!exists) {
-              results.add(clean);
-            }
+          final rawA = match.group(1) ?? '';
+          final rawB = match.group(2) ?? '';
+          final clean = _sanitizeLatLngPair(
+            double.tryParse(rawA),
+            double.tryParse(rawB),
+          );
+          if (clean == null) continue;
+          final digits = _decimalPlaces(rawA) < _decimalPlaces(rawB)
+              ? _decimalPlaces(rawA)
+              : _decimalPlaces(rawB);
+
+          // نفس الموقع مكرر بدقتين مختلفتين (مثل 6 خانات و4 خانات): نُبقي الأدق.
+          // 0.00006 درجة ≈ 6.6 متر وهو أقصى فرق ممكن بسبب التقريب إلى 4 خانات.
+          final existingIndex = results.indexWhere(
+            (item) =>
+                (item['latitude']! - clean['latitude']!).abs() < 0.00006 &&
+                (item['longitude']! - clean['longitude']!).abs() < 0.00006,
+          );
+          if (existingIndex == -1) {
+            results.add(clean);
+            precision.add(digits);
+          } else if (digits > precision[existingIndex]) {
+            results[existingIndex] = clean;
+            precision[existingIndex] = digits;
           }
         }
       }
@@ -623,20 +666,45 @@ class AppState extends ChangeNotifier {
     return all.isNotEmpty ? all.first : null;
   }
 
+  /// يبحث عن إحداثيات تخص القسم المسمّى بالكلمة المفتاحية فقط.
+  /// الإصلاح: كان يأخذ أول إحداثية في بقية النص كله، فإذا كان القسم بلا إحداثيات
+  /// (مثل نقطة استلام مكتوبة نصاً) كانت تُؤخذ إحداثيات القسم التالي (التسليم)
+  /// ويذهب المندوب لموقع خاطئ. الآن يتوقف البحث عند نهاية السطر أو الفاصل ➡️/⬅️.
   Map<String, double>? _extractCoordsAfterKeyword(String text, String keyword) {
-    final idx = text.indexOf(keyword);
-    if (idx == -1) return null;
-    final slice = text.substring(idx + keyword.length);
-    final match = RegExp(
-      r'([-+]?\d{1,2}\.\d{3,})\s*[,،\s]+\s*([-+]?\d{1,3}\.\d{3,})',
-    ).firstMatch(slice);
-    if (match != null && match.groupCount >= 2) {
-      return _sanitizeLatLngPair(
-        double.tryParse(match.group(1) ?? ''),
-        double.tryParse(match.group(2) ?? ''),
-      );
+    final normalized = _normalizeDigitsForCoords(text);
+    int from = 0;
+    while (true) {
+      final idx = normalized.indexOf(keyword, from);
+      if (idx == -1) return null;
+      from = idx + keyword.length;
+
+      var slice = normalized.substring(from);
+      var end = slice.length;
+      for (final stop in const ['\n', '➡️', '⬅️']) {
+        final i = slice.indexOf(stop);
+        if (i != -1 && i < end) end = i;
+      }
+      slice = slice.substring(0, end);
+
+      final match = RegExp(
+        r'(?<![\d.])([-+]?\d{1,2}\.\d{3,})\s*[,،\s]+\s*([-+]?\d{1,3}\.\d{3,})(?![\d])',
+      ).firstMatch(slice);
+      if (match != null && match.groupCount >= 2) {
+        final found = _sanitizeLatLngPair(
+          double.tryParse(match.group(1) ?? ''),
+          double.tryParse(match.group(2) ?? ''),
+        );
+        if (found != null) return found;
+      }
     }
-    return null;
+  }
+
+  /// هل يحتوي النص على قسم مسمّى (بغض النظر عن وجود إحداثيات فيه)؟
+  bool _hasLabeledSection(String text, List<String> keywords) {
+    for (final kw in keywords) {
+      if (text.contains(kw)) return true;
+    }
+    return false;
   }
 
   Map<String, double>? extractPickupCoordinatesFromOrder(Map order) {
@@ -650,10 +718,16 @@ class AppState extends ChangeNotifier {
 
     final desc =
         '${order['items_description'] ?? ''} ${order['items_desc'] ?? ''} ${order['notes'] ?? ''}';
-    for (final kw in ['مكان الاستلام', 'الاستلام', 'من:']) {
+    // نبدأ بالأقسام الأكثر دقة ثم الأعم، والبحث محصور في سطر القسم نفسه.
+    const pickupKeywords = ['مكان الاستلام', 'الاستلام', 'من:'];
+    for (final kw in pickupKeywords) {
       final found = _extractCoordsAfterKeyword(desc, kw);
       if (found != null) return found;
     }
+
+    // إذا كان للطلب قسم "مكان الاستلام" لكنه نص بلا إحداثيات، فلا نرجع
+    // إحداثيات التسليم بالخطأ؛ نرجع null ليُفتح البحث النصي لنقطة الاستلام.
+    if (_hasLabeledSection(desc, const ['مكان الاستلام'])) return null;
 
     final allInDesc = extractAllCoordinatesFromAddress(desc);
     if (allInDesc.isNotEmpty) return allInDesc.first;
@@ -692,13 +766,27 @@ class AppState extends ChangeNotifier {
       if (found != null) return found;
     }
 
-    final allInCombined = extractAllCoordinatesFromAddress(combinedText);
-    if (allInCombined.length >= 2) return allInCombined.last;
-
     final addr = order['address']?.toString() ?? '';
+
+    // طلب "وصل لي" له قسم تسليم صريح بلا إحداثيات: لا نستعمل إحداثيات الاستلام
+    // الموجودة في العنوان العام؛ نرجع null ليُستخدم نص موقع التسليم في البحث.
+    final bool isRouteOrder = _hasLabeledSection(
+        combinedText, const ['مكان التوصيل', 'مكان التسليم', 'موقع التسليم']);
+    if (isRouteOrder) {
+      final latFallback = double.tryParse(
+          (order['latitude'] ?? order['lat'] ?? '').toString());
+      final lngFallback = double.tryParse(
+          (order['longitude'] ?? order['lng'] ?? order['lon'] ?? '')
+              .toString());
+      return _sanitizeLatLngPair(latFallback, lngFallback);
+    }
+
+    // الطلبات العادية: إحداثيات العميل محفوظة في العنوان نفسه، وهي المرجع الأوثق.
+    // (سابقاً كان يُختار آخر إحداثية في كل النص فتُؤخذ نسخة مقرّبة أو رقم عشوائي.)
     final inAddr = extractCoordinatesFromAddress(addr);
     if (inAddr != null) return inAddr;
 
+    final allInCombined = extractAllCoordinatesFromAddress(combinedText);
     if (allInCombined.isNotEmpty) return allInCombined.first;
 
     final rawLat = double.tryParse(
