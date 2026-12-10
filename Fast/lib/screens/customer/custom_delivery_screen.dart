@@ -334,7 +334,9 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
           ? ' ${_formatCoords(cleanDropoffPoint)}'
           : '';
 
-      final LatLng? primaryCustomerPoint = cleanDropoffPoint ?? cleanPickupPoint;
+      // وسم العنوان العام يخص موقع التسليم فقط. كان يأخذ إحداثيات الاستلام عند
+      // غياب دبوس التسليم فيذهب المندوب لنقطة الاستلام على أنها موقع العميل.
+      final LatLng? primaryCustomerPoint = cleanDropoffPoint;
       final primaryCoordsTag = primaryCustomerPoint != null
           ? ' (الإحداثيات: ${_formatCoords(primaryCustomerPoint)})'
           : '';
@@ -355,6 +357,10 @@ class _CustomDeliveryScreenState extends State<CustomDeliveryScreen> {
         paymentAccount: 'cash_on_delivery',
         latitude: primaryCustomerPoint?.latitude,
         longitude: primaryCustomerPoint?.longitude,
+        pickupLat: cleanPickupPoint?.latitude,
+        pickupLng: cleanPickupPoint?.longitude,
+        dropoffLat: cleanDropoffPoint?.latitude,
+        dropoffLng: cleanDropoffPoint?.longitude,
       );
 
       if (!mounted) return;
