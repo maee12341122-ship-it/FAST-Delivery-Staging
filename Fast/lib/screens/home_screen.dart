@@ -81,6 +81,15 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
   int _currentIndex = 0;
+
+  // تبويبات تم بناؤها فعلياً: التبويب الرئيسي دائماً، وبقية التبويبات تُبنى
+  // عند أول زيارة فقط (بدل بناء الأربعة دفعة واحدة عند فتح التطبيق).
+  final Set<int> _builtTabs = <int>{0};
+
+  Widget _lazyTab(int index, Widget Function() builder) {
+    _builtTabs.add(_currentIndex);
+    return _builtTabs.contains(index) ? builder() : const SizedBox.shrink();
+  }
   String selectedCategory = 'الكل';
   String? selectedRestaurantName;
   String selectedStoreSubCategory = 'الكل';
@@ -366,6 +375,38 @@ class _HomeScreenState extends State<HomeScreen>
         } catch (_) {
           hadQueryError = true;
         }
+      }
+
+      // 2.أ فحص المندوب عبر دالة قاعدة البيانات الآمنة detect_staff_by_phone.
+      // جدول couriers محمي بـ RLS ولا يقرؤه العميل العادي مباشرة، فكان زر
+      // دخول المندوب لا يظهر. إن لم تكن الدالة منشورة نكمل بالفحص المباشر أدناه.
+      try {
+        final dynamic rpcRes = await Supabase.instance.client
+            .rpc('detect_staff_by_phone', params: {'p_phone': normPhone});
+        Map<String, dynamic>? rpcCourier;
+        if (rpcRes is Map) {
+          rpcCourier = Map<String, dynamic>.from(rpcRes);
+        } else if (rpcRes is List && rpcRes.isNotEmpty && rpcRes.first is Map) {
+          rpcCourier = Map<String, dynamic>.from(rpcRes.first as Map);
+        }
+        final rpcStatus =
+            (rpcCourier?['status'] ?? '').toString().trim().toLowerCase();
+        if (rpcCourier != null &&
+            rpcCourier['id'] != null &&
+            rpcStatus != 'disabled' &&
+            rpcStatus != 'suspended' &&
+            rpcStatus != 'banned') {
+          _lastCheckedStaffPhone = normPhone;
+          if (mounted) {
+            setState(() {
+              _detectedStaffRole = 'courier';
+              _detectedCourierRecord = rpcCourier;
+            });
+          }
+          return;
+        }
+      } catch (_) {
+        // الدالة غير منشورة بعد: لا يُعد ذلك خطأ، نتابع بالفحص المباشر.
       }
 
       // 2. فحص جدول المندوبين: نبحث بجزء من الرقم ثم نطابق الأرقام المنظّفة
@@ -2202,33 +2243,45 @@ class _HomeScreenState extends State<HomeScreen>
                       IndexedStack(
                         index: _currentIndex,
                         children: [
-                          _ShopTabView(
-                            state: this,
-                            cardBg: cardBg,
-                            textColor: textColor,
-                            accent: accent,
-                            isDark: isDark,
+                          _lazyTab(
+                            0,
+                            () => _ShopTabView(
+                              state: this,
+                              cardBg: cardBg,
+                              textColor: textColor,
+                              accent: accent,
+                              isDark: isDark,
+                            ),
                           ),
-                          _CartTabView(
-                            state: this,
-                            cardBg: cardBg,
-                            textColor: textColor,
-                            accent: accent,
-                            isDark: isDark,
+                          _lazyTab(
+                            1,
+                            () => _CartTabView(
+                              state: this,
+                              cardBg: cardBg,
+                              textColor: textColor,
+                              accent: accent,
+                              isDark: isDark,
+                            ),
                           ),
-                          _OrdersTabView(
-                            state: this,
-                            cardBg: cardBg,
-                            textColor: textColor,
-                            accent: accent,
-                            isDark: isDark,
+                          _lazyTab(
+                            2,
+                            () => _OrdersTabView(
+                              state: this,
+                              cardBg: cardBg,
+                              textColor: textColor,
+                              accent: accent,
+                              isDark: isDark,
+                            ),
                           ),
-                          _ProfileTabView(
-                            state: this,
-                            cardBg: cardBg,
-                            textColor: textColor,
-                            accent: accent,
-                            isDark: isDark,
+                          _lazyTab(
+                            3,
+                            () => _ProfileTabView(
+                              state: this,
+                              cardBg: cardBg,
+                              textColor: textColor,
+                              accent: accent,
+                              isDark: isDark,
+                            ),
                           ),
                         ],
                       ),
@@ -4765,6 +4818,16 @@ class _ShopTabView extends StatelessWidget {
       }).toList();
     }
 
+    // شبكة المنتجات تُعرض كـ Sliver كسول (تُبنى العناصر الظاهرة فقط) بدل
+    // GridView(shrinkWrap) الذي كان يبني كل المنتجات دفعة واحدة.
+    final bool showProductsSliverGrid =
+        !(state._isInitialFetching && products.isEmpty) &&
+            !isPharmacyDirect &&
+            !(isCategoryWithShops &&
+                state.selectedRestaurantName == null &&
+                !hasActiveSearch) &&
+            filteredProducts.isNotEmpty;
+
     return RefreshIndicator(
       color: accent,
       onRefresh: () async {
@@ -4778,15 +4841,18 @@ class _ShopTabView extends StatelessWidget {
           state._fetchCustomerRatingsSummaries(),
         ]);
       },
-      child: ListView(
+      child: CustomScrollView(
         controller: state._shopScrollController,
         cacheExtent: 650,
-        addAutomaticKeepAlives: false,
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-        children: [
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate(
+                <Widget>[
           _buildStoreHoursStatusBar(isStoreOpen, startHour, endHour),
           _buildIntegratedSearchBar(appState),
           _buildDynamicPromoBanners(),
@@ -4825,10 +4891,19 @@ class _ShopTabView extends StatelessWidget {
                     child: Text('لا توجد منتجات مطابقة',
                         style: TextStyle(color: Colors.grey, fontSize: 13))),
               )
-            else if (filteredProducts.isNotEmpty)
-              _buildProductsGrid(context, appState, filteredProducts),
+            ,
           ],
-          const SizedBox(height: 64),
+                ],
+                addAutomaticKeepAlives: false,
+              ),
+            ),
+          ),
+          if (showProductsSliverGrid)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              sliver: _buildProductsGrid(context, appState, filteredProducts),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 68)),
         ],
       ),
     );
@@ -6391,21 +6466,15 @@ class _ShopTabView extends StatelessWidget {
 
   Widget _buildProductsGrid(
       BuildContext context, AppState appState, List<ProductModel> products) {
-    return GridView.builder(
-      shrinkWrap: true,
-      cacheExtent: 650,
-      addAutomaticKeepAlives: false,
-      addRepaintBoundaries: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+    return SliverGrid(
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         childAspectRatio: 0.68,
         crossAxisSpacing: 10,
         mainAxisSpacing: 10,
       ),
-      itemCount: products.length,
-      itemBuilder: (context, index) {
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
         final ProductModel product = products[index];
         if (!product.available) return const SizedBox.shrink();
         final bool isVariable = state._isManualPriceProduct(product);
@@ -6686,6 +6755,10 @@ class _ShopTabView extends StatelessWidget {
           ),
         );
       },
+        childCount: products.length,
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: true,
+      ),
     );
   }
 }
