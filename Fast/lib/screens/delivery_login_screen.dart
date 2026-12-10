@@ -1,6 +1,3 @@
-// ============================================================================
-// الملف الأول: lib/screens/delivery_login_screen.dart
-// ============================================================================
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
@@ -193,7 +190,7 @@ class _DeliveryLoginScreenState extends State<DeliveryLoginScreen> {
                           autocorrect: false,
                           enableSuggestions: false,
                           autofillHints: const [AutofillHints.username],
-                          onSubmitted: (_) {
+                          onFieldSubmitted: (_) {
                             FocusScope.of(context).requestFocus(_passwordFocus);
                           },
                           style: const TextStyle(color: Colors.white),
@@ -218,7 +215,7 @@ class _DeliveryLoginScreenState extends State<DeliveryLoginScreen> {
                           autocorrect: false,
                           enableSuggestions: false,
                           autofillHints: const [AutofillHints.password],
-                          onSubmitted: (_) => _login(),
+                          onFieldSubmitted: (_) => _login(),
                           style: const TextStyle(color: Colors.white),
                           decoration: InputDecoration(
                             labelText: 'كلمة المرور',
