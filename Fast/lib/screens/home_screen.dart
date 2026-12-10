@@ -28,6 +28,7 @@ import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
 import '../utils/order_text_utils.dart';
+import '../widgets/otp_confirm_dialog.dart';
 
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
   final cleanId = (rawOrderId ?? '').toString().trim();
@@ -254,6 +255,31 @@ class _HomeScreenState extends State<HomeScreen>
     return RegExp(r'^(77|78|73|71|70)\d{7}$').hasMatch(normalized);
   }
 
+  DateTime? _lastStaffCheckAt;
+  bool _staffCheckInFlight = false;
+
+  /// مطابقة رقمين بعد تنظيفهما من أي بادئة أو مسافات أو رموز.
+  bool _samePhoneDigits(dynamic a, String normalizedOther) {
+    final left = _normalizeYemenDigits((a ?? '').toString());
+    return left.isNotEmpty && left == normalizedOther;
+  }
+
+  /// يعيد الفحص من الصفحة الشخصية بعد 30 ثانية على الأقل من الفحص السابق،
+  /// حتى يظهر زر المندوب فور إضافة رقمه في جدول المندوبين بدون إعادة تثبيت.
+  void _scheduleStaffRecheck(AppState appState) {
+    if (_detectedStaffRole != null || _staffCheckInFlight) return;
+    final last = _lastStaffCheckAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastCheckedStaffPhone = '';
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_checkStaffRoleForPhone(appState));
+    });
+  }
+
   /// التحقق مما إذا كان رقم الحساب الحالي مسجلاً كمشرف أو مندوب
   Future<void> _checkStaffRoleForPhone(AppState appState) async {
     final rawPhone = (appState.userProfile?['phone'] ?? '').toString().trim();
@@ -268,10 +294,11 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
+    if (_staffCheckInFlight) return;
     if (normPhone == _lastCheckedStaffPhone) return;
-    _lastCheckedStaffPhone = normPhone;
 
     if (appState.isAdminLoggedIn) {
+      _lastCheckedStaffPhone = normPhone;
       if (mounted) {
         setState(() {
           _detectedStaffRole = 'admin';
@@ -282,6 +309,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     if (appState.currentCourier != null) {
+      _lastCheckedStaffPhone = normPhone;
       if (mounted) {
         setState(() {
           _detectedStaffRole = 'courier';
@@ -292,68 +320,94 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    final plusPhone = '+967$normPhone';
-    final zeroPhone = '0$normPhone';
-    final intlPhone = '967$normPhone';
+    _staffCheckInFlight = true;
+    _lastStaffCheckAt = DateTime.now();
+    // لا نخزّن الرقم كـ "تم فحصه" إلا بعد نجاح الاستعلامات، حتى لا يُحفظ
+    // فشل الشبكة أو الصلاحيات كأنه نتيجة نهائية.
+    bool hadQueryError = false;
 
-    // 1. فحص جدول المشرفين / الإداريين في Supabase
-    for (final tableName in ['admins', 'staff', 'users', 'profiles']) {
+    try {
+      final plusPhone = '+967$normPhone';
+      final zeroPhone = '0$normPhone';
+      final intlPhone = '967$normPhone';
+
+      // 1. فحص جدول المشرفين / الإداريين في Supabase
+      for (final tableName in ['admins', 'users']) {
+        try {
+          final rows = await Supabase.instance.client
+              .from(tableName)
+              .select()
+              .or('phone.eq.$normPhone,phone.eq.$plusPhone,phone.eq.$zeroPhone,phone.eq.$intlPhone')
+              .limit(3);
+          if (rows.isNotEmpty) {
+            final isAdminRow = rows.any((r) {
+              if (tableName == 'admins') return true;
+              final role =
+                  (r['role'] ?? r['user_role'] ?? r['type'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+              return role == 'admin' ||
+                  role == 'supervisor' ||
+                  role == 'مشرف' ||
+                  r['is_admin'] == true;
+            });
+            if (isAdminRow) {
+              _lastCheckedStaffPhone = normPhone;
+              if (mounted) {
+                setState(() {
+                  _detectedStaffRole = 'admin';
+                  _detectedCourierRecord = null;
+                });
+              }
+              return;
+            }
+          }
+        } catch (_) {
+          hadQueryError = true;
+        }
+      }
+
+      // 2. فحص جدول المندوبين: نبحث بجزء من الرقم ثم نطابق الأرقام المنظّفة
+      // محلياً، فيعمل حتى لو كان الرقم محفوظاً بمسافات أو برمز الدولة.
       try {
         final rows = await Supabase.instance.client
-            .from(tableName)
+            .from('couriers')
             .select()
-            .or('phone.eq.$normPhone,phone.eq.$plusPhone,phone.eq.$zeroPhone,phone.eq.$intlPhone')
-            .limit(3);
-        if (rows is List && rows.isNotEmpty) {
-          final isAdminRow = rows.any((r) {
-            if (r is! Map) return false;
-            if (tableName == 'admins') return true;
-            final role =
-                (r['role'] ?? r['user_role'] ?? r['type'] ?? '')
-                    .toString()
-                    .toLowerCase()
-                    .trim();
-            return role == 'admin' ||
-                role == 'supervisor' ||
-                role == 'مشرف' ||
-                r['is_admin'] == true;
-          });
-          if (isAdminRow) {
-            if (mounted) {
-              setState(() {
-                _detectedStaffRole = 'admin';
-                _detectedCourierRecord = null;
-              });
-            }
-            return;
+            .ilike('phone', '%$normPhone%')
+            .limit(10);
+        Map<String, dynamic>? matched;
+        for (final r in rows) {
+          if (_samePhoneDigits(r['phone'], normPhone)) {
+            matched = Map<String, dynamic>.from(r);
+            break;
           }
         }
-      } catch (_) {}
-    }
-
-    // 2. فحص جدول المندوبين في Supabase
-    try {
-      final courierRow = await Supabase.instance.client
-          .from('couriers')
-          .select()
-          .or('phone.eq.$normPhone,phone.eq.$plusPhone,phone.eq.$zeroPhone,phone.eq.$intlPhone')
-          .maybeSingle();
-      if (courierRow != null) {
-        if (mounted) {
-          setState(() {
-            _detectedStaffRole = 'courier';
-            _detectedCourierRecord = Map<String, dynamic>.from(courierRow);
-          });
+        if (matched != null) {
+          _lastCheckedStaffPhone = normPhone;
+          if (mounted) {
+            setState(() {
+              _detectedStaffRole = 'courier';
+              _detectedCourierRecord = matched;
+            });
+          }
+          return;
         }
-        return;
+      } catch (_) {
+        hadQueryError = true;
       }
-    } catch (_) {}
 
-    if (mounted) {
-      setState(() {
-        _detectedStaffRole = null;
-        _detectedCourierRecord = null;
-      });
+      if (!hadQueryError) {
+        _lastCheckedStaffPhone = normPhone;
+      }
+      if (mounted && (_detectedStaffRole != null || _detectedCourierRecord != null)) {
+        setState(() {
+          _detectedStaffRole = null;
+          _detectedCourierRecord = null;
+        });
+      }
+    } finally {
+      _staffCheckInFlight = false;
     }
   }
 
@@ -622,6 +676,27 @@ class _HomeScreenState extends State<HomeScreen>
         final resolvedText = newAddr.isNotEmpty
             ? newAddr
             : 'موقع محدد على الخريطة (${newLatLng!.latitude.toStringAsFixed(6)}, ${newLatLng.longitude.toStringAsFixed(6)})';
+
+        // لا يُحفظ العنوان إلا بعد تأكيد رقم الهاتف برمز OTP.
+        if (!context.mounted) return;
+        final ownerPhone = (appState.userProfile?['phone'] ?? '').toString();
+        final otpOk = await confirmPhoneWithOtp(
+          context,
+          appState,
+          ownerPhone,
+          title: 'تأكيد حفظ العنوان 🔐',
+          message:
+              'لحماية حسابك، تم إرسال رمز التحقق إلى الرقم $ownerPhone. أدخله لتأكيد حفظ العنوان.',
+          confirmLabel: 'تحقق وحفظ',
+        );
+        if (!otpOk) {
+          if (context.mounted) {
+            _showCleanSnackBar(
+                context, 'لم يتم حفظ العنوان لأن رقم الهاتف لم يتم تأكيده.');
+          }
+          return;
+        }
+
         await _saveAndApplyCustomerAddress(
           appState: appState,
           addressText: resolvedText,
@@ -7777,6 +7852,9 @@ class _ProfileTabView extends StatelessWidget {
         context.select<AppState, Map<String, dynamic>?>((s) => s.userProfile);
     final hasUser = userProfile != null;
     final String? staffRole = state._detectedStaffRole;
+    if (hasUser && staffRole == null) {
+      state._scheduleStaffRecheck(appState);
+    }
 
     final String? profileAddress = userProfile?['address']?.toString();
     final String displayProfileAddress = (profileAddress != null &&
@@ -8101,14 +8179,22 @@ class _ProfileTabView extends StatelessWidget {
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             child: SwitchListTile(
-              title: Text('الوضع الليلي للتطبيق',
+              // النص والأيقونة يعكسان المظهر الذي سيتم التحويل إليه عند الضغط.
+              title: Text(
+                  isDark ? 'الوضع النهاري للتطبيق' : 'الوضع الليلي للتطبيق',
                   style: TextStyle(
                       color: textColor,
                       fontWeight: FontWeight.bold,
                       fontSize: 14)),
+              subtitle: Text(
+                  isDark
+                      ? 'المظهر الحالي: داكن'
+                      : 'المظهر الحالي: فاتح',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11.5)),
               value: isDark,
               activeColor: accent,
-              secondary: Icon(Icons.dark_mode, color: accent),
+              secondary: Icon(isDark ? Icons.light_mode : Icons.dark_mode,
+                  color: accent),
               onChanged: (val) {
                 state._toggleDarkModeSafe(appState, val);
                 state.setState(() {});
