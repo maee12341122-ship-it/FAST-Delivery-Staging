@@ -165,7 +165,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                         controller: _usernameController,
                         focusNode: _usernameFocus,
                         textInputAction: TextInputAction.next,
-                        onSubmitted: (_) {
+                        onFieldSubmitted: (_) {
                           FocusScope.of(context).requestFocus(_passwordFocus);
                         },
                         style: const TextStyle(color: Colors.white),
@@ -186,7 +186,7 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
                         focusNode: _passwordFocus,
                         obscureText: _obscurePassword,
                         textInputAction: TextInputAction.done,
-                        onSubmitted: (_) => _login(),
+                        onFieldSubmitted: (_) => _login(),
                         style: const TextStyle(color: Colors.white),
                         decoration: InputDecoration(
                           labelText: 'كلمة المرور',
