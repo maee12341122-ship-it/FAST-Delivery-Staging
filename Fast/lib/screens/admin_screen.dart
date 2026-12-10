@@ -10,6 +10,7 @@ import 'notifications_screen.dart';
 import 'admin/admin_products_screen.dart';
 import 'admin/admin_reports_screen.dart';
 import 'home_screen.dart';
+import '../utils/order_text_utils.dart';
 
 class _AdminOrderLineItem {
   final String name;
@@ -262,13 +263,22 @@ class _AdminScreenState extends State<AdminScreen>
   }
 
   List<_AdminOrderSectionGroup> _parseOrderSections(Map order) {
-    final raw = (order['items_description'] ??
+    final raw = OrderTextUtils.normalizeItemsDescription((order[
+                'items_description'] ??
             order['items_desc'] ??
             order['itemsDesc'] ??
             '')
-        .toString()
-        .trim();
+        .toString());
     if (raw.isEmpty) return const [];
+
+    // اسم المطعم المحفوظ في الطلب يُستخدم عند غياب وسم المطعم داخل الصنف.
+    final String orderStoreName =
+        (order['restaurant_name'] ?? '').toString().trim();
+    final String defaultSectionName = (orderStoreName.isNotEmpty &&
+            orderStoreName != 'طلب خاص' &&
+            orderStoreName != 'المطعم')
+        ? orderStoreName
+        : 'الأصناف المطلوبة';
 
     final String primaryPart = raw.split(' — ').first.trim();
     final List<String> tokens = primaryPart
@@ -282,7 +292,7 @@ class _AdminScreenState extends State<AdminScreen>
     final List<String> sectionOrder = [];
 
     for (var token in tokens) {
-      String sectionName = 'الأصناف المطلوبة';
+      String sectionName = defaultSectionName;
 
       final bracketMatch = RegExp(r'\[([^\]]+)\]').firstMatch(token);
       if (bracketMatch != null) {
