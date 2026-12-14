@@ -28,6 +28,7 @@ import 'customer/custom_delivery_screen.dart';
 import 'admin_screen.dart';
 import 'courier_screen.dart';
 import '../utils/order_text_utils.dart';
+import '../utils/constants.dart';
 import '../widgets/otp_confirm_dialog.dart';
 
 String formatUnifiedOrderCode(dynamic rawOrderId, {bool isAdmin = false}) {
@@ -8458,6 +8459,47 @@ class _ProfileTabView extends StatelessWidget {
                   context, appState, cardBg, textColor),
             ),
           ),
+          // روابط Google Play: سياسة الخصوصية + طلب حذف الحساب (داخل التطبيق)
+          if (AppConstants.privacyPolicyUrl.isNotEmpty)
+            Card(
+              color: cardBg,
+              margin: const EdgeInsets.symmetric(vertical: 6),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              child: ListTile(
+                leading: Icon(Icons.privacy_tip_outlined, color: accent),
+                title: Text('سياسة الخصوصية',
+                    style: TextStyle(
+                        color: textColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14)),
+                trailing: const Icon(Icons.arrow_forward_ios,
+                    color: Colors.grey, size: 16),
+                onTap: () => launchUrl(Uri.parse(AppConstants.privacyPolicyUrl),
+                    mode: LaunchMode.externalApplication),
+              ),
+            ),
+          if (hasUser && AppConstants.accountDeletionUrl.isNotEmpty)
+            Card(
+              color: cardBg,
+              margin: const EdgeInsets.symmetric(vertical: 6),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              child: ListTile(
+                leading: const Icon(Icons.delete_forever_outlined,
+                    color: Colors.redAccent),
+                title: Text('طلب حذف حسابي وبياناتي',
+                    style: TextStyle(
+                        color: textColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14)),
+                trailing: const Icon(Icons.arrow_forward_ios,
+                    color: Colors.grey, size: 16),
+                onTap: () => launchUrl(
+                    Uri.parse(AppConstants.accountDeletionUrl),
+                    mode: LaunchMode.externalApplication),
+              ),
+            ),
           Card(
             color: cardBg,
             margin: const EdgeInsets.symmetric(vertical: 6),
