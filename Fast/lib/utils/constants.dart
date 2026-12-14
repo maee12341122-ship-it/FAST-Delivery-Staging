@@ -11,6 +11,14 @@ class AppConstants {
   // رابط الخادم الأساسي الموحد (يتم تعديله إلى رابط الإنتاج السحابي عند النشر النهائي)
   static const String baseUrl = 'https://your-node-backend-url.com/api';
 
+  // روابط مطلوبة من Google Play (ضع رابط صفحتيك هنا أو مرّرها عند البناء:
+  // --dart-define=PRIVACY_URL=https://... --dart-define=DELETE_ACCOUNT_URL=https://...)
+  // إن تُركت فارغة تختفي الأزرار الخاصة بها من التطبيق.
+  static const String privacyPolicyUrl =
+      String.fromEnvironment('PRIVACY_URL', defaultValue: '');
+  static const String accountDeletionUrl =
+      String.fromEnvironment('DELETE_ACCOUNT_URL', defaultValue: '');
+
   // أوقات الدوام الرسمي
   static const int openingHour = 11; // 11 صباحاً
   static const int closingHour = 22; // 10 مساءً
