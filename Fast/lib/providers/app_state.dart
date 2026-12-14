@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6066,6 +6067,21 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// البحث عن طلب أُنشئ بنفس مفتاح عدم التكرار (يمنع الطلب المكرر عند ضياع الرد).
+  Future<Map<String, dynamic>?> _findOrderByRequestId(String requestId) async {
+    try {
+      final row = await supabase
+          .from('orders')
+          .select()
+          .eq('client_request_id', requestId)
+          .maybeSingle()
+          .timeout(_fastNetworkTimeout);
+      return row == null ? null : Map<String, dynamic>.from(row);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<String> createOrder({
     required String customerName,
     required String phone,
@@ -6304,6 +6320,14 @@ class AppState extends ChangeNotifier {
 
       Map<String, dynamic>? createdOrder;
 
+      // مفتاح عدم التكرار (Idempotency): معرّف فريد لهذه المحاولة يُحفظ مع الطلب.
+      // إن انقطعت الشبكة بعد نجاح الحفظ فعلاً على الخادم، نبحث بهذا المعرّف
+      // ونعيد الطلب نفسه بدل إنشاء طلب مكرر.
+      final String clientRequestId =
+          '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-'
+          '${math.Random.secure().nextInt(0x7fffffff).toRadixString(36)}';
+      bool recoveredExistingOrder = false;
+
       if (_hasConfiguredBackend) {
         try {
           final backendRes = await _postBackend(
@@ -6311,6 +6335,7 @@ class AppState extends ChangeNotifier {
             {
               ...orderPayload,
               ...backendExtras,
+              'client_request_id': clientRequestId,
               'items': normalizedItemsPayload,
               'coupon_code': activeCouponCode,
               'discount_amount': couponDiscountAmount,
@@ -6323,7 +6348,11 @@ class AppState extends ChangeNotifier {
           } else if (backendRes['id'] != null) {
             createdOrder = Map<String, dynamic>.from(backendRes);
           }
-        } catch (_) {}
+        } catch (_) {
+          // قد يكون الخادم حفظ الطلب فعلاً وضاع الرد: نتحقق قبل أي إدراج آخر.
+          createdOrder = await _findOrderByRequestId(clientRequestId);
+          if (createdOrder != null) recoveredExistingOrder = true;
+        }
       }
 
       // الإحداثيات المنظمة (أعمدة pickup_lat/pickup_lng/dropoff_lat/dropoff_lng).
@@ -6331,6 +6360,8 @@ class AppState extends ChangeNotifier {
       // موجودة بعد (لم تُنفَّذ sql/04) نكمل بالمسار القديم دون أي تأثير.
       if (createdOrder == null) {
         final coordColumns = <String, dynamic>{
+          // يتطلب تنفيذ sql/05 (العمود client_request_id)؛ إن لم يوجد يُتجاوز بالمسار الاحتياطي.
+          'client_request_id': clientRequestId,
           if (pickupLat != null) 'pickup_lat': pickupLat,
           if (pickupLng != null) 'pickup_lng': pickupLng,
           if (finalDropoffLat != null) 'dropoff_lat': finalDropoffLat,
@@ -6346,6 +6377,9 @@ class AppState extends ChangeNotifier {
                 .timeout(_fastNetworkTimeout);
           } catch (e) {
             debugPrint('إدراج الطلب بأعمدة الإحداثيات تعذر (غالباً الأعمدة غير مضافة): $e');
+            // إن كان الإدراج نجح لكن الرد ضاع، أو تعارض المفتاح الفريد: نعيد الطلب الموجود.
+            createdOrder = await _findOrderByRequestId(clientRequestId);
+            if (createdOrder != null) recoveredExistingOrder = true;
           }
         }
       }
@@ -6398,10 +6432,22 @@ class AppState extends ChangeNotifier {
               'total_price': safePrice * item.quantity,
             };
           }).toList();
-          await supabase
-              .from('order_items')
-              .insert(orderItemsRows)
-              .timeout(_fastNetworkTimeout);
+          bool alreadyHasItems = false;
+          if (recoveredExistingOrder) {
+            final existingItems = await supabase
+                .from('order_items')
+                .select('id')
+                .eq('order_id', intOrderId)
+                .limit(1)
+                .timeout(_fastNetworkTimeout);
+            alreadyHasItems = (existingItems as List).isNotEmpty;
+          }
+          if (!alreadyHasItems) {
+            await supabase
+                .from('order_items')
+                .insert(orderItemsRows)
+                .timeout(_fastNetworkTimeout);
+          }
         } catch (e) {
           debugPrint('تعذر إدراج تفاصيل order_items: $e');
         }
