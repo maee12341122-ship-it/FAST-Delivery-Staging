@@ -2133,11 +2133,12 @@ class AppState extends ChangeNotifier {
 
   Future<void> fetchTotalVisitorsCount() async {
     try {
-      final response = await supabase
+      // عدّ على الخادم بدل تحميل كل الصفوف (كان يتوقف عند 1000 صف فيُظهر رقماً خاطئاً).
+      final int visitorsTotal = await supabase
           .from('visitor_logs')
-          .select('id')
+          .count(CountOption.exact)
           .timeout(_fastNetworkTimeout);
-      totalVisitorsCount = (response as List).length;
+      totalVisitorsCount = visitorsTotal;
       _safeNotifyListeners();
     } catch (e) {
       debugPrint('خطأ في جلب عدد الزوار: $e');
@@ -2161,12 +2162,22 @@ class AppState extends ChangeNotifier {
   Future<void> fetchAdminFinancialReports() async {
     if (!isAdminLoggedIn) return;
     try {
-      final response = await supabase
-          .from('orders')
-          .select(
-            'status, products_total, total_price, total_amount, delivery_fee, is_settled, created_at',
-          )
-          .timeout(_fastNetworkTimeout);
+      // Supabase يُرجع 1000 صف كحد أقصى في الطلب الواحد؛ كان التقرير يحسب أول
+      // 1000 طلب فقط فتصبح الإيرادات ناقصة بصمت. نجلب على دفعات حتى النهاية.
+      final List<Map<String, dynamic>> response = [];
+      const int reportPageSize = 1000;
+      for (var from = 0; from < 500000; from += reportPageSize) {
+        final page = await supabase
+            .from('orders')
+            .select(
+              'status, products_total, total_price, total_amount, delivery_fee, is_settled, created_at',
+            )
+            .order('id', ascending: true)
+            .range(from, from + reportPageSize - 1)
+            .timeout(_fastNetworkTimeout);
+        response.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < reportPageSize) break;
+      }
 
       var revenue = 0.0;
       var deliveryRevenue = 0.0;
