@@ -1,19 +1,28 @@
 workflows:
   fast-delivery-android:
-    name: FAST Delivery - Production APK Build 🚀
+    name: FAST Delivery - Production AAB Build 🚀
     max_build_duration: 60
     working_directory: Fast
     environment:
-      flutter: 3.19.6
+      flutter: stable
+      groups:
+        - keystore_credentials # اختياري: إذا نقلت بيانات التوقيع إلى متغيرات Codemagic
     cache:
-      cache_paths: []
+      cache_paths:
+        - $HOME/.pub-cache
+        - $HOME/.gradle/caches
     scripts:
       - name: 1. Get Flutter Packages
         script: flutter pub get
-        
-      - name: 2. Build Release APK
-        script: flutter build apk --release --android-skip-build-dependency-validation
-        
+
+      - name: 2. Build Release App Bundle (AAB)
+        script: |
+          flutter build appbundle --release \
+            --build-name=$(ruby -r yaml -e "puts YAML.load_file('pubspec.yaml')['version'].split('+').first") \
+            --build-number=$(ruby -r yaml -e "puts YAML.load_file('pubspec.yaml')['version'].split('+').last") \
+            --android-skip-build-dependency-validation
+
     artifacts:
+      - build/app/outputs/bundle/release/*.aab
       - build/app/outputs/flutter-apk/*.apk
       - flutter_drive.log
