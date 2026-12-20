@@ -1,5 +1,5 @@
-import java.util.Properties
 import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -12,6 +12,8 @@ val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+} else {
+    throw GradleException("Missing android/key.properties file for release signing.")
 }
 
 android {
@@ -42,15 +44,22 @@ android {
     signingConfigs {
         create("release") {
             keyAlias = keystoreProperties.getProperty("keyAlias")
+                ?: throw GradleException("Missing keyAlias in key.properties")
             keyPassword = keystoreProperties.getProperty("keyPassword")
-            storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+                ?: throw GradleException("Missing keyPassword in key.properties")
+            val storeFilePath = keystoreProperties.getProperty("storeFile")
+                ?: throw GradleException("Missing storeFile in key.properties")
+            storeFile = file(storeFilePath)
             storePassword = keystoreProperties.getProperty("storePassword")
+                ?: throw GradleException("Missing storePassword in key.properties")
         }
     }
 
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }
