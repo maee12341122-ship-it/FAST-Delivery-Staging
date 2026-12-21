@@ -1,7 +1,7 @@
 name: fast
 description: FAST Delivery Taiz Flutter application.
 publish_to: 'none'
-version: 1.0.3+3
+version: 1.0.6+6
 
 environment:
   sdk: '>=3.14.0 <4.0.0'
