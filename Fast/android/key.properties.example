@@ -1,0 +1,7 @@
+# Copy this file to android/key.properties and fill it locally.
+# Never commit android/key.properties or any .jks/.keystore file.
+storePassword=
+keyPassword=
+keyAlias=
+# Relative to android/app; for example: ../upload-keystore.jks
+storeFile=
