@@ -1,7 +1,7 @@
 name: fast
 description: FAST Delivery Taiz Flutter application.
 publish_to: 'none'
-version: 1.0.2+2
+version: 1.0.3+3
 
 environment:
   sdk: '>=3.14.0 <4.0.0'
@@ -25,7 +25,6 @@ dependencies:
   permission_handler: ^11.3.1
   connectivity_plus: ^6.1.5
   flutter_local_notifications: 17.2.4
-  flutter_background_service: ^5.0.10
   google_maps_flutter: ^2.10.0
 
   # 🖼️ إضافة مكتبة التخزين المؤقت للصور لتسريع العرض
