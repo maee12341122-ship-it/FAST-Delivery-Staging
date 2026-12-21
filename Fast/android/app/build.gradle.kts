@@ -8,7 +8,6 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-
 val isCiBuild = System.getenv("CI")?.equals("true", ignoreCase = true) == true
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
