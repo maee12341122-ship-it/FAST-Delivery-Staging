@@ -1,0 +1,59 @@
+workflows:
+  fast-delivery-android:
+    name: FAST Delivery - Production AAB Build 🚀
+    max_build_duration: 60
+    working_directory: .
+    environment:
+      flutter: stable
+      android_signing:
+        - fast_delivery_upload # اسم مرجعي يجب إنشاؤه في Code signing identities
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+        - $HOME/.gradle/caches
+    scripts:
+      - name: 1. Get Flutter Packages
+        script: flutter pub get
+
+      - name: 2. Build Release App Bundle (AAB)
+        script: |
+          flutter build appbundle --release \
+            --build-name=$(ruby -r yaml -e "puts YAML.load_file('pubspec.yaml')['version'].split('+').first") \
+            --build-number=$(ruby -r yaml -e "puts YAML.load_file('pubspec.yaml')['version'].split('+').last") \
+            --android-skip-build-dependency-validation
+
+      - name: 3. Verify Google Play Upload Certificate
+        script: |
+          set -eu
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+          EXPECTED_SHA1="48A054B01FDDA3BE8F27906B5C338411E8B97545"
+
+          if [ ! -f "$AAB_PATH" ]; then
+            echo "ERROR: Release AAB was not found at $AAB_PATH"
+            exit 1
+          fi
+
+          ACTUAL_SHA1="$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null \
+            | sed -n 's/^[[:space:]]*SHA1: //p' \
+            | head -n 1 \
+            | tr -d ':[:space:]' \
+            | tr '[:lower:]' '[:upper:]')"
+
+          if [ -z "$ACTUAL_SHA1" ]; then
+            echo "ERROR: Could not read the AAB signing certificate."
+            exit 1
+          fi
+
+          echo "AAB signing SHA-1: $ACTUAL_SHA1"
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: AAB is signed with the wrong upload key."
+            echo "Expected SHA-1: $EXPECTED_SHA1"
+            exit 1
+          fi
+
+          echo "SUCCESS: AAB uses the Google Play upload certificate."
+
+    artifacts:
+      - build/app/outputs/bundle/release/*.aab
+      - build/app/outputs/flutter-apk/*.apk
+      - flutter_drive.log
