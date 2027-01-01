@@ -20,14 +20,53 @@ workflows:
           flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
           flutter test --no-pub --reporter expanded
 
-      - name: 3. Build Debug APK
-        script: flutter build apk --debug
+      - name: 3. Build Debug APK with retries for transient repository throttling
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build apk --debug; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Debug APK build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Debug APK build after ${delay}s."
+            sleep "$delay"
+          done
 
       - name: 4. Build signed Release APK
-        script: flutter build apk --release
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Release APK build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Release APK build after ${delay}s."
+            sleep "$delay"
+          done
 
       - name: 5. Build signed Release AAB
-        script: flutter build appbundle --release
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build appbundle --release; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Release AAB build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Release AAB build after ${delay}s."
+            sleep "$delay"
+          done
 
       - name: 6. Build Flutter Web
         script: flutter build web --release
