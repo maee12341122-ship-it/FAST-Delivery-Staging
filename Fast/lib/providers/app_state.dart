@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import '../services/fcm_push_service.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -17,7 +18,6 @@ import '../models/product_model.dart';
 import '../models/address_model.dart';
 import '../models/delivery_model.dart';
 import '../services/notification_service.dart';
-import '../services/fcm_push_service.dart';
 import '../services/reliable_push_service.dart';
 import '../services/api_service.dart';
 import '../utils/order_text_utils.dart';
@@ -2863,46 +2863,6 @@ class AppState extends ChangeNotifier {
     return phone.isNotEmpty ? phone : 'guest';
   }
 
-  Future<void> _notifyRatedCourierDirectly({
-    required String targetId,
-    required String courierName,
-    required int orderId,
-    required double rating,
-    required String comment,
-  }) async {
-    try {
-      final cleanTarget = targetId.trim().toLowerCase();
-      final cleanName = courierName.trim().toLowerCase();
-      final tokens = <String>{};
-
-      for (final c in couriers) {
-        final cId = (c['id'] ?? '').toString().trim().toLowerCase();
-        final cName = (c['name'] ?? '').toString().trim().toLowerCase();
-        final tok = (c['fcm_token'] ?? '').toString().trim();
-        if (tok.isNotEmpty &&
-            ((cleanTarget.isNotEmpty && cId == cleanTarget) ||
-                (cleanTarget.isNotEmpty && cName == cleanTarget) ||
-                (cleanName.isNotEmpty && cName == cleanName))) {
-          tokens.add(tok);
-        }
-      }
-
-      if (tokens.isNotEmpty) {
-        unawaited(FcmPushService.sendRatingNotificationToCourier(
-          courierTokens: tokens.toList(),
-          courierName:
-              courierName.trim().isNotEmpty ? courierName.trim() : targetId,
-          rating: rating,
-          comment: comment,
-          orderId: orderId,
-          courierId: targetId,
-        ));
-      }
-    } catch (e) {
-      debugPrint('تعذر إرسال إشعار التقييم المباشر للمندوب: $e');
-    }
-  }
-
   Future<void> submitCourierRating({
     required String orderId,
     required String courierName,
@@ -2964,29 +2924,6 @@ class AppState extends ChangeNotifier {
       ratedCourierOrderStars[intOrderId] = rating.round().clamp(1, 5);
       await fetchCourierAverages();
       _safeNotifyListeners();
-
-      final starsCount = rating.round().clamp(1, 5);
-      final starsText = '${rating.toStringAsFixed(1)} ⭐';
-      final reviewSnippet =
-          cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
-
-      unawaited(_notifyRatedCourierDirectly(
-        targetId: targetId,
-        courierName: courierName,
-        orderId: intOrderId,
-        rating: rating,
-        comment: cleanReview,
-      ));
-
-      unawaited(_dispatchUnifiedPushEvent(
-        recipientType: 'courier',
-        recipientId: targetId,
-        title: 'تقييم جديد ⭐',
-        body:
-            'قيّم العميل تجربته معك بـ ($starsCount) نجوم ($starsText) على الطلب #$intOrderId$reviewSnippet.',
-        eventType: 'courier_rating',
-        orderId: intOrderId,
-      ));
     } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -3299,7 +3236,6 @@ class AppState extends ChangeNotifier {
     required String eventType,
     dynamic orderId,
     String? chatId,
-    Map<String, String>? extraData,
   }) async {
     final cleanRole = recipientType.trim().toLowerCase();
     final rawRecipientId = recipientId.trim();
@@ -3335,64 +3271,6 @@ class AppState extends ChangeNotifier {
     if (_isRecentDispatch(dispatchKey)) {
       return;
     }
-
-    final dataPayload = <String, String>{
-      'title': cleanTitle,
-      'body': cleanBody,
-      'event_type': cleanEvent,
-      'type': cleanEvent,
-      'target_role': cleanRole,
-      'recipient_role': cleanRole,
-      'recipient_type': cleanRole,
-      'recipient_id': canonicalRecipientId,
-      if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
-      if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
-      if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-      if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-      if (extraData != null) ...extraData,
-    };
-
-    try {
-      await supabase
-          .from('notifications')
-          .insert({
-            'recipient_role': cleanRole,
-            'recipient_id': canonicalRecipientId,
-            'title': cleanTitle,
-            'body': cleanBody,
-            if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-            if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-            'event_type': cleanEvent,
-            'dedupe_key': dispatchKey,
-            'additional_data': dataPayload,
-            'is_read': false,
-          })
-          .timeout(_fastNetworkTimeout);
-    } catch (e) {
-      debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
-    }
-
-    unawaited(() async {
-      try {
-        await supabase.functions.invoke(
-          'send-push-notification',
-          body: {
-            'target_role': cleanRole,
-            'recipient_role': cleanRole,
-            'recipient_type': cleanRole,
-            'recipient_id': canonicalRecipientId,
-            if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
-            if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
-            'title': cleanTitle,
-            'body': cleanBody,
-            'event_type': cleanEvent,
-            if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-            if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-            'data': dataPayload,
-          },
-        ).timeout(const Duration(seconds: 15));
-      } catch (_) {}
-    }());
 
     if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
@@ -7733,29 +7611,8 @@ class AppState extends ChangeNotifier {
       showSystemLocal: showSystemLocal,
     );
 
-    if (persistToDb && isConnectedToInternet) {
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-      if (recipientId.isNotEmpty) {
-        unawaited(() async {
-          try {
-            await supabase
-                .from('notifications')
-                .insert({
-                  'recipient_role': role,
-                  'recipient_id': recipientId,
-                  'title': title,
-                  'body': body,
-                  if (orderId != null && orderId.isNotEmpty)
-                    'order_id': orderId,
-                  'event_type': type,
-                  'is_read': false,
-                })
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {}
-        }());
-      }
-    }
+    // Kept for call-site compatibility. Database notification records are
+    // created only by trusted backend services and database triggers.
   }
 
   bool _doesNotificationRowBelongToCurrentUser(Map<String, dynamic> row) {
@@ -7793,6 +7650,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchNotificationsFromSupabase() async {
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
@@ -7875,6 +7733,8 @@ class AppState extends ChangeNotifier {
         _notificationsChannel = null;
       }
 
+      if (supabase.auth.currentUser == null) return;
+
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
       if (role != 'admin' && recipientId.isEmpty) {
@@ -7926,6 +7786,7 @@ class AppState extends ChangeNotifier {
       _safeNotifyListeners();
     }
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final intId = int.tryParse(notificationId);
       if (intId != null) {
@@ -7951,6 +7812,7 @@ class AppState extends ChangeNotifier {
     unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
@@ -7978,6 +7840,7 @@ class AppState extends ChangeNotifier {
     unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
