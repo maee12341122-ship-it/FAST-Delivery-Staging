@@ -521,7 +521,7 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen>
                                             ? Icons.edit
                                             : Icons.local_shipping,
                                       ),
-                                      child: Text(
+                                      label: Text(
                                         isAlreadyPriced
                                             ? 'تعديل رسوم التوصيل والمندوب 🔄'
                                             : hasUnpricedItems

@@ -9,7 +9,7 @@ import '../utils/constants.dart';
 import '../utils/validators.dart';
 import 'location_picker_screen.dart';
 import 'register_screen.dart';
-import 'addresses_screen.dart'; // 👈 شاشة العناوين المستقلة
+import 'customer/addresses_screen.dart'; // شاشة إدارة العناوين
 
 class ProfileScreen extends StatelessWidget {
   final VoidCallback? onOpenDrawer;
@@ -231,7 +231,7 @@ class ProfileScreen extends StatelessWidget {
                         ),
                       ) ?? false;
                       if (confirm && context.mounted) {
-                        state.clearUser();
+                        await state.logoutUser();
                         Navigator.of(context).pushAndRemoveUntil(
                           MaterialPageRoute(builder: (_) => const RegisterScreen()),
                           (route) => false,
@@ -387,7 +387,7 @@ class ProfileScreen extends StatelessWidget {
       ),
     ) ?? false;
     if (saved && context.mounted) {
-      context.read<AppState>().addOrUpdateAddress(AddressModel(
+      await context.read<AppState>().addUserAddress(AddressModel(
         id: DateTime.now().microsecondsSinceEpoch.toString(),
         title: 'عنوان ${DateTime.now().hour}:${DateTime.now().minute}',
         area: areaController.text.trim(),
