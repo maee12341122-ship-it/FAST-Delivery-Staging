@@ -7745,12 +7745,20 @@ class AppState extends ChangeNotifier {
             .timeout(_fastNetworkTimeout);
       } else {
         final cleanPhone = _normalizePhone(recipientId);
-        if (cleanPhone.isEmpty) return;
+        final rawPhone = (userProfile?['phone'] ?? '').toString().trim();
+        if (cleanPhone.isEmpty && rawPhone.isEmpty) return;
+        final filterParts = <String>{
+          if (rawPhone.isNotEmpty) 'recipient_id.eq.$rawPhone',
+          if (cleanPhone.isNotEmpty) 'recipient_id.eq.$cleanPhone',
+          if (cleanPhone.isNotEmpty) 'recipient_id.eq.+967$cleanPhone',
+          if (cleanPhone.isNotEmpty) 'recipient_id.eq.0$cleanPhone',
+          if (cleanPhone.isNotEmpty) 'recipient_id.eq.967$cleanPhone',
+        };
         response = await supabase
             .from('notifications')
             .select()
             .eq('recipient_role', 'customer')
-            .or('recipient_id.eq.$cleanPhone,recipient_id.eq.+967$cleanPhone,recipient_id.eq.0$cleanPhone')
+            .or(filterParts.join(','))
             .order('created_at', ascending: false)
             .limit(80)
             .timeout(_fastNetworkTimeout);

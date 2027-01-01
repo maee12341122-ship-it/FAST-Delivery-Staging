@@ -13,6 +13,8 @@ import 'screens/order_tracking_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/courier_screen.dart';
 import 'screens/admin_screen.dart';
+import 'screens/admin_login_screen.dart';
+import 'widgets/app_maintenance_gate.dart';
 import 'screens/notifications_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -470,6 +472,17 @@ class _FastAppState extends State<FastApp> with WidgetsBindingObserver {
           title: 'Fast',
           debugShowCheckedModeBanner: false,
           navigatorKey: navigatorKey,
+          builder: (context, child) => AppMaintenanceGate(
+            appState: widget.appState,
+            child: child ?? const SizedBox.shrink(),
+            onAdminLogin: () async {
+              await navigatorKey.currentState?.push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => const AdminLoginScreen(),
+                ),
+              );
+            },
+          ),
           themeMode: isDarkMode ? ThemeMode.dark : ThemeMode.light,
           theme: ThemeData(
             brightness: Brightness.light,
