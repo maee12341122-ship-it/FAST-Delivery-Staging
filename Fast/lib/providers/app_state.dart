@@ -3236,7 +3236,6 @@ class AppState extends ChangeNotifier {
     required String eventType,
     dynamic orderId,
     String? chatId,
-    Map<String, String>? extraData,
   }) async {
     final cleanRole = recipientType.trim().toLowerCase();
     final rawRecipientId = recipientId.trim();
@@ -3272,22 +3271,6 @@ class AppState extends ChangeNotifier {
     if (_isRecentDispatch(dispatchKey)) {
       return;
     }
-
-    final dataPayload = <String, String>{
-      'title': cleanTitle,
-      'body': cleanBody,
-      'event_type': cleanEvent,
-      'type': cleanEvent,
-      'target_role': cleanRole,
-      'recipient_role': cleanRole,
-      'recipient_type': cleanRole,
-      'recipient_id': canonicalRecipientId,
-      if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
-      if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
-      if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-      if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-      if (extraData != null) ...extraData,
-    };
 
     if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
@@ -7744,12 +7727,13 @@ class AppState extends ChangeNotifier {
   }
 
   void listenToNotificationsRealtime() {
-    if (supabase.auth.currentUser == null) return;
     try {
       if (_notificationsChannel != null) {
         unawaited(supabase.removeChannel(_notificationsChannel!));
         _notificationsChannel = null;
       }
+
+      if (supabase.auth.currentUser == null) return;
 
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
