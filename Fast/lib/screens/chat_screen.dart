@@ -8,7 +8,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
-import '../services/fcm_push_service.dart';
 import '../services/notification_service.dart';
 import 'order_tracking_screen.dart';
 
@@ -218,248 +217,6 @@ class _ChatScreenState extends State<ChatScreen> {
             statePhone ??
             'customer')
         .trim();
-  }
-
-  String _buildNotificationPreview(String rawPayload) {
-    final body = _stripReplyHeader(rawPayload).trim();
-    if (body.startsWith(_imgDataPrefix) || body.startsWith(_imgPrefix)) {
-      return '📷 أرسل صورة جديدة في محادثة الطلب';
-    }
-    if (body.startsWith(_locPrefix)) {
-      return '📍 شارك موقعه الحالي في محادثة الطلب';
-    }
-    return body.length > 90 ? '${body.substring(0, 90)}...' : body;
-  }
-
-  Future<void> _dispatchChatNotificationsToParticipants({
-    required String rawMessagePayload,
-    String? messageId,
-  }) async {
-    final senderRole = _normalizeRole(widget.userRole);
-    final senderLabel = _getSenderDisplayName(senderRole);
-    final preview = _buildNotificationPreview(rawMessagePayload);
-    final customerTitle =
-        'رسالة جديدة من $senderLabel • طلب ${_formatOrderCodeForRole('customer')}';
-    final privilegedTitle =
-        'رسالة جديدة من $senderLabel • طلب ${_formatOrderCodeForRole('admin')}';
-    final client = Supabase.instance.client;
-
-    try {
-      final orderRow = await client
-          .from('orders')
-          .select('id, phone, customer_name, courier_id, assigned_courier, driver_name')
-          .eq('id', _parsedOrderId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 12));
-
-      final customerPhoneRaw = (orderRow?['phone'] ?? '').toString().trim();
-      final customerNormPhone = _normalizePhoneDigits(customerPhoneRaw);
-      final courierIdRaw = (orderRow?['courier_id'] ?? '').toString().trim();
-      final assignedCourierRaw =
-          (orderRow?['assigned_courier'] ?? orderRow?['driver_name'] ?? '')
-              .toString()
-              .trim();
-
-      final uniqueSuffix =
-          messageId ?? DateTime.now().millisecondsSinceEpoch.toString();
-
-      // 1. إشعار العميل (إذا لم يكن هو المرسل)
-      if (senderRole != 'customer' && customerNormPhone.isNotEmpty) {
-        final dedupeKey = 'chat_${_cleanOrderId}_customer_$uniqueSuffix';
-        try {
-          await client.from('notifications').insert({
-            'recipient_role': 'customer',
-            'recipient_id': customerNormPhone,
-            'title': customerTitle,
-            'body': preview,
-            'order_id': _cleanOrderId,
-            'chat_id': _cleanOrderId,
-            'event_type': 'chat_message',
-            'dedupe_key': dedupeKey,
-            'additional_data': {
-              'type': 'chat_message',
-              'event_type': 'chat_message',
-              'order_id': _cleanOrderId,
-              'chat_id': _cleanOrderId,
-              'target_chat': _effectiveTargetChat,
-              'sender_role': senderRole,
-              'recipient_role': 'customer',
-              'recipient_id': customerNormPhone,
-            },
-          });
-        } catch (_) {}
-
-        try {
-          final phoneCandidates = <String>{
-            customerPhoneRaw,
-            customerNormPhone,
-            '+967$customerNormPhone',
-            '967$customerNormPhone',
-            '0$customerNormPhone',
-          }.where((e) => e.isNotEmpty).toList();
-          final orFilter = phoneCandidates.map((p) => 'phone.eq.$p').join(',');
-          final customers = await client
-              .from('customers')
-              .select('fcm_token')
-              .or(orFilter)
-              .timeout(const Duration(seconds: 10));
-          final tokens = customers
-              .map((r) => (r['fcm_token'] ?? '').toString().trim())
-              .where((t) => t.isNotEmpty)
-              .toList();
-          if (tokens.isNotEmpty) {
-            await FcmPushService.sendPushToTokens(
-              tokens: tokens,
-              title: customerTitle,
-              body: preview,
-              eventType: 'chat_message',
-              data: {
-                'type': 'chat_message',
-                'event_type': 'chat_message',
-                'order_id': _cleanOrderId,
-                'chat_id': _cleanOrderId,
-                'target_chat': _effectiveTargetChat,
-                'sender_role': senderRole,
-                'recipient_role': 'customer',
-                'recipient_id': customerNormPhone,
-              },
-            );
-          }
-        } catch (_) {}
-      }
-
-      // 2. إشعار المندوب المعين (إذا لم يكن هو المرسل)
-      if (senderRole != 'courier' &&
-          (courierIdRaw.isNotEmpty ||
-              (assignedCourierRaw.isNotEmpty &&
-                  assignedCourierRaw != 'لم يتم التعيين'))) {
-        final targetCourierRecipient =
-            courierIdRaw.isNotEmpty ? courierIdRaw : assignedCourierRaw;
-        final dedupeKey = 'chat_${_cleanOrderId}_courier_$uniqueSuffix';
-        try {
-          await client.from('notifications').insert({
-            'recipient_role': 'courier',
-            'recipient_id': targetCourierRecipient,
-            'title': privilegedTitle,
-            'body': preview,
-            'order_id': _cleanOrderId,
-            'chat_id': _cleanOrderId,
-            'event_type': 'chat_message',
-            'dedupe_key': dedupeKey,
-            'additional_data': {
-              'type': 'chat_message',
-              'event_type': 'chat_message',
-              'order_id': _cleanOrderId,
-              'chat_id': _cleanOrderId,
-              'target_chat': _effectiveTargetChat,
-              'sender_role': senderRole,
-              'recipient_role': 'courier',
-              'recipient_id': targetCourierRecipient,
-            },
-          });
-        } catch (_) {}
-
-        try {
-          final filters = <String>[];
-          if (courierIdRaw.isNotEmpty) {
-            filters.add('id.eq.$courierIdRaw');
-            filters.add('delivery_man_id.eq.$courierIdRaw');
-          }
-          if (assignedCourierRaw.isNotEmpty &&
-              assignedCourierRaw != 'لم يتم التعيين') {
-            filters.add('name.eq.$assignedCourierRaw');
-            filters.add('username.eq.$assignedCourierRaw');
-          }
-          if (filters.isNotEmpty) {
-            final couriers = await client
-                .from('couriers')
-                .select('fcm_token')
-                .or(filters.join(','))
-                .timeout(const Duration(seconds: 10));
-            final tokens = couriers
-                .map((r) => (r['fcm_token'] ?? '').toString().trim())
-                .where((t) => t.isNotEmpty)
-                .toList();
-            if (tokens.isNotEmpty) {
-              await FcmPushService.sendPushToTokens(
-                tokens: tokens,
-                title: privilegedTitle,
-                body: preview,
-                eventType: 'chat_message',
-                data: {
-                  'type': 'chat_message',
-                  'event_type': 'chat_message',
-                  'order_id': _cleanOrderId,
-                  'chat_id': _cleanOrderId,
-                  'target_chat': _effectiveTargetChat,
-                  'sender_role': senderRole,
-                  'recipient_role': 'courier',
-                  'recipient_id': targetCourierRecipient,
-                },
-              );
-            }
-          }
-        } catch (_) {}
-      }
-
-      // 3. إشعار المشرفين (إذا لم يكن المشرف هو المرسل)
-      if (senderRole != 'admin') {
-        final dedupeKey = 'chat_${_cleanOrderId}_admin_$uniqueSuffix';
-        try {
-          await client.from('notifications').insert({
-            'recipient_role': 'admin',
-            'recipient_id': 'all',
-            'title': privilegedTitle,
-            'body': preview,
-            'order_id': _cleanOrderId,
-            'chat_id': _cleanOrderId,
-            'event_type': 'chat_message',
-            'dedupe_key': dedupeKey,
-            'additional_data': {
-              'type': 'chat_message',
-              'event_type': 'chat_message',
-              'order_id': _cleanOrderId,
-              'chat_id': _cleanOrderId,
-              'target_chat': _effectiveTargetChat,
-              'sender_role': senderRole,
-              'recipient_role': 'admin',
-              'recipient_id': 'all',
-            },
-          });
-        } catch (_) {}
-
-        try {
-          final admins = await client
-              .from('admins')
-              .select('fcm_token')
-              .timeout(const Duration(seconds: 10));
-          final tokens = admins
-              .map((r) => (r['fcm_token'] ?? '').toString().trim())
-              .where((t) => t.isNotEmpty)
-              .toList();
-          if (tokens.isNotEmpty) {
-            await FcmPushService.sendPushToTokens(
-              tokens: tokens,
-              title: privilegedTitle,
-              body: preview,
-              eventType: 'chat_message',
-              data: {
-                'type': 'chat_message',
-                'event_type': 'chat_message',
-                'order_id': _cleanOrderId,
-                'chat_id': _cleanOrderId,
-                'target_chat': _effectiveTargetChat,
-                'sender_role': senderRole,
-                'recipient_role': 'admin',
-                'recipient_id': 'all',
-              },
-            );
-          }
-        } catch (_) {}
-      }
-    } catch (e) {
-      debugPrint('Chat notification dispatch error: $e');
-    }
   }
 
   Future<void> _markIncomingMessagesAsRead() async {
@@ -1064,11 +821,7 @@ class _ChatScreenState extends State<ChatScreen> {
           finalPayload: text,
         );
       }
-      unawaited(
-        _dispatchChatNotificationsToParticipants(
-          rawMessagePayload: text,
-        ),
-      );
+      
       if (mounted) {
         unawaited(_fetchMessagesHttp(showLoader: false));
       }
@@ -1369,12 +1122,7 @@ class _ChatScreenState extends State<ChatScreen> {
         mediaRef: mediaRef,
       );
 
-      unawaited(
-        _dispatchChatNotificationsToParticipants(
-          rawMessagePayload: finalPayload,
-          messageId: tempId,
-        ),
-      );
+      
 
       if (!mounted) return;
       unawaited(_fetchMessagesHttp(showLoader: false));
@@ -1503,12 +1251,7 @@ class _ChatScreenState extends State<ChatScreen> {
         finalPayload: finalPayload,
       );
 
-      unawaited(
-        _dispatchChatNotificationsToParticipants(
-          rawMessagePayload: finalPayload,
-          messageId: tempId,
-        ),
-      );
+      
 
       if (!mounted) return;
       _msgFocus.requestFocus();
