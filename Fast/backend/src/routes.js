@@ -392,8 +392,6 @@ async function sendFcmPushNotification({
     if (lastSentAt && now - lastSentAt < 5000) {
       return { sent: true, deduplicated: true };
     }
-    recentPushDedupe.set(dedupeBase, now);
-
     const unifiedData = stringifyPushData({
       ...(dataPayload || {}),
       title: cleanTitle,
@@ -427,6 +425,8 @@ async function sendFcmPushNotification({
 
       if (notificationError) throw notificationError;
 
+      // Store the dedupe marker only after the database accepted the notification.
+      recentPushDedupe.set(dedupeBase, now);
       // The notifications INSERT trigger is the single push dispatcher.
       return { sent: true, queued: true, dispatchedByTrigger: true };
     }
@@ -494,6 +494,7 @@ async function sendFcmPushNotification({
       };
     }
 
+    recentPushDedupe.set(dedupeBase, now);
     return { sent: true, result: data };
   } catch (err) {
     console.error('FCM notification error:', err);
