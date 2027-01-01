@@ -5710,6 +5710,7 @@ class AppState extends ChangeNotifier {
           type: 'admin_new_order',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (status == 'approvedByCustomer' ||
           status == 'waitingCourierApproval' ||
@@ -5724,6 +5725,7 @@ class AppState extends ChangeNotifier {
           type: 'approved_by_customer',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (status == 'rejectedByCourier' || status == 'rejected') {
         if (_isRecentOrderEventNotified('admin', orderId, 'rejected')) return;
@@ -5733,6 +5735,7 @@ class AppState extends ChangeNotifier {
           type: 'courier_rejected',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (status == 'delivered') {
         if (_isRecentOrderEventNotified('admin', orderId, 'delivered')) return;
@@ -5742,6 +5745,7 @@ class AppState extends ChangeNotifier {
           type: 'order_delivered',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
         if (_isRecentOrderEventNotified('admin', orderId, 'cancelled')) return;
@@ -5751,6 +5755,7 @@ class AppState extends ChangeNotifier {
           type: 'order_cancelled',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       }
       return;
@@ -5784,6 +5789,7 @@ class AppState extends ChangeNotifier {
           type: 'courier_assigned',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (isAssignedToMe && status == 'finalPricingApproved') {
         if (_isRecentOrderEventNotified(
@@ -5796,6 +5802,7 @@ class AppState extends ChangeNotifier {
           type: 'approved_by_customer',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       } else if (isAssignedToMe &&
           (status == 'cancelled' || status == 'cancelledByCustomer')) {
@@ -5806,6 +5813,7 @@ class AppState extends ChangeNotifier {
           type: 'order_cancelled',
           orderId: orderId,
           persistToDb: false,
+          showSystemLocal: false,
         );
       }
       return;
@@ -5824,6 +5832,7 @@ class AppState extends ChangeNotifier {
         type: 'pricing_sent',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'finalPricingSentToCustomer' ||
         status == 'final_pricing_sent_to_customer') {
@@ -5837,6 +5846,7 @@ class AppState extends ChangeNotifier {
         type: 'final_pricing_sent',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'acceptedByCourier' ||
         status == 'accepted' ||
@@ -5852,6 +5862,7 @@ class AppState extends ChangeNotifier {
         type: 'courier_assigned',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'onTheWay' || status == 'on_the_way') {
       if (_isRecentOrderEventNotified('customer', orderId, 'on_the_way')) return;
@@ -5861,6 +5872,7 @@ class AppState extends ChangeNotifier {
         type: 'on_the_way',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'arrivedToCustomer' || status == 'arrived') {
       if (_isRecentOrderEventNotified('customer', orderId, 'arrived')) return;
@@ -5870,6 +5882,7 @@ class AppState extends ChangeNotifier {
         type: 'arrived',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'delivered') {
       if (_isRecentOrderEventNotified('customer', orderId, 'delivered')) return;
@@ -5879,6 +5892,7 @@ class AppState extends ChangeNotifier {
         type: 'delivered',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
       if (_isRecentOrderEventNotified('customer', orderId, 'cancelled')) return;
@@ -5888,6 +5902,7 @@ class AppState extends ChangeNotifier {
         type: 'cancelled',
         orderId: orderId,
         persistToDb: false,
+          showSystemLocal: false,
       );
     }
   }
