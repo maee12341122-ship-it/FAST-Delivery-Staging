@@ -20,6 +20,7 @@ class _AdminControlCenterScreenState extends State<AdminControlCenterScreen> {
   final _noticeBodyController = TextEditingController();
 
   AppRuntimeControl? _control;
+  List<Map<String, dynamic>> _broadcastHistory = <Map<String, dynamic>>[];
   DateTime _startAt = _adenNow().add(const Duration(minutes: 20));
   DateTime _endAt = _adenNow().add(const Duration(hours: 2));
   String _audience = 'all';
@@ -69,10 +70,16 @@ class _AdminControlCenterScreenState extends State<AdminControlCenterScreen> {
 
   Future<void> _loadControl() async {
     try {
-      final result = await AppControlService.fetch();
+      final results = await Future.wait<dynamic>([
+        AppControlService.fetch(),
+        AppControlService.fetchBroadcastHistory(),
+      ]);
+      final result = results[0] as AppRuntimeControl;
+      final history = results[1] as List<Map<String, dynamic>>;
       if (!mounted) return;
       setState(() {
         _control = result;
+        _broadcastHistory = history;
         if (result.maintenanceMessage.trim().isNotEmpty) {
           _maintenanceMessageController.text = result.maintenanceMessage;
         }
@@ -278,7 +285,10 @@ class _AdminControlCenterScreenState extends State<AdminControlCenterScreen> {
         body: body,
       );
       if (!mounted) return;
-      _showMessage('تم تسجيل الإشعار لـ $count مستلماً وبدأ إرساله عبر FCM.');
+      final history = await AppControlService.fetchBroadcastHistory();
+      if (!mounted) return;
+      setState(() => _broadcastHistory = history);
+      _showMessage('تم إنشاء الإشعار لـ $count مستلماً وإدخاله في مسار FCM.');
       _noticeTitleController.clear();
       _noticeBodyController.clear();
     } catch (error) {
@@ -580,6 +590,94 @@ class _AdminControlCenterScreenState extends State<AdminControlCenterScreen> {
                         ),
                       ],
                     ),
+                  ),
+                  _sectionCard(
+                    icon: Icons.history,
+                    title: 'سجل الإشعارات المرسلة',
+                    subtitle:
+                        'آخر الإشعارات العامة التي أنشأتها لوحة المشرف وعدد سجلات المستلمين.',
+                    child: _broadcastHistory.isEmpty
+                        ? const Text(
+                            'لا توجد إشعارات عامة سابقة.',
+                            style: TextStyle(color: Colors.white54),
+                          )
+                        : Column(
+                            children: _broadcastHistory.map((item) {
+                              final audience = (item['audience'] ?? 'all').toString();
+                              final count = (item['recipient_count'] ?? 0).toString();
+                              final createdRaw = item['created_at']?.toString() ?? '';
+                              final created = DateTime.tryParse(createdRaw);
+                              var adenLabel = 'وقت غير معروف';
+                              if (created != null) {
+                                final aden = created.toUtc().add(
+                                  const Duration(hours: 3),
+                                );
+                                final day = aden.day.toString().padLeft(2, '0');
+                                final month = aden.month.toString().padLeft(2, '0');
+                                final hour = aden.hour.toString().padLeft(2, '0');
+                                final minute = aden.minute.toString().padLeft(2, '0');
+                                adenLabel = '$day/$month/' +
+                                    aden.year.toString() + ' $hour:$minute';
+                              }
+                              final audienceLabel = switch (audience) {
+                                'customers' => 'العملاء',
+                                'couriers' => 'المندوبون',
+                                'admins' => 'المشرفون',
+                                _ => 'الجميع',
+                              };
+                              return Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF121820),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            (item['title'] ?? '').toString(),
+                                            style: const TextStyle(
+                                              color: Colors.amber,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          '$count مستلم',
+                                          style: const TextStyle(
+                                            color: Colors.greenAccent,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Text(
+                                      (item['body'] ?? '').toString(),
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 7),
+                                    Text(
+                                      '$audienceLabel • $adenLabel بتوقيت اليمن',
+                                      style: const TextStyle(
+                                        color: Colors.white38,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
                   ),
                   _sectionCard(
                     icon: Icons.build_circle_outlined,
