@@ -208,8 +208,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       appState.setUser(
         name: _nameController.text.trim(),
         phone: phone,
-        address: address,
+        address: '${address.title}: ${address.area} - ${address.details}',
       );
+      await appState.addUserAddress(address);
 
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
