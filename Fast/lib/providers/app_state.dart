@@ -3289,26 +3289,6 @@ class AppState extends ChangeNotifier {
       if (extraData != null) ...extraData,
     };
 
-    try {
-      await supabase
-          .from('notifications')
-          .insert({
-            'recipient_role': cleanRole,
-            'recipient_id': canonicalRecipientId,
-            'title': cleanTitle,
-            'body': cleanBody,
-            if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-            if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-            'event_type': cleanEvent,
-            'dedupe_key': dispatchKey,
-            'additional_data': dataPayload,
-            'is_read': false,
-          })
-          .timeout(_fastNetworkTimeout);
-    } catch (e) {
-      debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
-    }
-
     if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
           eventGroup == 'chat_message' && _isChatCurrentlyOpen(orderIdStr);
@@ -7648,29 +7628,8 @@ class AppState extends ChangeNotifier {
       showSystemLocal: showSystemLocal,
     );
 
-    if (persistToDb && isConnectedToInternet) {
-      final role = _currentRecipientRole();
-      final recipientId = _currentRecipientId();
-      if (recipientId.isNotEmpty) {
-        unawaited(() async {
-          try {
-            await supabase
-                .from('notifications')
-                .insert({
-                  'recipient_role': role,
-                  'recipient_id': recipientId,
-                  'title': title,
-                  'body': body,
-                  if (orderId != null && orderId.isNotEmpty)
-                    'order_id': orderId,
-                  'event_type': type,
-                  'is_read': false,
-                })
-                .timeout(_fastNetworkTimeout);
-          } catch (_) {}
-        }());
-      }
-    }
+    // Kept for call-site compatibility. Database notification records are
+    // created only by trusted backend services and database triggers.
   }
 
   bool _doesNotificationRowBelongToCurrentUser(Map<String, dynamic> row) {
@@ -7708,6 +7667,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> fetchNotificationsFromSupabase() async {
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
@@ -7784,6 +7744,7 @@ class AppState extends ChangeNotifier {
   }
 
   void listenToNotificationsRealtime() {
+    if (supabase.auth.currentUser == null) return;
     try {
       if (_notificationsChannel != null) {
         unawaited(supabase.removeChannel(_notificationsChannel!));
@@ -7841,6 +7802,7 @@ class AppState extends ChangeNotifier {
       _safeNotifyListeners();
     }
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final intId = int.tryParse(notificationId);
       if (intId != null) {
@@ -7866,6 +7828,7 @@ class AppState extends ChangeNotifier {
     unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
@@ -7893,6 +7856,7 @@ class AppState extends ChangeNotifier {
     unawaited(_persistNotificationsToPrefs());
     _safeNotifyListeners();
 
+    if (supabase.auth.currentUser == null) return;
     try {
       final role = _currentRecipientRole();
       final recipientId = _currentRecipientId();
