@@ -169,6 +169,7 @@ jobs:
             echo "CM_KEY_ALIAS=$ANDROID_KEY_ALIAS"
             echo "CM_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
             echo "FAST_BUILD_SIGNING_MODE=existing-play-upload-key"
+            echo "FAST_CI_RELEASE_SIGNING=true"
           } >> "$GITHUB_ENV"
           echo "available=true" >> "$GITHUB_OUTPUT"
 
@@ -213,6 +214,11 @@ jobs:
           APK_SHA1="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/Signer #1 certificate SHA-1 digest:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           AAB_SHA1="$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null | awk -F': ' '/SHA1:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
 
+          echo "APK signer certificate SHA-1: ${APK_SHA1:-<missing>}"
+          echo "AAB signer certificate SHA-1: ${AAB_SHA1:-<missing>}"
+
+          [[ -n "$APK_SHA1" ]] || { echo "::error::Could not read the Release APK signer certificate fingerprint."; exit 1; }
+          [[ -n "$AAB_SHA1" ]] || { echo "::error::Could not read the Release AAB signer certificate fingerprint."; exit 1; }
           [[ "$APK_SHA1" == "$EXPECTED_SHA1" ]] || { echo "::error::Release APK certificate fingerprint mismatch."; exit 1; }
           [[ "$AAB_SHA1" == "$EXPECTED_SHA1" ]] || { echo "::error::Release AAB certificate fingerprint mismatch."; exit 1; }
           printf 'Signing mode: existing-play-upload-key\nCertificate SHA-1: %s\n' "$EXPECTED_SHA1" > build/signing-mode.txt
