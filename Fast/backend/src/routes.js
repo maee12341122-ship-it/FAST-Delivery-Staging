@@ -445,7 +445,6 @@ async function sendFcmPushNotification({
     const serviceRoleKey =
       config.supabaseServiceRoleKey ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_ANON_KEY ||
       '';
     const pushSecret =
       config.fcmPushSharedSecret ||
@@ -455,10 +454,14 @@ async function sendFcmPushNotification({
     if (!supabaseUrl) {
       return { sent: false, error: 'SUPABASE_URL غير مضبوط على الخادم.' };
     }
+    if (!serviceRoleKey) {
+      return { sent: false, error: 'SUPABASE_SERVICE_ROLE_KEY غير مضبوط على الخادم.' };
+    }
 
     const headers = {
       'Content-Type': 'application/json',
-      ...(serviceRoleKey ? { Authorization: `Bearer ${serviceRoleKey}`, apikey: serviceRoleKey } : {}),
+      Authorization: `Bearer ${serviceRoleKey}`,
+      apikey: serviceRoleKey,
       ...(pushSecret ? { 'x-fcm-secret': pushSecret } : {}),
     };
 
@@ -642,7 +645,7 @@ api.post('/auth/otp/verify', async (req, res) => {
 });
 
 // 🔔 إرسال إشعار FCM موحد عبر الخادم
-api.post('/notifications/send', ...authGuard, async (req, res) => {
+api.post('/notifications/send', ...adminGuard, async (req, res) => {
   const body = z
     .object({
       target_token: z.string().trim().min(1).max(400).optional(),
