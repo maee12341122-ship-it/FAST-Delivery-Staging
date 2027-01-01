@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
+import '../utils/customer_order_code.dart';
 import '../widgets/curved_order_tracking_widget.dart';
 import 'order_time_helper.dart';
 import '../utils/order_text_utils.dart';
@@ -83,26 +84,12 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     return widget.orderMap?['id']?.toString().trim() ?? '';
   }
 
-  String _formatTrackingOrderCode(String orderId, bool isPrivileged) {
-    final cleanId = orderId.trim();
-    if (cleanId.isEmpty) return '';
-    if (isPrivileged) return '#$cleanId';
-
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    int hash = 2166136261;
-    for (final codeUnit in cleanId.codeUnits) {
-      hash ^= codeUnit;
-      hash = (hash * 16777619) & 0x7fffffff;
+  String _formatTrackingOrderCode(Map<String, dynamic> order, bool isPrivileged) {
+    if (isPrivileged) {
+      final internalId = (order['id'] ?? '').toString().trim();
+      return internalId.isEmpty ? '' : '#$internalId';
     }
-
-    final buf = StringBuffer();
-    int current = hash;
-    for (int i = 0; i < 4; i++) {
-      buf.write(chars[current % chars.length]);
-      current ~/= chars.length;
-      if (current == 0) current = hash + (i + 1) * 31;
-    }
-    return '#${buf.toString()}';
+    return customerOrderTrackingLabel(order);
   }
 
   @override
@@ -1301,7 +1288,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     final bool isManagerOrCourier = _isPrivilegedUser(appState);
     final bool canShowLiveMap = isManagerOrCourier;
     final String headerOrderCode =
-        _formatTrackingOrderCode(targetId, isManagerOrCourier);
+        _formatTrackingOrderCode(order, isManagerOrCourier);
 
     final bool isAdminInitialPricing = rawStatus == 'pricingSentToCustomer' ||
         rawStatus == 'pricing_sent_to_customer';
@@ -1394,6 +1381,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
               ] else ...[
                 CustomerCurvedOrderTrackingCard(
                   orderId: targetId,
+                  formattedOrderCode: headerOrderCode,
                   status: rawStatus,
                   courierId: order['courier_id']?.toString(),
                   courierName: courierName,

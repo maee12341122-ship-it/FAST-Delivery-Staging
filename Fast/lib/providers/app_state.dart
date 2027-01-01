@@ -21,6 +21,7 @@ import '../services/notification_service.dart';
 import '../services/reliable_push_service.dart';
 import '../services/api_service.dart';
 import '../utils/order_text_utils.dart';
+import '../utils/customer_order_code.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 typedef JsonMapNullable = Map<String, dynamic>?;
@@ -449,13 +450,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<JsonMap> trackOrderViaEdge(String trackingCode) async {
-    final cleanCode = trackingCode.trim();
-    if (cleanCode.isEmpty) {
-      throw Exception('يرجى إدخال رمز التتبع.');
+    final cleanCode = trackingCode.trim().toUpperCase();
+    final phone = _normalizePhone(userProfile?['phone']?.toString() ?? '');
+    if (cleanCode.isEmpty || phone.isEmpty) {
+      throw Exception('يرجى تسجيل الدخول والتحقق من رمز التتبع.');
     }
     final res = await _invokeEdgeFunction('track-order', {
       'tracking_code': cleanCode,
       'trackingCode': cleanCode,
+      'phone': phone,
     });
     if (res['order'] is Map) {
       final orderMap = _normalizeOrderFinancials(res['order'] as Map);
@@ -3466,8 +3469,13 @@ class AppState extends ChangeNotifier {
         orderPhone == myPhone) {
       final senderLabel = sender == 'courier' ? 'المندوب' : 'الإدارة';
       final preview = _formatChatNotificationPreview(rawText);
+      final customerTrackingCode =
+          customerOrderTrackingCode(Map<String, dynamic>.from(matchedOrder));
+      final customerOrderLabel = customerTrackingCode.isEmpty
+          ? 'طلبك'
+          : 'رمز $customerTrackingCode';
       addLocalNotification(
-        'رسالة من $senderLabel بخصوص الطلب #$orderId 💬',
+        'رسالة من $senderLabel بخصوص $customerOrderLabel 💬',
         preview,
         type: 'chat_message',
         orderId: orderId,
@@ -3588,7 +3596,7 @@ class AppState extends ChangeNotifier {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
               recipientId: custPhone,
-              title: 'رسالة من المندوب على الطلب #$parsedId 💬',
+              title: 'رسالة جديدة من المندوب 💬',
               body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
@@ -3602,7 +3610,7 @@ class AppState extends ChangeNotifier {
           await _dispatchUnifiedPushEvent(
             recipientType: 'customer',
             recipientId: custPhone,
-            title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
+            title: 'رسالة جديدة من الإدارة 💬',
             body: notifPreview,
             eventType: 'chat_message',
             orderId: parsedId,
@@ -5847,6 +5855,10 @@ class AppState extends ChangeNotifier {
     }
 
     if (!_isOrderRelevantToCurrentCustomer(orderMap)) return;
+    final customerTrackingCode = customerOrderTrackingCode(orderMap);
+    final customerOrderLabel = customerTrackingCode.isEmpty
+        ? 'طلبك'
+        : 'رمز $customerTrackingCode';
 
     if (status == 'pricingSentToCustomer' ||
         status == 'pricing_sent_to_customer') {
@@ -5854,7 +5866,7 @@ class AppState extends ChangeNotifier {
         return;
       }
       addLocalNotification(
-        'تم تسعير التوصيل للطلب #$orderId 💰',
+        'تم تسعير التوصيل لطلبك ($customerOrderLabel) 💰',
         'رسوم التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.',
         type: 'pricing_sent',
         orderId: orderId,
@@ -5868,7 +5880,7 @@ class AppState extends ChangeNotifier {
         return;
       }
       addLocalNotification(
-        'تم تحديد السعر النهائي للطلب #$orderId 🧾',
+        'تم تحديد السعر النهائي لطلبك ($customerOrderLabel) 🧾',
         'المنتجات: ${productsPrice.toStringAsFixed(0)} ر.ي • التوصيل: ${deliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${grandTotal.toStringAsFixed(0)} ر.ي.',
         type: 'final_pricing_sent',
         orderId: orderId,
@@ -5882,7 +5894,7 @@ class AppState extends ChangeNotifier {
         return;
       }
       addLocalNotification(
-        'قبل المندوب طلبك #$orderId 🛵',
+        'قبل المندوب طلبك ($customerOrderLabel) 🛵',
         hasUnpriced
             ? 'يتجه المندوب الآن لتسعير المنتجات وإبلاغك بالسعر النهائي.'
             : 'المندوب ${assignedCourier.isNotEmpty ? assignedCourier : ''} في طريقه لتجهيز وتوصيل طلبك.',
@@ -5894,7 +5906,7 @@ class AppState extends ChangeNotifier {
     } else if (status == 'onTheWay' || status == 'on_the_way') {
       if (_isRecentOrderEventNotified('customer', orderId, 'on_the_way')) return;
       addLocalNotification(
-        'المندوب في الطريق إليك #$orderId 🚀',
+        'المندوب في الطريق إليك لطلبك ($customerOrderLabel) 🚀',
         'طلبك الآن في طريقه إلى موقعك.',
         type: 'on_the_way',
         orderId: orderId,
@@ -5904,7 +5916,7 @@ class AppState extends ChangeNotifier {
     } else if (status == 'arrivedToCustomer' || status == 'arrived') {
       if (_isRecentOrderEventNotified('customer', orderId, 'arrived')) return;
       addLocalNotification(
-        'وصل المندوب إلى موقعك #$orderId 📍',
+        'وصل المندوب إلى موقعك لطلبك ($customerOrderLabel) 📍',
         'المندوب بانتظارك لاستلام الطلب.',
         type: 'arrived',
         orderId: orderId,
@@ -5914,7 +5926,7 @@ class AppState extends ChangeNotifier {
     } else if (status == 'delivered') {
       if (_isRecentOrderEventNotified('customer', orderId, 'delivered')) return;
       addLocalNotification(
-        'تم تسليم طلبك #$orderId بنجاح ✅',
+        'تم تسليم طلبك ($customerOrderLabel) بنجاح ✅',
         'نتمنى لك تجربة موفقة، يسعدنا تقييمك للمندوب والمطعم ⭐.',
         type: 'delivered',
         orderId: orderId,
@@ -5924,7 +5936,7 @@ class AppState extends ChangeNotifier {
     } else if (status == 'cancelled' || status == 'cancelledByCustomer') {
       if (_isRecentOrderEventNotified('customer', orderId, 'cancelled')) return;
       addLocalNotification(
-        'تم إلغاء الطلب #$orderId 🚫',
+        'تم إلغاء الطلب المرتبط بـ ($customerOrderLabel) 🚫',
         'تم إلغاء الطلب.',
         type: 'cancelled',
         orderId: orderId,
@@ -6421,12 +6433,16 @@ class AppState extends ChangeNotifier {
       await prefs.setString('fast_last_order_id', createdOrderId);
       final trackingCode = (createdOrder['tracking_code'] ??
               createdOrder['order_code'] ??
-              createdOrderId)
+              '')
           .toString()
-          .trim();
-      if (trackingCode.isNotEmpty) {
+          .trim()
+          .toUpperCase();
+      if (RegExp(r'^[A-F0-9]{24}$').hasMatch(trackingCode)) {
         lastOrderTrackingCode = trackingCode;
         await prefs.setString('fast_last_tracking_code', trackingCode);
+      } else {
+        lastOrderTrackingCode = null;
+        await prefs.remove('fast_last_tracking_code');
       }
 
       _upsertOrderInList(createdOrder);
@@ -6570,15 +6586,15 @@ class AppState extends ChangeNotifier {
     final custPhone = _normalizePhone(updatedOrder['phone']?.toString() ?? '');
     if (custPhone.isNotEmpty && !isCourierPriced) {
       final bodyText = isReassignOnly
-          ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك #$orderId.'
+          ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك.'
           : 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) • الإجمالي: ${newTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.';
 
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
         recipientId: custPhone,
         title: isReassignOnly
-            ? 'تم تعيين مندوب جديد لطلبك #$orderId 🛵'
-            : 'تم تسعير توصيل طلبك #$orderId 💰',
+            ? 'تم تعيين مندوب جديد لطلبك 🛵'
+            : 'تم تسعير توصيل طلبك 💰',
         body: bodyText,
         eventType: isReassignOnly ? 'courier_reassigned' : 'pricing_sent',
         orderId: parsedId,
@@ -6710,7 +6726,7 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
         recipientId: custPhone,
-        title: 'تم تحديد السعر النهائي لطلبك #$orderId 🧾',
+        title: 'تم تحديد السعر النهائي لطلبك 🧾',
         body:
             'المنتجات: ${combinedProductsTotal.toStringAsFixed(0)} ر.ي • رسوم التوصيل: ${resolvedDeliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${total.toStringAsFixed(0)} ر.ي. يرجى الموافقة على الطلب.',
         eventType: 'final_pricing_sent',
@@ -6948,7 +6964,7 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
         recipientId: custPhone,
-        title: 'قبل المندوب طلبك #$orderId 🛵',
+        title: 'قبل المندوب طلبك 🛵',
         body: 'المندوب $cleanCourier في طريقه لتجهيز وتوصيل طلبك.',
         eventType: 'courier_assigned',
         orderId: parsedId,
@@ -7081,21 +7097,21 @@ class AppState extends ChangeNotifier {
       String eventType = cleanStatus;
 
       if (cleanStatus == 'onTheWay' || cleanStatus == 'on_the_way') {
-        title = 'المندوب في الطريق إليك #$orderId 🚀';
+        title = 'المندوب في الطريق إليك 🚀';
         body = 'طلبك الآن في طريقه إلى موقعك.';
         eventType = 'on_the_way';
       } else if (cleanStatus == 'arrivedToCustomer' ||
           cleanStatus == 'arrived') {
-        title = 'وصل المندوب إلى موقعك #$orderId 📍';
+        title = 'وصل المندوب إلى موقعك 📍';
         body = 'المندوب بانتظارك لاستلام الطلب.';
         eventType = 'arrived';
       } else if (cleanStatus == 'delivered') {
-        title = 'تم تسليم طلبك #$orderId بنجاح ✅';
+        title = 'تم تسليم طلبك بنجاح ✅';
         body = 'نتمنى لك تجربة موفقة، يسعدنا تقييمك للمندوب والمطعم ⭐.';
         eventType = 'delivered';
       } else if (cleanStatus == 'cancelled' ||
           cleanStatus == 'cancelledByCustomer') {
-        title = 'تم إلغاء الطلب #$orderId 🚫';
+        title = 'تم إلغاء طلبك 🚫';
         body = 'تم إلغاء الطلب.';
         eventType = 'cancelled';
       }

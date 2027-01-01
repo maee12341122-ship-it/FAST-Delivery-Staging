@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
+import '../utils/customer_order_code.dart';
 import '../utils/constants.dart';
 import '../widgets/empty_state.dart';
 import 'order_tracking_screen.dart';
@@ -192,12 +193,18 @@ class _OrdersScreenState extends State<OrdersScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  'طلب #$orderId',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: AppConstants.gold,
-                                      fontSize: 16),
+                                Expanded(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                      'رمز الطلب: ${customerOrderTrackingCode(order)}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: AppConstants.gold,
+                                          fontSize: 16),
+                                    ),
+                                  ),
                                 ),
                                 Container(
                                   padding: const EdgeInsets.symmetric(

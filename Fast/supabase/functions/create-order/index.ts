@@ -158,6 +158,7 @@ Deno.serve(async (req) => {
     admin_message: 'طلب جديد؛ السعر المرسل تقديري ويحتاج مراجعة المشرف وتأكيده',
     date: new Date().toISOString().slice(0, 10),
     notes,
+    tracking_code: token,
     tracking_code_hash: await sha256(token),
   };
 

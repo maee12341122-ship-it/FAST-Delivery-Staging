@@ -139,7 +139,7 @@ class CustomerCurvedOrderTrackingCard extends StatelessWidget {
     final displayCode = (formattedOrderCode != null &&
             formattedOrderCode!.trim().isNotEmpty)
         ? formattedOrderCode!.trim()
-        : '#$orderId';
+        : 'رمز التتبع غير متاح';
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,

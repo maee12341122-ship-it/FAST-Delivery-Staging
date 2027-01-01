@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/app_state.dart';
 import '../services/notification_service.dart';
+import '../utils/customer_order_code.dart';
 import 'order_tracking_screen.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -57,6 +58,7 @@ class _ChatScreenState extends State<ChatScreen> {
   String _searchQuery = '';
   int _unreadBelowCount = 0;
   String? _loadError;
+  String? _customerTrackingCode;
 
   String? _replyingToSender;
   String? _replyingToSnippet;
@@ -79,6 +81,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollController.addListener(_onScrollChanged);
     _msgController.addListener(_onComposerTextChanged);
     _initChatSync();
+    unawaited(_loadCustomerTrackingCode());
   }
 
   @override
@@ -111,49 +114,58 @@ class _ChatScreenState extends State<ChatScreen> {
     return role == 'admin' || role == 'courier';
   }
 
+  String _lookupCustomerOrderCode() {
+    final saved = (_customerTrackingCode ?? '').trim().toUpperCase();
+    if (RegExp(r'^[A-F0-9]{24}$').hasMatch(saved)) return '#$saved';
+
+    try {
+      final state = Provider.of<AppState>(context, listen: false);
+      for (final order in state.orders) {
+        if ((order['id'] ?? '').toString().trim() != _cleanOrderId) continue;
+        final code = customerOrderTrackingCode(order);
+        if (code.isNotEmpty) return '#$code';
+        break;
+      }
+    } catch (_) {}
+
+    return '';
+  }
+
   String get _displayOrderCode {
-    final cleanId = _cleanOrderId;
-    if (cleanId.isEmpty) return '';
-    if (_isPrivilegedUser) return '#$cleanId';
-
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    int hash = 2166136261;
-    for (final codeUnit in cleanId.codeUnits) {
-      hash ^= codeUnit;
-      hash = (hash * 16777619) & 0x7fffffff;
+    if (_isPrivilegedUser) {
+      final cleanId = _cleanOrderId;
+      return cleanId.isEmpty ? '' : '#$cleanId';
     }
-
-    final buf = StringBuffer();
-    int current = hash;
-    for (int i = 0; i < 4; i++) {
-      buf.write(chars[current % chars.length]);
-      current ~/= chars.length;
-      if (current == 0) current = hash + (i + 1) * 31;
-    }
-    return '#${buf.toString()}';
+    return _lookupCustomerOrderCode();
   }
 
   String _formatOrderCodeForRole(String targetRole) {
-    final cleanId = _cleanOrderId;
-    if (cleanId.isEmpty) return '';
     final normalized = _normalizeRole(targetRole);
     if (normalized == 'admin' || normalized == 'courier') {
-      return '#$cleanId';
+      final cleanId = _cleanOrderId;
+      return cleanId.isEmpty ? '' : '#$cleanId';
     }
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    int hash = 2166136261;
-    for (final codeUnit in cleanId.codeUnits) {
-      hash ^= codeUnit;
-      hash = (hash * 16777619) & 0x7fffffff;
+    return _lookupCustomerOrderCode();
+  }
+
+  Future<void> _loadCustomerTrackingCode() async {
+    if (_isPrivilegedUser) return;
+    if (_lookupCustomerOrderCode().isNotEmpty) return;
+
+    try {
+      final row = await Supabase.instance.client
+          .from('orders')
+          .select('tracking_code')
+          .eq('id', _parsedOrderId)
+          .maybeSingle();
+      final code = customerOrderTrackingCode(
+        row == null ? <String, dynamic>{} : Map<String, dynamic>.from(row),
+      );
+      if (!mounted || code.isEmpty) return;
+      setState(() => _customerTrackingCode = code);
+    } catch (_) {
+      // Keep the customer-facing reference hidden if it cannot be verified.
     }
-    final buf = StringBuffer();
-    int current = hash;
-    for (int i = 0; i < 4; i++) {
-      buf.write(chars[current % chars.length]);
-      current ~/= chars.length;
-      if (current == 0) current = hash + (i + 1) * 31;
-    }
-    return '#${buf.toString()}';
   }
 
   String get _effectiveTargetChat => widget.targetChat.trim().isNotEmpty
