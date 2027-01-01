@@ -193,12 +193,18 @@ class _OrdersScreenState extends State<OrdersScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  'رمز الطلب: ${customerOrderTrackingCode(order)}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: AppConstants.gold,
-                                      fontSize: 16),
+                                Expanded(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                      'رمز الطلب: ${customerOrderTrackingCode(order)}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: AppConstants.gold,
+                                          fontSize: 16),
+                                    ),
+                                  ),
                                 ),
                                 Container(
                                   padding: const EdgeInsets.symmetric(
