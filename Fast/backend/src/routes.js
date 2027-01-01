@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { supabase } from './db.js';
 import { authenticate, allowRoles, loadUser } from './auth.js';
 import { config } from './config.js';
+import { resolveClientOrderRequestKey } from './domain.js';
 
 export const router = express.Router();
 const api = express.Router();
@@ -750,14 +751,15 @@ api.post('/orders', ...customerGuard, async (req, res) => {
       coupon_code: z.string().trim().max(60).optional(),
       payment_method: z.string().trim().max(60).optional(),
       payment_account: z.string().trim().max(120).optional(),
-      client_request_key: z.string().trim().max(120).optional(),
-      idempotency_key: z.string().trim().max(120).optional(),
+      client_request_id: z.string().trim().min(8).max(120).optional(),
+      client_request_key: z.string().trim().min(8).max(120).optional(),
+      idempotency_key: z.string().trim().min(8).max(120).optional(),
     })
     .parse(req.body);
 
   await assertStoreOpen();
 
-  const requestKey = body.client_request_key || body.idempotency_key;
+  const requestKey = resolveClientOrderRequestKey(body);
   const actorKey = `${req.user?.id || req.userProfile?.phone || 'anon'}`;
   const dedupSignature = requestKey
     ? `${actorKey}:${requestKey}`
@@ -781,6 +783,32 @@ api.post('/orders', ...customerGuard, async (req, res) => {
   const phone = normalizePhone(req.userProfile?.phone || body.phone || '');
   if (!phone) {
     fail(400, 'رقم هاتف العميل مطلوب.');
+  }
+
+  // Durable idempotency: look up the client-generated request ID before
+  // recalculating prices or inserting anything. The database unique index is
+  // the final guard against concurrent requests across multiple server instances.
+  if (requestKey) {
+    const { data: existingOrder, error: lookupError } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('client_request_id', requestKey)
+      .maybeSingle();
+
+    if (lookupError) throw lookupError;
+    if (existingOrder) {
+      if (normalizePhone(existingOrder.phone) !== phone) {
+        fail(409, 'مفتاح الطلب مستخدم مسبقاً لطلب آخر.');
+      }
+      recentOrderSubmissions.set(dedupSignature, {
+        createdAt: now,
+        order: existingOrder,
+      });
+      return res.status(200).json({
+        order: existingOrder,
+        message: 'تم استلام الطلب مسبقاً',
+      });
+    }
   }
 
   const standardProductIds = [];
@@ -909,7 +937,7 @@ api.post('/orders', ...customerGuard, async (req, res) => {
         singleRestaurantName !== 'خدمة الطلبات الخاصة')
   );
 
-  const { data: orderData, error: orderError } = await supabase
+  const { data: insertedOrder, error: orderError } = await supabase
     .from('orders')
     .insert({
       customer_name: customerName,
@@ -922,6 +950,7 @@ api.post('/orders', ...customerGuard, async (req, res) => {
       delivery_fee: deliveryFee,
       total_price: totalPrice,
       total_amount: totalPrice,
+      ...(requestKey ? { client_request_id: requestKey } : {}),
       ...(body.payment_method ? { payment_method: body.payment_method } : {}),
       ...(body.payment_account ? { payment_account: body.payment_account } : {}),
       restaurant_id: singleRestaurantId,
@@ -934,7 +963,34 @@ api.post('/orders', ...customerGuard, async (req, res) => {
     .select()
     .single();
 
-  if (orderError) throw orderError;
+  let orderData = insertedOrder;
+  if (orderError) {
+    // If two server instances race on the same request ID, the partial unique
+    // index ensures one insert wins. Return that owner's existing order.
+    if (requestKey && orderError.code === '23505') {
+      const { data: existingOrder, error: duplicateLookupError } = await supabase
+        .from('orders')
+        .select('*')
+        .eq('client_request_id', requestKey)
+        .maybeSingle();
+
+      if (duplicateLookupError) throw duplicateLookupError;
+      if (existingOrder) {
+        if (normalizePhone(existingOrder.phone) !== phone) {
+          fail(409, 'مفتاح الطلب مستخدم مسبقاً لطلب آخر.');
+        }
+        recentOrderSubmissions.set(dedupSignature, {
+          createdAt: now,
+          order: existingOrder,
+        });
+        return res.status(200).json({
+          order: existingOrder,
+          message: 'تم استلام الطلب مسبقاً',
+        });
+      }
+    }
+    throw orderError;
+  }
 
   const itemsToInsert = preparedOrderItems.map((item) => ({
     order_id: orderData.id,
