@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/fcm_push_service.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -2923,16 +2924,7 @@ class AppState extends ChangeNotifier {
       ratedCourierOrderStars[intOrderId] = rating.round().clamp(1, 5);
       await fetchCourierAverages();
       _safeNotifyListeners();
-
-      final starsCount = rating.round().clamp(1, 5);
-      final starsText = '${rating.toStringAsFixed(1)} ⭐';
-      final reviewSnippet =
-          cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
-
-
-
-
-    } catch (e) {
+} catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
     }
