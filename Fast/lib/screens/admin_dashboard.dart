@@ -9,6 +9,7 @@ import '../services/fcm_push_service.dart';
 import '../utils/constants.dart';
 import '../utils/validators.dart';
 import '../widgets/empty_state.dart';
+import 'admin/admin_control_center_screen.dart';
 
 class AdminDashboard extends StatelessWidget {
   const AdminDashboard({super.key});
@@ -16,7 +17,7 @@ class AdminDashboard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
@@ -38,6 +39,7 @@ class AdminDashboard extends StatelessWidget {
                 Tab(icon: Icon(Icons.shopping_bag), text: 'الطلبات'),
                 Tab(icon: Icon(Icons.delivery_dining), text: 'المندوبون'),
                 Tab(icon: Icon(Icons.inventory_2), text: 'المنتجات والإعدادات'),
+                Tab(icon: Icon(Icons.campaign), text: 'الإشعارات والصيانة'),
               ],
             ),
           ),
@@ -46,6 +48,7 @@ class AdminDashboard extends StatelessWidget {
               AdminOrdersTab(),
               AdminCouriersTab(),
               AdminProductsSettingsTab(),
+              AdminControlCenterScreen(),
             ],
           ),
         ),

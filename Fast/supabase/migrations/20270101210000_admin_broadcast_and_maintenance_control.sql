@@ -1,0 +1,339 @@
+-- FAST Delivery: secure global broadcast notifications and scheduled maintenance mode.
+-- This migration is additive; it does not alter existing orders, user rows, or order identifiers.
+
+CREATE TABLE IF NOT EXISTS public.app_runtime_control (
+  id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  maintenance_enabled boolean NOT NULL DEFAULT false,
+  maintenance_message text NOT NULL DEFAULT 'التطبيق متوقف مؤقتاً لإجراء أعمال الصيانة والتحسين.',
+  maintenance_starts_at timestamptz,
+  maintenance_ends_at timestamptz,
+  updated_by uuid,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT app_runtime_control_valid_window
+    CHECK (
+      maintenance_starts_at IS NULL
+      OR maintenance_ends_at IS NULL
+      OR maintenance_ends_at > maintenance_starts_at
+    )
+);
+
+INSERT INTO public.app_runtime_control (id)
+VALUES (1)
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.app_runtime_control ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.app_runtime_control FROM PUBLIC, anon, authenticated;
+-- All reads and writes are exposed only through the narrowly-scoped RPCs below.
+-- There are intentionally no client table policies.
+
+CREATE OR REPLACE FUNCTION private.app_maintenance_is_active()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+  SELECT COALESCE(
+    (
+      SELECT c.maintenance_enabled
+        AND (c.maintenance_starts_at IS NULL OR c.maintenance_starts_at <= now())
+        AND (c.maintenance_ends_at IS NULL OR c.maintenance_ends_at > now())
+      FROM public.app_runtime_control c
+      WHERE c.id = 1
+    ),
+    false
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_app_runtime_control()
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+  SELECT jsonb_build_object(
+    'maintenance_enabled', COALESCE(c.maintenance_enabled, false),
+    'maintenance_active', COALESCE(
+      c.maintenance_enabled
+        AND (c.maintenance_starts_at IS NULL OR c.maintenance_starts_at <= now())
+        AND (c.maintenance_ends_at IS NULL OR c.maintenance_ends_at > now()),
+      false
+    ),
+    'maintenance_message', COALESCE(
+      c.maintenance_message,
+      'التطبيق متوقف مؤقتاً لإجراء أعمال الصيانة والتحسين.'
+    ),
+    'maintenance_starts_at', c.maintenance_starts_at,
+    'maintenance_ends_at', c.maintenance_ends_at,
+    'server_now', now(),
+    'updated_at', c.updated_at
+  )
+  FROM (SELECT 1 AS id) seed
+  LEFT JOIN public.app_runtime_control c ON c.id = seed.id;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.admin_send_broadcast(
+  p_audience text,
+  p_title text,
+  p_body text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+DECLARE
+  v_audience text := lower(trim(coalesce(p_audience, '')));
+  v_title text := trim(coalesce(p_title, ''));
+  v_body text := trim(coalesce(p_body, ''));
+  v_batch uuid := gen_random_uuid();
+  v_count integer := 0;
+BEGIN
+  IF NOT private.is_admin() THEN
+    RAISE EXCEPTION 'غير مصرح: هذه العملية للمشرف فقط.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF v_audience NOT IN ('all', 'customers', 'couriers', 'admins') THEN
+    RAISE EXCEPTION 'فئة المستلمين غير صالحة.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF length(v_title) < 1 OR length(v_title) > 100 THEN
+    RAISE EXCEPTION 'عنوان الإشعار يجب أن يكون بين حرف واحد و100 حرف.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF length(v_body) < 1 OR length(v_body) > 1500 THEN
+    RAISE EXCEPTION 'نص الإشعار يجب أن يكون بين حرف واحد و1500 حرف.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  WITH recipients AS (
+    SELECT DISTINCT
+      'customer'::text AS recipient_role,
+      CASE
+        WHEN digits LIKE '00967%' AND length(digits) > 9 THEN substring(digits FROM 6)
+        WHEN digits LIKE '967%' AND length(digits) > 9 THEN substring(digits FROM 4)
+        WHEN digits LIKE '0%' AND length(digits) > 9 THEN substring(digits FROM 2)
+        ELSE digits
+      END AS recipient_id
+    FROM (
+      SELECT regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') AS digits
+      FROM public.customers c
+      WHERE v_audience IN ('all', 'customers')
+    ) normalized_customers
+    WHERE digits <> ''
+    UNION
+    SELECT DISTINCT
+      'courier'::text,
+      c.id::text
+    FROM public.couriers c
+    WHERE v_audience IN ('all', 'couriers')
+      AND c.id IS NOT NULL
+    UNION
+    SELECT
+      'admin'::text,
+      'all'::text
+    WHERE v_audience IN ('all', 'admins')
+      AND EXISTS (SELECT 1 FROM public.admins)
+  )
+  INSERT INTO public.notifications (
+    recipient_role,
+    recipient_id,
+    title,
+    body,
+    event_type,
+    dedupe_key,
+    additional_data,
+    is_read
+  )
+  SELECT
+    r.recipient_role,
+    r.recipient_id,
+    v_title,
+    v_body,
+    'admin_broadcast',
+    'broadcast:' || v_batch::text || ':' || r.recipient_role || ':' ||
+      md5(r.recipient_id),
+    jsonb_build_object(
+      'broadcast_id', v_batch,
+      'audience', v_audience,
+      'source', 'admin_control_center'
+    ),
+    false
+  FROM recipients r
+  WHERE nullif(trim(r.recipient_id), '') IS NOT NULL
+  ON CONFLICT (recipient_role, recipient_id, dedupe_key)
+    WHERE dedupe_key IS NOT NULL
+  DO NOTHING;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'broadcast_id', v_batch,
+    'audience', v_audience,
+    'recipient_count', v_count
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.admin_update_app_runtime_control(
+  p_enabled boolean,
+  p_message text,
+  p_starts_at timestamptz DEFAULT NULL,
+  p_ends_at timestamptz DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+DECLARE
+  v_previous_enabled boolean := false;
+  v_message text := trim(coalesce(p_message, ''));
+  v_notice_title text;
+  v_notice_body text;
+BEGIN
+  IF NOT private.is_admin() THEN
+    RAISE EXCEPTION 'غير مصرح: التحكم في حالة التطبيق للمشرف فقط.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF p_enabled IS NULL THEN
+    RAISE EXCEPTION 'حالة الصيانة غير محددة.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF v_message = '' THEN
+    v_message := 'التطبيق متوقف مؤقتاً لإجراء أعمال الصيانة والتحسين.';
+  END IF;
+
+  IF length(v_message) > 500 THEN
+    RAISE EXCEPTION 'رسالة الصيانة لا يمكن أن تتجاوز 500 حرف.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF p_enabled
+     AND p_starts_at IS NOT NULL
+     AND p_ends_at IS NOT NULL
+     AND p_ends_at <= p_starts_at THEN
+    RAISE EXCEPTION 'موعد إعادة الفتح يجب أن يكون بعد موعد الإغلاق.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  SELECT maintenance_enabled
+    INTO v_previous_enabled
+  FROM public.app_runtime_control
+  WHERE id = 1
+  FOR UPDATE;
+
+  UPDATE public.app_runtime_control
+  SET
+    maintenance_enabled = p_enabled,
+    maintenance_message = v_message,
+    maintenance_starts_at = CASE WHEN p_enabled THEN p_starts_at ELSE NULL END,
+    maintenance_ends_at = CASE WHEN p_enabled THEN p_ends_at ELSE NULL END,
+    updated_by = auth.uid(),
+    updated_at = now()
+  WHERE id = 1;
+
+  -- Notify all registered roles when maintenance is enabled/changed, and
+  -- announce service restoration when an active/scheduled maintenance is canceled.
+  IF p_enabled THEN
+    IF p_starts_at IS NOT NULL AND p_starts_at > now() THEN
+      v_notice_title := 'تنبيه: صيانة مجدولة لتطبيق FAST';
+      v_notice_body := v_message || E'\nموعد الإغلاق: ' ||
+        to_char(p_starts_at AT TIME ZONE 'Asia/Aden', 'DD/MM/YYYY HH24:MI');
+    ELSE
+      v_notice_title := 'تنبيه: توقف مؤقت لتطبيق FAST';
+      v_notice_body := v_message;
+    END IF;
+
+    IF p_ends_at IS NOT NULL THEN
+      v_notice_body := v_notice_body || E'\nموعد العودة المتوقع: ' ||
+        to_char(p_ends_at AT TIME ZONE 'Asia/Aden', 'DD/MM/YYYY HH24:MI');
+    END IF;
+
+    PERFORM public.admin_send_broadcast('all', v_notice_title, v_notice_body);
+  ELSIF COALESCE(v_previous_enabled, false) THEN
+    PERFORM public.admin_send_broadcast(
+      'all',
+      'تمت إعادة فتح تطبيق FAST',
+      'عادت خدمات التطبيق للعمل. شكراً لصبركم وتفهمكم.'
+    );
+  END IF;
+
+  RETURN public.get_app_runtime_control();
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION private.guard_app_business_writes_during_maintenance()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+DECLARE
+  v_message text;
+BEGIN
+  -- Authenticated administrators retain access to manage and reopen the service.
+  IF private.is_admin() THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF private.app_maintenance_is_active() THEN
+    SELECT maintenance_message
+      INTO v_message
+    FROM public.app_runtime_control
+    WHERE id = 1;
+
+    RAISE EXCEPTION 'APP_MAINTENANCE: %',
+      COALESCE(v_message, 'التطبيق متوقف مؤقتاً للصيانة.')
+      USING ERRCODE = '55000';
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_guard_orders_during_app_maintenance ON public.orders;
+CREATE TRIGGER trg_guard_orders_during_app_maintenance
+BEFORE INSERT OR UPDATE OR DELETE ON public.orders
+FOR EACH ROW
+EXECUTE FUNCTION private.guard_app_business_writes_during_maintenance();
+
+DROP TRIGGER IF EXISTS trg_guard_messages_during_app_maintenance ON public.messages;
+CREATE TRIGGER trg_guard_messages_during_app_maintenance
+BEFORE INSERT OR UPDATE OR DELETE ON public.messages
+FOR EACH ROW
+EXECUTE FUNCTION private.guard_app_business_writes_during_maintenance();
+
+REVOKE ALL ON FUNCTION private.app_maintenance_is_active() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.guard_app_business_writes_during_maintenance() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_app_runtime_control() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_send_broadcast(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.get_app_runtime_control() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_send_broadcast(text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz) TO authenticated;
+
+ALTER FUNCTION private.app_maintenance_is_active()
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION private.guard_app_business_writes_during_maintenance()
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION public.get_app_runtime_control()
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION public.admin_send_broadcast(text, text, text)
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz)
+  SET search_path TO public, private, pg_temp;

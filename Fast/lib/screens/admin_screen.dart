@@ -9,6 +9,7 @@ import 'chat_screen.dart';
 import 'notifications_screen.dart';
 import 'admin/admin_products_screen.dart';
 import 'admin/admin_reports_screen.dart';
+import 'admin/admin_control_center_screen.dart';
 import 'home_screen.dart';
 import '../utils/order_text_utils.dart';
 
@@ -1645,6 +1646,36 @@ class _AdminScreenState extends State<AdminScreen>
             trailing: const Icon(Icons.arrow_forward_ios,
                 size: 16, color: Colors.grey),
             onTap: () => _showBannersManagementDialog(context, appState),
+          ),
+          const SizedBox(height: 10),
+          ListTile(
+            tileColor: const Color(0xFF1E1E1E),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: const Icon(Icons.admin_panel_settings, color: Colors.amber),
+            title: const Text(
+              'مركز التحكم والإشعارات والصيانة',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: const Text(
+              'إرسال إشعارات عامة وإغلاق التطبيق أو جدولة الصيانة',
+              style: TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+            trailing: const Icon(
+              Icons.arrow_forward_ios,
+              size: 16,
+              color: Colors.amber,
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const AdminControlCenterScreen(),
+              ),
+            ),
           ),
         ],
       ),
