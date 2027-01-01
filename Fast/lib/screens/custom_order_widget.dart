@@ -36,11 +36,11 @@ class _CustomOrderWidgetState extends State<CustomOrderWidget> {
     final int quantity = int.parse(_quantityController.text.trim());
     final String notes = _notesController.text.trim();
 
-    context.read<AppState>().addCustomItem(
-          name: name,
-          price: price,
+    context.read<AppState>().addCustomOrderToCart(
+          customName: name,
+          price: price.toDouble(),
           quantity: quantity,
-          notes: notes,
+          description: notes,
         );
 
     _nameController.clear();
