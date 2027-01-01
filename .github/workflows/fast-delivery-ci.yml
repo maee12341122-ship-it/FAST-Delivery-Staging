@@ -57,6 +57,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache Gradle dependencies
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -67,8 +70,22 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get
 
-      - name: Build Debug APK
-        run: flutter build apk --debug
+      - name: Build Debug APK (retry transient Maven throttling)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if flutter build apk --debug; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 4 ]]; then
+              echo "::error::Debug APK build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Build failed; retrying after ${delay}s (attempt $((attempt + 1))/4)."
+            sleep "$delay"
+          done
 
       - name: Build Flutter Web
         run: flutter build web --release
@@ -99,6 +116,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache Gradle dependencies
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -152,11 +172,28 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "available=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build Release APK and AAB
+      - name: Build Release APK and AAB (retry transient Maven throttling)
         if: steps.signing.outputs.available == 'true'
+        shell: bash
         run: |
-          flutter build apk --release
-          flutter build appbundle --release
+          set -euo pipefail
+          retry_flutter_build() {
+            local command="$1"
+            for attempt in 1 2 3 4; do
+              if $command; then
+                return 0
+              fi
+              if [[ "$attempt" -eq 4 ]]; then
+                echo "::error::$command failed after four attempts."
+                return 1
+              fi
+              delay=$((attempt * 20))
+              echo "$command failed; retrying after ${delay}s (attempt $((attempt + 1))/4)."
+              sleep "$delay"
+            done
+          }
+          retry_flutter_build flutter build apk --release
+          retry_flutter_build flutter build appbundle --release
 
       - name: Verify Release APK and AAB signatures
         if: steps.signing.outputs.available == 'true'
