@@ -375,6 +375,90 @@ FOR EACH ROW
 EXECUTE FUNCTION private.guard_app_business_writes_during_maintenance();
 
 
+
+
+-- Canonicalize phone identities for domestic Yemen formats and full E.164
+-- international numbers; do not authorize notifications on a 9-digit suffix alone.
+CREATE OR REPLACE FUNCTION private.normalize_notification_phone(p_phone text)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO public, private, pg_temp
+AS $function$
+DECLARE
+  v_digits text := regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g');
+BEGIN
+  IF v_digits = '' THEN
+    RETURN '';
+  END IF;
+
+  IF left(v_digits, 2) = '00' THEN
+    v_digits := substring(v_digits FROM 3);
+  END IF;
+
+  IF left(v_digits, 3) = '967' AND length(v_digits) = 12 THEN
+    RETURN v_digits;
+  END IF;
+
+  IF length(v_digits) = 9 AND left(v_digits, 1) = '7' THEN
+    RETURN '967' || v_digits;
+  END IF;
+
+  IF length(v_digits) = 10 AND left(v_digits, 1) = '0' THEN
+    RETURN '967' || substring(v_digits FROM 2);
+  END IF;
+
+  RETURN v_digits;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION private.can_access_notification(
+  p_recipient_role text,
+  p_recipient_id text
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path TO public, private, auth, pg_temp
+AS $function$
+  SELECT CASE lower(coalesce(p_recipient_role, ''))
+    WHEN 'admin' THEN public.is_admin()
+    WHEN 'courier' THEN EXISTS (
+      SELECT 1
+      FROM public.couriers c
+      WHERE c.auth_user_id = auth.uid()
+        AND auth.uid() IS NOT NULL
+        AND lower(coalesce(c.status, '')) NOT IN ('disabled', 'suspended', 'banned')
+        AND (
+          c.id::text = coalesce(p_recipient_id, '')
+          OR coalesce(c.delivery_man_id, '') = coalesce(p_recipient_id, '')
+          OR lower(coalesce(c.name, '')) = lower(coalesce(p_recipient_id, ''))
+        )
+    )
+    WHEN 'customer' THEN EXISTS (
+      SELECT 1
+      FROM auth.users u
+      JOIN public.customers c
+        ON private.normalize_notification_phone(c.phone) =
+           private.normalize_notification_phone(u.phone)
+      WHERE u.id = auth.uid()
+        AND private.normalize_notification_phone(u.phone) <> ''
+        AND private.normalize_notification_phone(p_recipient_id) =
+            private.normalize_notification_phone(c.phone)
+    )
+    ELSE false
+  END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.normalize_notification_phone(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.can_access_notification(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.can_access_notification(text, text) TO authenticated;
+ALTER FUNCTION private.normalize_notification_phone(text)
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION private.can_access_notification(text, text)
+  SET search_path TO public, private, auth, pg_temp;
+
 -- During maintenance also stop profile, courier, location, address, rating and
 -- order-detail writes from older app versions. Admins retain access.
 DO $block$
