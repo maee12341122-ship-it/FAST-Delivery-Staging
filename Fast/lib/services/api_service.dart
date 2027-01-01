@@ -26,7 +26,8 @@ class ApiService {
   static const Duration _otpTimeout = Duration(seconds: 12);
   static bool _isCreatingOrder = false;
 
-  // FAST Delivery uses Supabase directly. No external Node.js API is configured.\n  static const String baseUrl = '';
+  // FAST Delivery uses Supabase directly. No external Node.js API is configured.
+  static const String baseUrl = '';
 
   static const String supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
