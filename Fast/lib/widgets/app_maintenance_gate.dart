@@ -67,7 +67,7 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
     try {
       await widget.onAdminLogin();
     } finally {
-      if (mounted && !widget.appState.isAdminLoggedIn) {
+      if (mounted) {
         setState(() => _allowAdminLoginRoute = false);
       }
     }
