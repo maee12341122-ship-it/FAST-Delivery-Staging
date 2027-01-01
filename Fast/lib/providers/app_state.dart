@@ -3596,7 +3596,7 @@ class AppState extends ChangeNotifier {
             await _dispatchUnifiedPushEvent(
               recipientType: 'customer',
               recipientId: custPhone,
-              title: 'رسالة من المندوب على الطلب #$parsedId 💬',
+              title: 'رسالة جديدة من المندوب 💬',
               body: notifPreview,
               eventType: 'chat_message',
               orderId: parsedId,
@@ -3610,7 +3610,7 @@ class AppState extends ChangeNotifier {
           await _dispatchUnifiedPushEvent(
             recipientType: 'customer',
             recipientId: custPhone,
-            title: 'رسالة من الإدارة على الطلب #$parsedId 💬',
+            title: 'رسالة جديدة من الإدارة 💬',
             body: notifPreview,
             eventType: 'chat_message',
             orderId: parsedId,
@@ -6593,8 +6593,8 @@ class AppState extends ChangeNotifier {
         recipientType: 'customer',
         recipientId: custPhone,
         title: isReassignOnly
-            ? 'تم تعيين مندوب جديد لطلبك #$orderId 🛵'
-            : 'تم تسعير توصيل طلبك #$orderId 💰',
+            ? 'تم تعيين مندوب جديد لطلبك 🛵'
+            : 'تم تسعير توصيل طلبك 💰',
         body: bodyText,
         eventType: isReassignOnly ? 'courier_reassigned' : 'pricing_sent',
         orderId: parsedId,
@@ -6726,7 +6726,7 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
         recipientId: custPhone,
-        title: 'تم تحديد السعر النهائي لطلبك #$orderId 🧾',
+        title: 'تم تحديد السعر النهائي لطلبك 🧾',
         body:
             'المنتجات: ${combinedProductsTotal.toStringAsFixed(0)} ر.ي • رسوم التوصيل: ${resolvedDeliveryFee.toStringAsFixed(0)} ر.ي • الإجمالي: ${total.toStringAsFixed(0)} ر.ي. يرجى الموافقة على الطلب.',
         eventType: 'final_pricing_sent',
@@ -6964,7 +6964,7 @@ class AppState extends ChangeNotifier {
       unawaited(_dispatchUnifiedPushEvent(
         recipientType: 'customer',
         recipientId: custPhone,
-        title: 'قبل المندوب طلبك #$orderId 🛵',
+        title: 'قبل المندوب طلبك 🛵',
         body: 'المندوب $cleanCourier في طريقه لتجهيز وتوصيل طلبك.',
         eventType: 'courier_assigned',
         orderId: parsedId,
@@ -7097,21 +7097,21 @@ class AppState extends ChangeNotifier {
       String eventType = cleanStatus;
 
       if (cleanStatus == 'onTheWay' || cleanStatus == 'on_the_way') {
-        title = 'المندوب في الطريق إليك #$orderId 🚀';
+        title = 'المندوب في الطريق إليك 🚀';
         body = 'طلبك الآن في طريقه إلى موقعك.';
         eventType = 'on_the_way';
       } else if (cleanStatus == 'arrivedToCustomer' ||
           cleanStatus == 'arrived') {
-        title = 'وصل المندوب إلى موقعك #$orderId 📍';
+        title = 'وصل المندوب إلى موقعك 📍';
         body = 'المندوب بانتظارك لاستلام الطلب.';
         eventType = 'arrived';
       } else if (cleanStatus == 'delivered') {
-        title = 'تم تسليم طلبك #$orderId بنجاح ✅';
+        title = 'تم تسليم طلبك بنجاح ✅';
         body = 'نتمنى لك تجربة موفقة، يسعدنا تقييمك للمندوب والمطعم ⭐.';
         eventType = 'delivered';
       } else if (cleanStatus == 'cancelled' ||
           cleanStatus == 'cancelledByCustomer') {
-        title = 'تم إلغاء الطلب #$orderId 🚫';
+        title = 'تم إلغاء طلبك 🚫';
         body = 'تم إلغاء الطلب.';
         eventType = 'cancelled';
       }
