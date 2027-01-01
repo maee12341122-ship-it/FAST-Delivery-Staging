@@ -5,7 +5,7 @@ CREATE OR REPLACE FUNCTION private.ensure_order_tracking_code()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, private, pg_temp
+SET search_path = public, private, extensions, pg_temp
 AS $$
 DECLARE
   v_code text;
@@ -66,7 +66,7 @@ CREATE OR REPLACE FUNCTION private.sanitize_customer_order_reference()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, private, pg_temp
+SET search_path = public, private, extensions, pg_temp
 AS $$
 DECLARE
   v_tracking_code text;
@@ -116,7 +116,7 @@ CREATE OR REPLACE FUNCTION private.notify_customer_on_pricing_values_change()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, private, pg_temp
+SET search_path = public, private, extensions, pg_temp
 AS $$
 DECLARE
   v_digits text;
