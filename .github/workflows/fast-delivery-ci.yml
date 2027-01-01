@@ -2,7 +2,7 @@ name: FAST Delivery - Quality and Android Builds
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'audit/**']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -136,3 +136,24 @@ jobs:
             Fast/build/app/outputs/bundle/release/app-release.aab
             Fast/build/signing-mode.txt
           retention-days: 14
+
+  backend-quality:
+    name: Backend domain tests and syntax checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Fast/backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run backend domain tests
+        run: npm test
+
+      - name: Check backend JavaScript syntax
+        run: npm run check
