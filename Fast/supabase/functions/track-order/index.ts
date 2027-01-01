@@ -50,34 +50,33 @@ Deno.serve(async (req) => {
     return Response.json({ error: 'Invalid JSON' }, { status: 400, headers: cors });
   }
 
-  const id = String(b.orderId ?? '').trim();
   const phone = normalizePhone(String(b.phone ?? ''));
-  const token = String(b.trackingCode ?? '').trim().toUpperCase();
+  const token = String(b.trackingCode ?? b.tracking_code ?? '').trim().toUpperCase();
 
-  if (!id || phone.length < 10 || !/^[A-F0-9]{24}$/.test(token)) {
-    return Response.json({ error: 'بيانات المتابعة غير صحيحة' }, { status: 400, headers: cors });
+  if (phone.length < 9 || !/^[A-F0-9]{24}$/.test(token)) {
+    return Response.json({ error: 'بيانات المتابعة أو رمز التتبع غير صحيحة' }, { status: 400, headers: cors });
   }
 
   const db = createClient(url, key, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  // استعلام واحد مع توحيد رسالة الخطأ لمنع تخمين أرقام الطلبات والهواتف
+  // الرمز العشوائي عالي العشوائية هو مفتاح البحث؛ لا يحتاج العميل إلى معرفة رقم الطلب التسلسلي.
+  const expectedHash = await sha256(token);
   const { data, error } = await db
     .from('orders')
     .select(
-      'id,customer_name,phone,address,items_description,products_total,delivery_fee,total_price,status,date,admin_message,payment_status,assigned_courier,tracking_code_hash',
+      'id,customer_name,phone,address,items_description,products_total,delivery_fee,total_price,status,date,admin_message,payment_status,assigned_courier,tracking_code_hash,tracking_code',
     )
-    .eq('id', id)
-    .eq('phone', phone)
+    .eq('tracking_code_hash', expectedHash)
     .maybeSingle();
 
-  const expectedHash = await sha256(token);
   if (
     error ||
     !data ||
     !data.tracking_code_hash ||
-    !timingSafeEqual(data.tracking_code_hash, expectedHash)
+    !timingSafeEqual(data.tracking_code_hash, expectedHash) ||
+    normalizePhone(String(data.phone ?? '')) !== phone
   ) {
     return Response.json(
       { error: 'بيانات الطلب أو رمز المتابعة غير صحيحة' },
