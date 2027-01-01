@@ -2511,81 +2511,78 @@ class _AdminScreenState extends State<AdminScreen>
                               fontSize: 12,
                               fontWeight: FontWeight.bold)),
                       const SizedBox(height: 8),
-                      Row(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _feeControllers[orderId],
-                              keyboardType: TextInputType.number,
-                              textInputAction: TextInputAction.done,
-                              scrollPadding: const EdgeInsets.only(
-                                bottom: 180,
-                                top: 24,
-                              ),
-                              style: const TextStyle(color: Colors.white),
-                              decoration: const InputDecoration(
-                                labelText: 'رسوم التوصيل (ر.ي)',
-                                labelStyle:
-                                    TextStyle(color: Colors.grey, fontSize: 12),
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
+                          TextField(
+                            controller: _feeControllers[orderId],
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.done,
+                            scrollPadding: const EdgeInsets.only(
+                              bottom: 180,
+                              top: 24,
+                            ),
+                            style: const TextStyle(color: Colors.white),
+                            decoration: const InputDecoration(
+                              labelText: 'رسوم التوصيل (ر.ي)',
+                              labelStyle:
+                                  TextStyle(color: Colors.grey, fontSize: 12),
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              value: _selectedCouriersForOrder[orderId],
-                              dropdownColor: const Color(0xFF1E1E1E),
-                              style: const TextStyle(
-                                  color: Colors.white, fontSize: 12),
-                              decoration: const InputDecoration(
-                                labelText: 'اختر المندوب (بالدور)',
-                                labelStyle:
-                                    TextStyle(color: Colors.grey, fontSize: 12),
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                              onTap: () {
-                                unawaited(appState.fetchCouriersFromSupabase());
-                              },
-                              items: couriersInTurn
-                                  .where((c) =>
-                                      c['status']?.toString() != 'disabled')
-                                  .map<DropdownMenuItem<String>>((courier) {
-                                final cMap =
-                                    Map<String, dynamic>.from(courier);
-                                final name = cMap['name']?.toString() ??
-                                    cMap['full_name']?.toString() ??
-                                    'مندوب';
-                                final busy = _isCourierBusy(appState, cMap);
-                                final checkedIn =
-                                    _isCourierCheckedInToday(appState, cMap);
-                                return DropdownMenuItem<String>(
-                                  value: name,
-                                  child: Text(
-                                    !checkedIn
-                                        ? '$name (غير مداوم)'
-                                        : '$name (${busy ? 'مشغول' : 'متاح'})',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: !checkedIn
-                                          ? Colors.redAccent
-                                          : busy
-                                              ? Colors.orangeAccent
-                                              : Colors.greenAccent,
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() {
-                                    _selectedCouriersForOrder[orderId] = val;
-                                  });
-                                }
-                              },
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<String>(
+                            value: _selectedCouriersForOrder[orderId],
+                            isExpanded: true,
+                            dropdownColor: const Color(0xFF1E1E1E),
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 12),
+                            decoration: const InputDecoration(
+                              labelText: 'اختر المندوب (بالدور)',
+                              labelStyle:
+                                  TextStyle(color: Colors.grey, fontSize: 12),
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
+                            onTap: () {
+                              unawaited(appState.fetchCouriersFromSupabase());
+                            },
+                            items: couriersInTurn
+                                .where((c) =>
+                                    c['status']?.toString() != 'disabled')
+                                .map<DropdownMenuItem<String>>((courier) {
+                              final cMap = Map<String, dynamic>.from(courier);
+                              final name = cMap['name']?.toString() ??
+                                  cMap['full_name']?.toString() ??
+                                  'مندوب';
+                              final busy = _isCourierBusy(appState, cMap);
+                              final checkedIn =
+                                  _isCourierCheckedInToday(appState, cMap);
+                              return DropdownMenuItem<String>(
+                                value: name,
+                                child: Text(
+                                  !checkedIn
+                                      ? '$name (غير مداوم)'
+                                      : '$name (${busy ? 'مشغول' : 'متاح'})',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: !checkedIn
+                                        ? Colors.redAccent
+                                        : busy
+                                            ? Colors.orangeAccent
+                                            : Colors.greenAccent,
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() {
+                                  _selectedCouriersForOrder[orderId] = val;
+                                });
+                              }
+                            },
                           ),
                         ],
                       ),
