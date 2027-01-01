@@ -26,6 +26,20 @@ REVOKE ALL PRIVILEGES ON TABLE public.app_runtime_control FROM PUBLIC, anon, aut
 -- All reads and writes are exposed only through the narrowly-scoped RPCs below.
 -- There are intentionally no client table policies.
 
+
+CREATE TABLE IF NOT EXISTS public.admin_broadcasts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_by uuid,
+  audience text NOT NULL CHECK (audience IN ('all', 'customers', 'couriers', 'admins')),
+  title text NOT NULL,
+  body text NOT NULL,
+  recipient_count integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.admin_broadcasts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.admin_broadcasts FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION private.app_maintenance_is_active()
 RETURNS boolean
 LANGUAGE sql
@@ -110,6 +124,12 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
+  INSERT INTO public.admin_broadcasts (
+    id, created_by, audience, title, body, recipient_count
+  ) VALUES (
+    v_batch, auth.uid(), v_audience, v_title, v_body, 0
+  );
+
   WITH recipients AS (
     SELECT DISTINCT
       'customer'::text AS recipient_role,
@@ -171,11 +191,54 @@ BEGIN
 
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
+  UPDATE public.admin_broadcasts
+  SET recipient_count = v_count
+  WHERE id = v_batch;
+
   RETURN jsonb_build_object(
     'ok', true,
     'broadcast_id', v_batch,
     'audience', v_audience,
     'recipient_count', v_count
+  );
+END;
+$function$;
+
+
+CREATE OR REPLACE FUNCTION public.admin_list_broadcasts()
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO public, private, pg_temp
+AS $function$
+BEGIN
+  IF NOT private.is_admin() THEN
+    RAISE EXCEPTION 'غير مصرح: سجل الإشعارات للمشرف فقط.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN COALESCE(
+    (
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'id', b.id,
+          'audience', b.audience,
+          'title', b.title,
+          'body', b.body,
+          'recipient_count', b.recipient_count,
+          'created_at', b.created_at
+        )
+        ORDER BY b.created_at DESC
+      )
+      FROM (
+        SELECT *
+        FROM public.admin_broadcasts
+        ORDER BY created_at DESC
+        LIMIT 40
+      ) b
+    ),
+    '[]'::jsonb
   );
 END;
 $function$;
@@ -321,10 +384,12 @@ REVOKE ALL ON FUNCTION private.app_maintenance_is_active() FROM PUBLIC, anon, au
 REVOKE ALL ON FUNCTION private.guard_app_business_writes_during_maintenance() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.get_app_runtime_control() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.admin_send_broadcast(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_list_broadcasts() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.get_app_runtime_control() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_send_broadcast(text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_list_broadcasts() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz) TO authenticated;
 
 ALTER FUNCTION private.app_maintenance_is_active()
@@ -334,6 +399,8 @@ ALTER FUNCTION private.guard_app_business_writes_during_maintenance()
 ALTER FUNCTION public.get_app_runtime_control()
   SET search_path TO public, private, pg_temp;
 ALTER FUNCTION public.admin_send_broadcast(text, text, text)
+  SET search_path TO public, private, pg_temp;
+ALTER FUNCTION public.admin_list_broadcasts()
   SET search_path TO public, private, pg_temp;
 ALTER FUNCTION public.admin_update_app_runtime_control(boolean, text, timestamptz, timestamptz)
   SET search_path TO public, private, pg_temp;
