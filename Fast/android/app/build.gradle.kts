@@ -9,9 +9,12 @@ plugins {
 }
 
 val isCiBuild = System.getenv("CI")?.equals("true", ignoreCase = true) == true
-val isCiReleaseBuild = isCiBuild && gradle.startParameter.taskNames.any {
-    it.contains("Release", ignoreCase = true)
-}
+// The release workflow explicitly enables this only in the signed-release job.
+// Do not infer the variant from Gradle task names: Flutter can invoke Gradle indirectly.
+val isCiReleaseBuild = isCiBuild &&
+    System.getenv("FAST_CI_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
+
+logger.lifecycle("FAST Android CI release signing enabled: $isCiReleaseBuild")
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 
