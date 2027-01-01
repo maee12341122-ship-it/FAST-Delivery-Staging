@@ -407,7 +407,7 @@ async function sendFcmPushNotification({
 
     if (persistNotification && cleanRole && cleanRole !== 'general') {
       const dedupeKey = `${cleanRole}|${cleanRecipientId}|${cleanEvent}|${cleanOrderId}|${Math.floor(now / 5000)}`;
-      await supabase
+      const { error: notificationError } = await supabase
         .from('notifications')
         .upsert(
           {
@@ -423,8 +423,12 @@ async function sendFcmPushNotification({
             is_read: false,
           },
           { onConflict: 'recipient_role,recipient_id,dedupe_key' }
-        )
-        .catch(() => {});
+        );
+
+      if (notificationError) throw notificationError;
+
+      // The notifications INSERT trigger is the single push dispatcher.
+      return { sent: true, queued: true, dispatchedByTrigger: true };
     }
 
     const tokens = await resolveFcmTokensForRecipient({
