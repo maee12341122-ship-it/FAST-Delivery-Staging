@@ -1,6 +1,6 @@
 import 'dart:async';
-import '../services/fcm_push_service.dart';
 import 'dart:convert';
+import '../services/fcm_push_service.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -2924,7 +2924,7 @@ class AppState extends ChangeNotifier {
       ratedCourierOrderStars[intOrderId] = rating.round().clamp(1, 5);
       await fetchCourierAverages();
       _safeNotifyListeners();
-} catch (e) {
+    } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
     }
@@ -3308,8 +3308,6 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
     }
-
-
 
     if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
