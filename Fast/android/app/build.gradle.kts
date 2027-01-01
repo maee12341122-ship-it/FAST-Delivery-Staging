@@ -9,6 +9,9 @@ plugins {
 }
 
 val isCiBuild = System.getenv("CI")?.equals("true", ignoreCase = true) == true
+val isCiReleaseBuild = isCiBuild && gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 
@@ -21,7 +24,7 @@ val cmKeystorePassword = System.getenv("CM_KEYSTORE_PASSWORD")
 val cmKeyAlias = System.getenv("CM_KEY_ALIAS")
 val cmKeyPassword = System.getenv("CM_KEY_PASSWORD")
 
-if (isCiBuild) {
+if (isCiReleaseBuild) {
     val missingSigningVariables = listOf(
         "CM_KEYSTORE_PATH" to cmKeystorePath,
         "CM_KEYSTORE_PASSWORD" to cmKeystorePassword,
@@ -65,7 +68,7 @@ android {
 
     signingConfigs {
         create("release") {
-            if (isCiBuild) {
+            if (isCiReleaseBuild) {
                 // Codemagic injects these values from Code signing identities.
                 storeFile = file(requireNotNull(cmKeystorePath))
                 storePassword = requireNotNull(cmKeystorePassword)
