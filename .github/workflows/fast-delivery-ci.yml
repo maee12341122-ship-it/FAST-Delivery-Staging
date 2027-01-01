@@ -211,8 +211,23 @@ jobs:
           test -f "$AAB_PATH"
           test -n "$APKSIGNER"
 
-          APK_SHA1="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/Signer #1 certificate SHA-1 digest:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          # apksigner may emit certificate details to stderr on some Android Build Tools versions.
+          APK_CERT_OUTPUT="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1)"
+          APK_SHA1="$(printf '%s\\n' "$APK_CERT_OUTPUT" | awk '
+            tolower($0) ~ /certificate sha-?1 digest:/ {
+              sub(/^.*digest:[[:space:]]*/, "", $0)
+              gsub(/[^[:xdigit:]]/, "", $0)
+              print toupper($0)
+              exit
+            }
+          ')"
           AAB_SHA1="$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null | awk -F': ' '/SHA1:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          if [[ -z "$APK_SHA1" ]]; then
+            echo "::group::apksigner certificate output (diagnostic)"
+            printf '%s\\n' "$APK_CERT_OUTPUT"
+            echo "::endgroup::"
+          fi
 
           echo "APK signer certificate SHA-1: ${APK_SHA1:-<missing>}"
           echo "AAB signer certificate SHA-1: ${AAB_SHA1:-<missing>}"
