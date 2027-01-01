@@ -150,7 +150,7 @@ class OrderController extends GetxController {
           if (fcmToken.isNotEmpty) {
             await NotificationService.sendNotificationToUser(
               targetPlayerId: fcmToken,
-              title: 'تحديث حالة الطلب #$orderId 🔔',
+              title: 'تحديث حالة طلبك 🔔',
               body: 'تم تحديث حالة طلبك إلى: ${OrderStatuses.label(newStatus)}',
               orderId: orderId,
               eventType: 'order_status_updated',
