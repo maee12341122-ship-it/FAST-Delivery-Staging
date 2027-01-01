@@ -4,7 +4,7 @@ workflows:
     max_build_duration: 90
     working_directory: .
     environment:
-      flutter: stable
+      flutter: '3.50.0'
       android_signing:
         - fast_delivery_upload
     cache:
