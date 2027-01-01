@@ -114,6 +114,20 @@ class AppControlService {
     throw const FormatException('لم يستلم التطبيق تأكيد تحديث حالة الصيانة.');
   }
 
+  static Future<List<Map<String, dynamic>>> fetchBroadcastHistory() async {
+    final dynamic response = await _client
+        .rpc('admin_list_broadcasts')
+        .timeout(const Duration(seconds: 15));
+
+    if (response is List) {
+      return response
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
   static Future<int> sendBroadcast({
     required String audience,
     required String title,
