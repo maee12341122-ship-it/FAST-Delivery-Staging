@@ -33,3 +33,19 @@ export function calculateDeliveryFee(distanceKm, baseFee, perKmFee) {
   if (distanceKm === null || distanceKm === undefined || !Number.isFinite(Number(distanceKm))) return base;
   return base + Math.ceil(Math.max(0, Number(distanceKm))) * rate;
 }
+
+/**
+ * Return the durable client request key accepted by all supported API payload
+ * versions. The Flutter app currently sends client_request_id.
+ */
+export function resolveClientOrderRequestKey(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  for (const field of ['client_request_id', 'client_request_key', 'idempotency_key']) {
+    const value = payload[field];
+    if (typeof value === 'string') {
+      const normalized = value.trim();
+      if (normalized) return normalized;
+    }
+  }
+  return null;
+}
