@@ -6586,7 +6586,7 @@ class AppState extends ChangeNotifier {
     final custPhone = _normalizePhone(updatedOrder['phone']?.toString() ?? '');
     if (custPhone.isNotEmpty && !isCourierPriced) {
       final bodyText = isReassignOnly
-          ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك #$orderId.'
+          ? 'تم تعيين مندوب جديد ($cleanCourier) لتوصيل طلبك.'
           : 'تم تحديد رسوم التوصيل (${deliveryFeeAmount.toStringAsFixed(0)} ر.ي) • الإجمالي: ${newTotal.toStringAsFixed(0)} ر.ي. يرجى تأكيد الطلب.';
 
       unawaited(_dispatchUnifiedPushEvent(
