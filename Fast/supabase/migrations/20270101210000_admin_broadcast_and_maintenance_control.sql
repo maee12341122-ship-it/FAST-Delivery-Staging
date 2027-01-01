@@ -131,20 +131,14 @@ BEGIN
   );
 
   WITH recipients AS (
+    -- Preserve each customer's exact stored phone value so the existing FCM
+    -- token resolver can match domestic and international number formats.
     SELECT DISTINCT
       'customer'::text AS recipient_role,
-      CASE
-        WHEN digits LIKE '00967%' AND length(digits) > 9 THEN substring(digits FROM 6)
-        WHEN digits LIKE '967%' AND length(digits) > 9 THEN substring(digits FROM 4)
-        WHEN digits LIKE '0%' AND length(digits) > 9 THEN substring(digits FROM 2)
-        ELSE digits
-      END AS recipient_id
-    FROM (
-      SELECT regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') AS digits
-      FROM public.customers c
-      WHERE v_audience IN ('all', 'customers')
-    ) normalized_customers
-    WHERE digits <> ''
+      trim(c.phone) AS recipient_id
+    FROM public.customers c
+    WHERE v_audience IN ('all', 'customers')
+      AND nullif(trim(c.phone), '') IS NOT NULL
     UNION
     SELECT DISTINCT
       'courier'::text,
@@ -379,6 +373,40 @@ CREATE TRIGGER trg_guard_messages_during_app_maintenance
 BEFORE INSERT OR UPDATE OR DELETE ON public.messages
 FOR EACH ROW
 EXECUTE FUNCTION private.guard_app_business_writes_during_maintenance();
+
+
+-- During maintenance also stop profile, courier, location, address, rating and
+-- order-detail writes from older app versions. Admins retain access.
+DO $block$
+DECLARE
+  v_table text;
+BEGIN
+  FOREACH v_table IN ARRAY ARRAY[
+    'customers',
+    'couriers',
+    'customer_addresses',
+    'user_addresses',
+    'courier_locations',
+    'order_items',
+    'order_status_history',
+    'ratings_and_reviews',
+    'courier_ratings'
+  ] LOOP
+    IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
+      EXECUTE format(
+        'DROP TRIGGER IF EXISTS %I ON public.%I',
+        'trg_guard_' || v_table || '_during_app_maintenance',
+        v_table
+      );
+      EXECUTE format(
+        'CREATE TRIGGER %I BEFORE INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION private.guard_app_business_writes_during_maintenance()',
+        'trg_guard_' || v_table || '_during_app_maintenance',
+        v_table
+      );
+    END IF;
+  END LOOP;
+END;
+$block$;
 
 REVOKE ALL ON FUNCTION private.app_maintenance_is_active() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION private.guard_app_business_writes_during_maintenance() FROM PUBLIC, anon, authenticated;
