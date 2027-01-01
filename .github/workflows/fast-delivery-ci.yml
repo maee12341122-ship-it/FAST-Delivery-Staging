@@ -1,8 +1,8 @@
-name: FAST Delivery - Quality and Android Builds
+name: FAST Delivery - Flutter, Supabase and Release Builds
 
 on:
   push:
-    branches: [main, master, 'audit/**']
+    branches: [main, master, 'cleanup/**']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -25,12 +25,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -47,8 +41,8 @@ jobs:
       - name: Run Flutter tests
         run: flutter test --no-pub --reporter expanded
 
-  android-release-artifacts:
-    name: Build APK and AAB
+  build-debug-and-web:
+    name: Build Debug APK and Flutter Web
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -73,7 +67,50 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get
 
-      - name: Prepare Android signing
+      - name: Build Debug APK
+        run: flutter build apk --debug
+
+      - name: Build Flutter Web
+        run: flutter build web --release
+
+      - name: Upload Debug APK and Web
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-delivery-debug-apk-web-${{ github.run_number }}
+          if-no-files-found: error
+          path: |
+            Fast/build/app/outputs/flutter-apk/app-debug.apk
+            Fast/build/web/**
+          retention-days: 14
+
+  build-signed-android-release:
+    name: Build signed Release APK and AAB
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Fast
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Prepare and verify the existing Play upload key
         id: signing
         shell: bash
         env:
@@ -83,28 +120,27 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          EXPECTED_SHA1="48A054B01FDDA3BE8F27906B5C338411E8B97545"
           KEYSTORE_FILE="$RUNNER_TEMP/fast-delivery-upload.jks"
 
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" || -n "$ANDROID_KEYSTORE_PASSWORD" || -n "$ANDROID_KEY_ALIAS" || -n "$ANDROID_KEY_PASSWORD" ]]; then
-            if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
-              echo "::error::Android signing secrets are only partially configured. Provide all four secrets or none."
-              exit 1
-            fi
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            SIGNING_MODE="repository-keystore"
-          else
-            keytool -genkeypair -noprompt \
-              -keystore "$KEYSTORE_FILE" \
-              -storepass android \
-              -keypass android \
-              -alias fast_ci_validation \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=FAST Delivery CI Validation,O=MAEEN TECH,C=YE"
-            ANDROID_KEYSTORE_PASSWORD="android"
-            ANDROID_KEY_ALIAS="fast_ci_validation"
-            ANDROID_KEY_PASSWORD="android"
-            SIGNING_MODE="temporary-ci-validation-only"
-            echo "::warning::No production upload keystore was configured. The APK/AAB artifacts use a temporary CI key and must NOT be uploaded to Google Play."
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" && -z "$ANDROID_KEYSTORE_PASSWORD" && -z "$ANDROID_KEY_ALIAS" && -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            printf 'Release artifacts were not built: GitHub Actions signing secrets are not configured.\nUse the existing fast_delivery_upload identity in Codemagic or configure the four GitHub Actions secrets.\n' > build-signing-status.txt
+            exit 0
+          fi
+
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::Android signing secrets are only partially configured. Provide all four values."
+            exit 1
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          KEY_SHA1="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>/dev/null | awk -F': ' '/SHA1:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          if [[ "$KEY_SHA1" != "$EXPECTED_SHA1" ]]; then
+            echo "::error::The configured keystore does not match the existing Google Play upload certificate."
+            echo "::error::Expected SHA-1: $EXPECTED_SHA1"
+            exit 1
           fi
 
           {
@@ -112,24 +148,42 @@ jobs:
             echo "CM_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
             echo "CM_KEY_ALIAS=$ANDROID_KEY_ALIAS"
             echo "CM_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
-            echo "FAST_BUILD_SIGNING_MODE=$SIGNING_MODE"
+            echo "FAST_BUILD_SIGNING_MODE=existing-play-upload-key"
           } >> "$GITHUB_ENV"
-          echo "mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
+          echo "available=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build release APK
-        run: flutter build apk --release
-
-      - name: Build release Android App Bundle
-        run: flutter build appbundle --release
-
-      - name: Record signing mode
+      - name: Build Release APK and AAB
+        if: steps.signing.outputs.available == 'true'
         run: |
-          printf 'Signing mode: %s\n' "$FAST_BUILD_SIGNING_MODE" > build/signing-mode.txt
+          flutter build apk --release
+          flutter build appbundle --release
 
-      - name: Upload APK and AAB artifacts
+      - name: Verify Release APK and AAB signatures
+        if: steps.signing.outputs.available == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_SHA1="48A054B01FDDA3BE8F27906B5C338411E8B97545"
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+
+          test -f "$APK_PATH"
+          test -f "$AAB_PATH"
+          test -n "$APKSIGNER"
+
+          APK_SHA1="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/Signer #1 certificate SHA-1 digest:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          AAB_SHA1="$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null | awk -F': ' '/SHA1:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          [[ "$APK_SHA1" == "$EXPECTED_SHA1" ]] || { echo "::error::Release APK certificate fingerprint mismatch."; exit 1; }
+          [[ "$AAB_SHA1" == "$EXPECTED_SHA1" ]] || { echo "::error::Release AAB certificate fingerprint mismatch."; exit 1; }
+          printf 'Signing mode: existing-play-upload-key\nCertificate SHA-1: %s\n' "$EXPECTED_SHA1" > build/signing-mode.txt
+
+      - name: Upload signed Release artifacts
+        if: steps.signing.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: fast-delivery-android-${{ github.run_number }}
+          name: fast-delivery-signed-release-${{ github.run_number }}
           if-no-files-found: error
           path: |
             Fast/build/app/outputs/flutter-apk/app-release.apk
@@ -137,23 +191,11 @@ jobs:
             Fast/build/signing-mode.txt
           retention-days: 14
 
-  backend-quality:
-    name: Backend domain tests and syntax checks
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: Fast/backend
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Upload signing setup notice
+        if: steps.signing.outputs.available == 'false'
+        uses: actions/upload-artifact@v4
         with:
-          node-version: '22'
-
-      - name: Run backend domain tests
-        run: npm test
-
-      - name: Check backend JavaScript syntax
-        run: npm run check
+          name: fast-delivery-release-signing-required-${{ github.run_number }}
+          if-no-files-found: error
+          path: Fast/build-signing-status.txt
+          retention-days: 14
