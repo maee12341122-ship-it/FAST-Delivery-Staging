@@ -1,62 +1,75 @@
-# FAST Delivery Taiz — تجهيز Flutter للبناء
+# FAST Delivery Taiz — Flutter + Supabase + Firebase Messaging
 
-هذه النسخة تحافظ على ملفات `lib` الأصلية، وتضيف ملفات المشروع الأساسية الناقصة لبناء Android APK وFlutter Web.
+## التقنية المعتمدة
 
-## الإصدارات
+- **Flutter / Dart** لتطبيق Android والويب.
+- **Supabase** لقاعدة البيانات والمصادقة وRealtime وEdge Functions.
+- **Firebase Cloud Messaging (FCM)** لإشعارات Android.
+- لا يوجد خادم Node.js مستقل في هذا المشروع. تم حذف نموذج Express القديم وتعطيل عنوان `BACKEND_URL`; التطبيق يتعامل مباشرة مع Supabase وSupabase Edge Functions.
+- وظائف Supabase Edge Functions تعمل داخل بيئة Supabase (Deno)، وليست خادم Node.js مستقلًا.
 
-- Flutter: `3.50.0` (Dart `3.14` ضمن هذه السلسلة).
-- Java: `17`.
-- Android Gradle Plugin: `8.13.2`، وGradle Wrapper: `8.13`.
-- Android: `compileSdk/targetSdk` من Flutter، والحد الأدنى يعتمد قيمة Flutter الحالية (API 24 في Flutter 3.50).
-- اسم حزمة Dart: `fast` حتى تعمل الاستيرادات الموجودة مثل `package:fast/...`.
-- Android applicationId: `com.fast.deliverytaiz`؛ غُيّر/أُنشئ هنا لأن ملفات Android الأصلية لم تكن ضمن الأرشيف.
+## هوية تطبيق Android
 
-ثبتُّ إصداراتًا محافظة لبعض الإضافات التي يستعمل كودك واجهاتها القديمة (خصوصًا `share_plus` و`flutter_local_notifications`) حتى لا نضطر لإعادة كتابة الشاشات.
+- Android `applicationId`: `com.maeen.fast_delivery`.
+- Firebase Android package في `google-services.json`: `com.maeen.fast_delivery`.
+- **لا تغيّر applicationId** عند بناء تحديث للتطبيق المنشور على Google Play.
+- إصدار Flutter الحالي: `1.0.6+6`. تأكد أن `versionCode` في Google Play أقل من رقم البناء الجديد قبل رفع AAB؛ يجب أن يكون رقم البناء أعلى من آخر إصدار مرفوع.
 
-## تشغيل محلي على الكمبيوتر
+## ملفات البناء
 
-من مجلد المشروع نفسه (المجلد الذي يحتوي `pubspec.yaml`):
+ملف Codemagic موجود في جذر مستودع GitHub: `codemagic.yaml`، ويحدد `working_directory: Fast`.
+
+Workflow: `fast-delivery-full-build`
+
+النواتج:
+- `Fast/build/app/outputs/flutter-apk/app-debug.apk` — APK Debug للتجربة.
+- `Fast/build/app/outputs/flutter-apk/app-release.apk` — APK Release موقّع.
+- `Fast/build/app/outputs/bundle/release/app-release.aab` — AAB Release للنشر.
+- `Fast/build/web/` — ملفات Flutter Web.
+
+البناء ينفذ `flutter analyze` والاختبارات ثم يجهّز Debug APK وRelease APK وRelease AAB والويب.
+
+## توقيع Google Play
+
+يستخدم Codemagic هوية التوقيع المحفوظة لديه باسم `fast_delivery_upload`. يتحقق ملف البناء من أن بصمة شهادة التوقيع تطابق:
+
+`48A054B01FDDA3BE8F27906B5C338411E8B97545`
+
+هذا تحقق من بصمة الشهادة المسجلة داخل إعدادات المشروع، وليس فحصًا مباشرًا لحساب Play Console. قارنها مع **Upload key certificate SHA-1** في Play Console قبل رفع التحديث.
+
+لا ترسل ملف keystore أو كلمات مروره في المحادثة، ولا ترفعها إلى GitHub. اتركها في Code signing identities في Codemagic أو خزّن القيم اللازمة في GitHub Actions Secrets:
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+GitHub Actions لا يستخدم مفتاحًا مؤقتًا بديلًا. إذا لم تكن أسرار التوقيع مضبوطة، سيبني Debug/Web فقط ويظهر إشعار بأن Release يحتاج إعداد التوقيع.
+
+## Firebase Messaging
+
+تطبيق Android يستخدم `firebase_core` و`firebase_messaging`. وظيفة Supabase المسؤولة عن إرسال الإشعارات اسمها `send-fcm-push`، وتستخدم Firebase Cloud Messaging HTTP v1. لا توجد حزمة OneSignal في `pubspec.yaml`.
+
+إشعارات المتصفح Web ليست مفعّلة بمجرد نجاح تجميع الويب؛ تفعيلها يحتاج إعداد Firebase Web app options ومفتاح VAPID من Firebase Console.
+
+## إعدادات إضافية
+
+- خرائط Google: شاشة لوحة التوصيل تستخدم `google_maps_flutter`. قد تحتاج إلى `MAPS_API_KEY` في إعدادات البناء مع تفعيل Maps SDK for Android وMaps JavaScript API.
+- صور المنتجات: يدعم المشروع تجميع Flutter Web باستخدام bytes بدل الاعتماد على `dart:io File` في مسار رفع الصور.
+- ملف `Fast/supabase/archive/standalone_api_schema_reference.sql` محفوظ كمرجع تاريخي فقط. **لا تنفّذه** على قاعدة بيانات Supabase الحالية؛ مخطط التطبيق الفعلي تديره ملفات Supabase migrations الحالية.
+
+## بناء محلي
+
+من داخل مجلد `Fast` الذي يحتوي `pubspec.yaml`:
 
 ```bash
 flutter --version
-flutter clean
 flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug
 flutter build apk --release
+flutter build appbundle --release
 flutter build web --release
 ```
 
-النواتج:
-
-- APK: `build/app/outputs/flutter-apk/app-release.apk`
-- Web: محتويات `build/web/`
-
-## GitHub ثم Codemagic
-
-1. أنشئ مستودعًا جديدًا في GitHub.
-2. فك ضغط هذه النسخة، ثم ارفع **محتويات مجلد المشروع مباشرة** إلى جذر المستودع؛ يجب أن يظهر `pubspec.yaml` و`codemagic.yaml` في الصفحة الرئيسية للمستودع، وليس داخل مجلد فرعي اسمه `Fast`.
-3. افتح Codemagic وسجّل الدخول بحساب GitHub، ثم اختر **Add application** واربط المستودع.
-4. اختر Flutter، ثم افحص ملف الإعداد `codemagic.yaml` الموجود في جذر المستودع، واختر workflow باسم `FAST Delivery - APK + Web`.
-5. شغّل البناء. بعد اكتماله ستجد APK وملفات الويب ضمن Artifacts في صفحة البناء.
-6. لبناء APK تجريبي قابل للتثبيت لا تحتاج إلى keystore؛ الإعداد الحالي يوقّعه بمفتاح debug. للنشر على Google Play، ارفع keystore إنتاجيًا من **Code signing identities** في Codemagic، ثم أضف اسمه المرجعي تحت `environment.android_signing` في `codemagic.yaml`؛ عندها سيستخدم ملف Gradle متغيرات `CM_KEYSTORE_PATH` و`CM_KEYSTORE_PASSWORD` و`CM_KEY_ALIAS` و`CM_KEY_PASSWORD` تلقائيًا. احتفظ بنسخة آمنة من المفتاح ولا ترفعه إلى GitHub.
-
-ملف GitHub Actions الموجود أيضًا سيبني APK والويب عند الدفع إلى `main` أو `master`. إذا كنت تريد Codemagic وحده لتقليل البناء المكرر، عطّل workflow من تبويب Actions أو احذف trigger الدفع.
-
-## خرائط Google (اختياري)
-
-في `delivery_dashboard.dart` توجد شاشة تستخدم `google_maps_flutter`. أضف متغيرًا سريًا باسم `MAPS_API_KEY` في إعدادات البيئة في Codemagic وGitHub Actions، مع تفعيل Maps SDK for Android وMaps JavaScript API في Google Cloud. من دون المفتاح قد لا تظهر خريطة Google، بينما بقية التطبيق يمكن أن تبنى. شاشات `flutter_map` تعتمد على مزود خرائط الإنترنت الخاص بها.
-
-## قاعدة بيانات Supabase المرسلة
-
-تمت مقارنة أسماء الجداول والحقول المستخدمة من Flutter بالمخطط الذي أرسلته. يوجد اعتماد مباشر على الحقل `customers.onesignal_player_id` بينما هذا الحقل غير ظاهر في تعريف جدول `customers` المرفق. أضفت ملف `supabase/COMPATIBILITY_SQL.sql` وفيه إضافة آمنة واحدة باستخدام `IF NOT EXISTS`. نفّذها من Supabase SQL Editor بعد التأكد من نسختك الاحتياطية، ولا تشغّل ملفات SQL أخرى تلقائيًا.
-
-**تنبيه مهم:** الملف الموجود مسبقًا `supabase/migrations/202611060001_fast_security_and_compat.sql` يبدو غير متوافق مع المخطط الذي أرسلته: فهو يتعامل مع `customers.id` كما لو كان رقمًا متسلسلًا، بينما نوعه في مخططك `uuid`، كما يحاول وضع قيمة نصية افتراضية على `orders.id` مع أن نوعه `integer`. لم أعدّل هذا الملف ولم أطبّقه. لا تشغّله على قاعدة بياناتك قبل مراجعته وتصحيح جميع تعارضاته.
-
-يوجد أيضًا `backend/db/schema.sql` وهو تصميم مستقل لخادم Node/PostgreSQL ويختلف عن مخطط Supabase الحالي الذي أرسلته. لا تنفّذه على قاعدة بيانات التطبيق الحالية.
-
-## حدود مهمة قبل الإطلاق
-
-- OneSignal والإشعارات المحلية مهيأة أساسًا لتطبيق Android؛ لا تعتبر إشعارات الويب جاهزة بهذا الإعداد.
-- رفع صور المنتجات أصبح يستخدم bytes بدل `dart:io File` حتى لا يمنع تجميع الويب.
-- ملف Android أنشئ من الصفر؛ راجع `applicationId` قبل نشر التطبيق رسميًا، ولا تغيّره بعد أول نشر للمستخدمين إلا بخطة ترحيل تطبيق منفصلة.
-- APK الافتراضي عندما لا تضبط keystore يوقّع بمفتاح debug لتجربة التثبيت فقط. للنشر عبر Google Play اربط keystore إنتاجي في Codemagic ولا تفقده، لأن تحديث التطبيق يتطلب نفس مفتاح التوقيع.
-- هذا التجهيز يعيد ملفات البناء الناقصة ويعالج استيرادين مكسورين؛ لكنه لا يعني أن كل تدفقات قاعدة البيانات والصلاحيات وRLS والإشعارات قد اختُبرت على مشروع Supabase الحي.
+لبناء Release محليًا تحتاج ملف `android/key.properties` ومفتاح keystore الصحيح، أو استخدم Codemagic بهوية التوقيع المحفوظة. لا تحفظ ملف التوقيع داخل Git.
