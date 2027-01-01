@@ -2,7 +2,7 @@ name: FAST Delivery - Flutter, Supabase and Release Builds
 
 on:
   push:
-    branches: [main, master, 'cleanup/**']
+    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
