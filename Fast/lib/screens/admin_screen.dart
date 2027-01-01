@@ -2517,6 +2517,11 @@ class _AdminScreenState extends State<AdminScreen>
                             child: TextField(
                               controller: _feeControllers[orderId],
                               keyboardType: TextInputType.number,
+                              textInputAction: TextInputAction.done,
+                              scrollPadding: const EdgeInsets.only(
+                                bottom: 180,
+                                top: 24,
+                              ),
                               style: const TextStyle(color: Colors.white),
                               decoration: const InputDecoration(
                                 labelText: 'رسوم التوصيل (ر.ي)',
