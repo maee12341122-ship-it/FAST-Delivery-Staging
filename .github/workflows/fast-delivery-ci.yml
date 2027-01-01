@@ -178,17 +178,18 @@ jobs:
         run: |
           set -euo pipefail
           retry_flutter_build() {
-            local command="$1"
+            local -a command=( "$@" )
+            local description="$*"
             for attempt in 1 2 3 4; do
-              if $command; then
+              if "${command[@]}"; then
                 return 0
               fi
               if [[ "$attempt" -eq 4 ]]; then
-                echo "::error::$command failed after four attempts."
+                echo "::error::$description failed after four attempts."
                 return 1
               fi
               delay=$((attempt * 20))
-              echo "$command failed; retrying after ${delay}s (attempt $((attempt + 1))/4)."
+              echo "$description failed; retrying after ${delay}s (attempt $((attempt + 1))/4)."
               sleep "$delay"
             done
           }
