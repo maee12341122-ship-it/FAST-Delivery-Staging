@@ -1,0 +1,112 @@
+workflows:
+  fast-delivery-full-build:
+    name: FAST Delivery - Release APK, AAB, Debug APK & Web
+    max_build_duration: 90
+    working_directory: Fast
+    environment:
+      flutter: '3.50.0'
+      android_signing:
+        - fast_delivery_upload
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+        - $HOME/.gradle/caches
+    scripts:
+      - name: 1. Get Flutter Packages
+        script: flutter pub get
+
+      - name: 2. Analyze Dart and run Flutter tests
+        script: |
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --reporter expanded
+
+      - name: 3. Build Debug APK with retries for transient repository throttling
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build apk --debug; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Debug APK build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Debug APK build after ${delay}s."
+            sleep "$delay"
+          done
+
+      - name: 4. Build signed Release APK
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Release APK build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Release APK build after ${delay}s."
+            sleep "$delay"
+          done
+
+      - name: 5. Build signed Release AAB
+        script: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if flutter build appbundle --release; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Release AAB build failed after four attempts."
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Retrying Release AAB build after ${delay}s."
+            sleep "$delay"
+          done
+
+      - name: 6. Build Flutter Web
+        script: flutter build web --release
+
+      - name: 7. Verify APK and AAB use the existing Google Play upload key
+        script: |
+          set -eu
+          EXPECTED_SHA1="48A054B01FDDA3BE8F27906B5C338411E8B97545"
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          AAB_PATH="build/app/outputs/bundle/release/app-release.aab"
+
+          if [ ! -f "$APK_PATH" ] || [ ! -f "$AAB_PATH" ]; then
+            echo "ERROR: A release artifact is missing."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner is unavailable."
+            exit 1
+          fi
+
+          APK_SHA1="$("$APKSIGNER" verify --print-certs "$APK_PATH" | sed -n 's/.*Signer #1 certificate SHA-1 digest: //p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          AAB_SHA1="$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null | sed -n 's/^[[:space:]]*SHA1: //p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          echo "Release APK SHA-1: $APK_SHA1"
+          echo "Release AAB SHA-1: $AAB_SHA1"
+
+          if [ "$APK_SHA1" != "$EXPECTED_SHA1" ] || [ "$AAB_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: Release APK/AAB does not match the existing Google Play upload certificate."
+            echo "Expected SHA-1: $EXPECTED_SHA1"
+            exit 1
+          fi
+
+          printf 'Signing mode: existing-fast_delivery_upload\nCertificate SHA-1: %s\n' "$EXPECTED_SHA1" > build/signing-mode.txt
+
+    artifacts:
+      - Fast/build/app/outputs/flutter-apk/app-debug.apk
+      - Fast/build/app/outputs/flutter-apk/app-release.apk
+      - Fast/build/app/outputs/bundle/release/app-release.aab
+      - Fast/build/web/**
+      - Fast/build/signing-mode.txt
+      - Fast/flutter_drive.log

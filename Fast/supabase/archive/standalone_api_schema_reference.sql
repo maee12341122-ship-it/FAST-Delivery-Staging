@@ -1,4 +1,4 @@
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Archived reference from the removed standalone Node.js API prototype.\n-- This schema is not the live FAST Delivery Supabase schema and must not be applied.\n\nCREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

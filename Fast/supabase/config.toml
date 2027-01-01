@@ -1,2 +1,2 @@
-[functions.send-onesignal-push]
+[functions.send-fcm-push]
 verify_jwt = true

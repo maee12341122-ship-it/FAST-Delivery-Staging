@@ -26,10 +26,8 @@ class ApiService {
   static const Duration _otpTimeout = Duration(seconds: 12);
   static bool _isCreatingOrder = false;
 
-  static const String baseUrl = String.fromEnvironment(
-    'BACKEND_URL',
-    defaultValue: 'http://10.0.2.2:3000',
-  );
+  // FAST Delivery uses Supabase directly. No external Node.js API is configured.
+  static const String baseUrl = '';
 
   static const String supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
