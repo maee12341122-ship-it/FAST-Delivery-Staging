@@ -17,7 +17,6 @@ import '../models/product_model.dart';
 import '../models/address_model.dart';
 import '../models/delivery_model.dart';
 import '../services/notification_service.dart';
-import '../services/fcm_push_service.dart';
 import '../services/reliable_push_service.dart';
 import '../services/api_service.dart';
 import '../utils/order_text_utils.dart';
@@ -2863,46 +2862,6 @@ class AppState extends ChangeNotifier {
     return phone.isNotEmpty ? phone : 'guest';
   }
 
-  Future<void> _notifyRatedCourierDirectly({
-    required String targetId,
-    required String courierName,
-    required int orderId,
-    required double rating,
-    required String comment,
-  }) async {
-    try {
-      final cleanTarget = targetId.trim().toLowerCase();
-      final cleanName = courierName.trim().toLowerCase();
-      final tokens = <String>{};
-
-      for (final c in couriers) {
-        final cId = (c['id'] ?? '').toString().trim().toLowerCase();
-        final cName = (c['name'] ?? '').toString().trim().toLowerCase();
-        final tok = (c['fcm_token'] ?? '').toString().trim();
-        if (tok.isNotEmpty &&
-            ((cleanTarget.isNotEmpty && cId == cleanTarget) ||
-                (cleanTarget.isNotEmpty && cName == cleanTarget) ||
-                (cleanName.isNotEmpty && cName == cleanName))) {
-          tokens.add(tok);
-        }
-      }
-
-      if (tokens.isNotEmpty) {
-        unawaited(FcmPushService.sendRatingNotificationToCourier(
-          courierTokens: tokens.toList(),
-          courierName:
-              courierName.trim().isNotEmpty ? courierName.trim() : targetId,
-          rating: rating,
-          comment: comment,
-          orderId: orderId,
-          courierId: targetId,
-        ));
-      }
-    } catch (e) {
-      debugPrint('تعذر إرسال إشعار التقييم المباشر للمندوب: $e');
-    }
-  }
-
   Future<void> submitCourierRating({
     required String orderId,
     required String courierName,
@@ -2970,23 +2929,9 @@ class AppState extends ChangeNotifier {
       final reviewSnippet =
           cleanReview.isNotEmpty ? ' • ملاحظة: "$cleanReview"' : '';
 
-      unawaited(_notifyRatedCourierDirectly(
-        targetId: targetId,
-        courierName: courierName,
-        orderId: intOrderId,
-        rating: rating,
-        comment: cleanReview,
-      ));
 
-      unawaited(_dispatchUnifiedPushEvent(
-        recipientType: 'courier',
-        recipientId: targetId,
-        title: 'تقييم جديد ⭐',
-        body:
-            'قيّم العميل تجربته معك بـ ($starsCount) نجوم ($starsText) على الطلب #$intOrderId$reviewSnippet.',
-        eventType: 'courier_rating',
-        orderId: intOrderId,
-      ));
+
+
     } catch (e) {
       debugPrint('خطأ في تقييم المندوب: $e');
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -3372,27 +3317,7 @@ class AppState extends ChangeNotifier {
       debugPrint('تعذر تسجيل الإشعار في جدول notifications: $e');
     }
 
-    unawaited(() async {
-      try {
-        await supabase.functions.invoke(
-          'send-push-notification',
-          body: {
-            'target_role': cleanRole,
-            'recipient_role': cleanRole,
-            'recipient_type': cleanRole,
-            'recipient_id': canonicalRecipientId,
-            if (cleanRole == 'courier') 'courier_id': canonicalRecipientId,
-            if (cleanRole == 'customer') 'customer_id': canonicalRecipientId,
-            'title': cleanTitle,
-            'body': cleanBody,
-            'event_type': cleanEvent,
-            if (orderIdStr.isNotEmpty) 'order_id': orderIdStr,
-            if (chatIdStr.isNotEmpty) 'chat_id': chatIdStr,
-            'data': dataPayload,
-          },
-        ).timeout(const Duration(seconds: 15));
-      } catch (_) {}
-    }());
+
 
     if (!_isDisposed && _matchesActiveRecipient(cleanRole, canonicalRecipientId)) {
       final isOpenChat =
