@@ -461,7 +461,7 @@ async function sendFcmPushNotification({
       ...(pushSecret ? { 'x-fcm-secret': pushSecret } : {}),
     };
 
-    const response = await fetch(`${supabaseUrl}/functions/v1/send-fcm-push`, {
+    const response = await fetch(`${supabaseUrl}/functions/v1/send-onesignal-push`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
