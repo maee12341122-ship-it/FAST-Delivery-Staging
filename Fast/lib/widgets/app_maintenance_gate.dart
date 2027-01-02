@@ -156,7 +156,7 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
                               ),
                             ),
                             const SizedBox(height: 10),
-                            const Text(
+                            Text(
                               _verificationFailed
                                   ? 'تعذر التحقق من حالة الخدمة'
                                   : control == null
