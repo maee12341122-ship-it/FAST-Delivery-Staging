@@ -70,6 +70,18 @@ class AppRuntimeControl {
 class AppControlService {
   AppControlService._();
 
+  /// Customer access is denied until a valid server state is verified.
+  /// Administrators and the explicit admin-login route remain available.
+  static bool shouldBlockCustomerAccess({
+    required bool isAdmin,
+    required bool adminLoginRouteAllowed,
+    required AppRuntimeControl? control,
+  }) {
+    return !isAdmin &&
+        !adminLoginRouteAllowed &&
+        (control == null || control.maintenanceActive);
+  }
+
   static final SupabaseClient _client = Supabase.instance.client;
 
   static Future<AppRuntimeControl> fetch() async {

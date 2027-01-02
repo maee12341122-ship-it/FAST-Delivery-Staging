@@ -27,6 +27,7 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
   AppRuntimeControl? _control;
   Timer? _pollTimer;
   bool _loading = false;
+  bool _verificationFailed = false;
   bool _allowAdminLoginRoute = false;
 
   @override
@@ -53,9 +54,18 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
     try {
       final result = await AppControlService.fetch();
       if (!mounted) return;
-      setState(() => _control = result);
+      setState(() {
+        _control = result;
+        _verificationFailed = false;
+      });
     } catch (error) {
-      // Keep the last verified maintenance state during temporary outages.
+      // Fail closed: an unverified customer session must not bypass maintenance.
+      if (mounted) {
+        setState(() {
+          _control = null;
+          _verificationFailed = true;
+        });
+      }
       debugPrint('تعذر تحديث حالة الصيانة: $error');
     } finally {
       _loading = false;
@@ -94,12 +104,14 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
     return AnimatedBuilder(
       animation: widget.appState,
       builder: (context, _) {
-        final locked = !widget.appState.isAdminLoggedIn &&
-            !_allowAdminLoginRoute &&
-            (_control?.maintenanceActive ?? false);
+        final locked = AppControlService.shouldBlockCustomerAccess(
+          isAdmin: widget.appState.isAdminLoggedIn,
+          adminLoginRouteAllowed: _allowAdminLoginRoute,
+          control: _control,
+        );
 
         if (!locked) return widget.child;
-        final control = _control!;
+        final control = _control;
 
         return Stack(
           fit: StackFit.expand,
@@ -145,7 +157,11 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
                             ),
                             const SizedBox(height: 10),
                             const Text(
-                              'التطبيق متوقف مؤقتاً',
+                              _verificationFailed
+                                  ? 'تعذر التحقق من حالة الخدمة'
+                                  : control == null
+                                      ? 'جارٍ التحقق من حالة الخدمة'
+                                      : 'التطبيق متوقف مؤقتاً',
                               style: TextStyle(
                                 color: Colors.amber,
                                 fontSize: 19,
@@ -154,7 +170,10 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              control.maintenanceMessage,
+                              control?.maintenanceMessage ??
+                                  (_verificationFailed
+                                      ? 'تعذر الاتصال بالخادم للتحقق من حالة التطبيق. حفاظاً على سلامة الطلبات، تم إيقاف الوصول مؤقتاً. تحقق من اتصال الإنترنت ثم أعد المحاولة.'
+                                      : 'يرجى الانتظار حتى يتم التحقق من حالة الخدمة.'),
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white70,
@@ -162,7 +181,7 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
                                 fontSize: 14,
                               ),
                             ),
-                            if (control.endsAt != null) ...[
+                            if (control?.endsAt != null) ...[
                               const SizedBox(height: 22),
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -187,7 +206,7 @@ class _AppMaintenanceGateState extends State<AppMaintenanceGate>
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      _formatAdenTime(control.endsAt!),
+                                      _formatAdenTime(control!.endsAt!),
                                       style: const TextStyle(
                                         color: Colors.amber,
                                         fontSize: 18,
